@@ -76,7 +76,10 @@ use crate::eth_tx::EthHdr;
 use crate::stream::FrameByte;
 use txhdl::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{assume, check, cover, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
+use txhdl::{
+    assume, check, cover, lower, with, Trace, Transaction as TransactionDerive,
+    Value as ValueDerive,
+};
 
 /// EtherType of IPv4.
 pub const ET_IPV4: u16 = 0x0800;
@@ -211,7 +214,10 @@ impl Unit<(Rx<IpTxReq>, Rx<FrameByte>, In<U<32>>), (Tx<EthHdr>, Tx<FrameByte>)> 
 
             // ---- formal properties (orchestrator; docs/formal.md, row "IPv4", stream part; the header
             // checksum is proved by `ipv4_hdr_equiv`) ----
-            assume!(!(go | (is_drain & pv)) | !pb.err | pb.last, "payload: err only together with last (stream contract 2)");
+            assume!(
+                !(go | (is_drain & pv)) | !pb.err | pb.last,
+                "payload: err only together with last (stream contract 2)"
+            );
             let mha = self.m_ha.get();
             let mhb = self.m_hb.get();
             let hv = is_hdr & Bit::from(cnt <= 19u8);
@@ -236,30 +242,85 @@ impl Unit<(Rx<IpTxReq>, Rx<FrameByte>, In<U<32>>), (Tx<EthHdr>, Tx<FrameByte>)> 
             check!(!hv | Bit::from(hb_r.slice::<8, 8>() == mux(Bit::from(cnt == 0), mhb.slice::<8, 8>(), mux(Bit::from(cnt == 1), mhb.slice::<0, 8>(), mux(Bit::from(cnt == 2), U::<8>::from(0u8), mux(Bit::from(cnt == 3), U::<8>::from(0u8), mux(Bit::from(cnt == 4), U::<8>::from(0u8), mux(Bit::from(cnt == 5), U::<8>::from(0u8), mux(Bit::from(cnt == 6), U::<8>::from(0u8), mux(Bit::from(cnt == 7), U::<8>::from(0u8), mux(Bit::from(cnt == 8), U::<8>::from(0u8), mux(Bit::from(cnt == 9), U::<8>::from(0u8), mux(Bit::from(cnt == 10), U::<8>::from(0u8), mux(Bit::from(cnt == 11), U::<8>::from(0u8), mux(Bit::from(cnt == 12), U::<8>::from(0u8), mux(Bit::from(cnt == 13), U::<8>::from(0u8), mux(Bit::from(cnt == 14), U::<8>::from(0u8), mux(Bit::from(cnt == 15), U::<8>::from(0u8), mux(Bit::from(cnt == 16), U::<8>::from(0u8), mux(Bit::from(cnt == 17), U::<8>::from(0u8), mux(Bit::from(cnt == 18), U::<8>::from(0u8), mux(Bit::from(cnt == 19), U::<8>::from(0u8), U::<8>::from(0u8)))))))))))))))))))))), "header shift register byte 18 is image byte cnt + 18");
             check!(!hv | Bit::from(hb_r.slice::<0, 8>() == mux(Bit::from(cnt == 0), mhb.slice::<0, 8>(), mux(Bit::from(cnt == 1), U::<8>::from(0u8), mux(Bit::from(cnt == 2), U::<8>::from(0u8), mux(Bit::from(cnt == 3), U::<8>::from(0u8), mux(Bit::from(cnt == 4), U::<8>::from(0u8), mux(Bit::from(cnt == 5), U::<8>::from(0u8), mux(Bit::from(cnt == 6), U::<8>::from(0u8), mux(Bit::from(cnt == 7), U::<8>::from(0u8), mux(Bit::from(cnt == 8), U::<8>::from(0u8), mux(Bit::from(cnt == 9), U::<8>::from(0u8), mux(Bit::from(cnt == 10), U::<8>::from(0u8), mux(Bit::from(cnt == 11), U::<8>::from(0u8), mux(Bit::from(cnt == 12), U::<8>::from(0u8), mux(Bit::from(cnt == 13), U::<8>::from(0u8), mux(Bit::from(cnt == 14), U::<8>::from(0u8), mux(Bit::from(cnt == 15), U::<8>::from(0u8), mux(Bit::from(cnt == 16), U::<8>::from(0u8), mux(Bit::from(cnt == 17), U::<8>::from(0u8), mux(Bit::from(cnt == 18), U::<8>::from(0u8), mux(Bit::from(cnt == 19), U::<8>::from(0u8), U::<8>::from(0u8)))))))))))))))))))))), "header shift register byte 19 is image byte cnt + 19");
             check!(!send_h | Bit::from(hb == mux(Bit::from(cnt == 0), mha.slice::<120, 8>(), mux(Bit::from(cnt == 1), mha.slice::<112, 8>(), mux(Bit::from(cnt == 2), mha.slice::<104, 8>(), mux(Bit::from(cnt == 3), mha.slice::<96, 8>(), mux(Bit::from(cnt == 4), mha.slice::<88, 8>(), mux(Bit::from(cnt == 5), mha.slice::<80, 8>(), mux(Bit::from(cnt == 6), mha.slice::<72, 8>(), mux(Bit::from(cnt == 7), mha.slice::<64, 8>(), mux(Bit::from(cnt == 8), mha.slice::<56, 8>(), mux(Bit::from(cnt == 9), mha.slice::<48, 8>(), mux(Bit::from(cnt == 10), mha.slice::<40, 8>(), mux(Bit::from(cnt == 11), mha.slice::<32, 8>(), mux(Bit::from(cnt == 12), mha.slice::<24, 8>(), mux(Bit::from(cnt == 13), mha.slice::<16, 8>(), mux(Bit::from(cnt == 14), mha.slice::<8, 8>(), mux(Bit::from(cnt == 15), mha.slice::<0, 8>(), mux(Bit::from(cnt == 16), mhb.slice::<24, 8>(), mux(Bit::from(cnt == 17), mhb.slice::<16, 8>(), mux(Bit::from(cnt == 18), mhb.slice::<8, 8>(), mux(Bit::from(cnt == 19), mhb.slice::<0, 8>(), U::<8>::from(0u8)))))))))))))))))))))), "header byte cnt sent is byte cnt of the image");
-            check!(!take_h | (Bit::from(image_a.slice::<120, 8>() == 0x45u8) & Bit::from(image_a.slice::<112, 8>() == 0u8)), "version 4, IHL 5, DSCP/ECN 0");
-            check!(!take_h | Bit::from(image_a.slice::<96, 16>() == total), "total length = 20 + payload length");
-            check!(!take_h | (Bit::from(image_a.slice::<80, 16>() == 0u16) & Bit::from(image_a.slice::<64, 16>() == 0x4000u16)), "identification 0, flags DF, fragment offset 0");
-            check!(!take_h | (Bit::from(image_a.slice::<56, 8>() == TTL) & Bit::from(image_a.slice::<48, 8>() == r.proto)), "TTL and protocol");
-            check!(!take_h | Bit::from(image_a.slice::<32, 16>() == ck), "header checksum");
-            check!(!take_h | Bit::from(image_a.slice::<0, 32>() == ip), "source address is local_ip");
+            check!(
+                !take_h
+                    | (Bit::from(image_a.slice::<120, 8>() == 0x45u8)
+                        & Bit::from(image_a.slice::<112, 8>() == 0u8)),
+                "version 4, IHL 5, DSCP/ECN 0"
+            );
+            check!(
+                !take_h | Bit::from(image_a.slice::<96, 16>() == total),
+                "total length = 20 + payload length"
+            );
+            check!(
+                !take_h
+                    | (Bit::from(image_a.slice::<80, 16>() == 0u16)
+                        & Bit::from(image_a.slice::<64, 16>() == 0x4000u16)),
+                "identification 0, flags DF, fragment offset 0"
+            );
+            check!(
+                !take_h
+                    | (Bit::from(image_a.slice::<56, 8>() == TTL)
+                        & Bit::from(image_a.slice::<48, 8>() == r.proto)),
+                "TTL and protocol"
+            );
+            check!(
+                !take_h | Bit::from(image_a.slice::<32, 16>() == ck),
+                "header checksum"
+            );
+            check!(
+                !take_h | Bit::from(image_a.slice::<0, 32>() == ip),
+                "source address is local_ip"
+            );
             check!(!take_h | is_idle, "a request is taken only between packets");
             check!(!send_h | is_hdr, "header bytes only in the header state");
             check!(!go | is_pay, "payload bytes only in the payload state");
             check!(!is_hdr | Bit::from(cnt <= 19u8), "the header has 20 bytes");
             check!(!(send_h & h_end & bad) | (last & err), "an invalid request ends the 20-byte header with last and err (nothing else is sent)");
-            check!(!(send_h & !(h_end & bad)) | !last, "a header byte is not the last unless the request is invalid");
-            check!(!bad | Bit::from(len == 0u16) | Bit::from(len > 0xFFEBu16), "invalid means length 0 or above 65515");
-            check!(!is_hdr | Bit::from(n == 0u16), "no payload byte before the header is out");
-            check!(!((is_hdr | is_pay | is_drain) & !bad) | (Bit::from(len >= 1u16) & Bit::from(len <= 0xFFEBu16)), "a valid request has a length from 1 to 65515");
-            check!(!is_pay | (Bit::from(n < len) & !bad), "payload state: bytes remain and the request is valid");
-            check!(!(go & last & !err) | Bit::from(n + 1u16 == len), "a packet without err carries exactly the announced length");
-            check!(!(go & Bit::from(n + 1u16 == len)) | last, "the announced length ends the packet");
-            check!(!(go & err) | last, "err only together with last (stream contract 2)");
-            check!(!(send_h & err) | last, "err only together with last (stream contract 2)");
+            check!(
+                !(send_h & !(h_end & bad)) | !last,
+                "a header byte is not the last unless the request is invalid"
+            );
+            check!(
+                !bad | Bit::from(len == 0u16) | Bit::from(len > 0xFFEBu16),
+                "invalid means length 0 or above 65515"
+            );
+            check!(
+                !is_hdr | Bit::from(n == 0u16),
+                "no payload byte before the header is out"
+            );
+            check!(
+                !((is_hdr | is_pay | is_drain) & !bad)
+                    | (Bit::from(len >= 1u16) & Bit::from(len <= 0xFFEBu16)),
+                "a valid request has a length from 1 to 65515"
+            );
+            check!(
+                !is_pay | (Bit::from(n < len) & !bad),
+                "payload state: bytes remain and the request is valid"
+            );
+            check!(
+                !(go & last & !err) | Bit::from(n + 1u16 == len),
+                "a packet without err carries exactly the announced length"
+            );
+            check!(
+                !(go & Bit::from(n + 1u16 == len)) | last,
+                "the announced length ends the packet"
+            );
+            check!(
+                !(go & err) | last,
+                "err only together with last (stream contract 2)"
+            );
+            check!(
+                !(send_h & err) | last,
+                "err only together with last (stream contract 2)"
+            );
             cover!(take_h, "a request is taken");
             cover!(go & last & !err, "a good packet is completed");
             cover!(go & last & err, "a packet is aborted");
-            cover!(send_h & h_end & bad, "an invalid request is aborted in its header");
+            cover!(
+                send_h & h_end & bad,
+                "an invalid request is aborted in its header"
+            );
 
             with!(self <= {
                 take_h ? { m_ha: image_a, m_hb: r.dst_ip },

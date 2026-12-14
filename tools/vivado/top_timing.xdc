@@ -8,7 +8,8 @@
 create_generated_clock -name eth_ref_clk_fwd -source [get_pins u_ref_oddr/C] \
     -divide_by 1 [get_ports eth_ref_clk]
 
-# clk_sys (MMCM CLKOUT0) and clk_25 (CLKOUT1) are derived by Vivado from
+# clk_sys (MMCM CLKOUT0), clk_25 (CLKOUT1), and, in split32 mode,
+# clk_net (CLKOUT2) are derived by Vivado from
 # clk_100. The PHY clocks eth_rx_clk / eth_tx_clk (through BUFG and BUFGCE)
 # are unrelated to them and to each other. Every crossing is a Gray-code or
 # handshake synchroniser inside rx_path / tx_path (ChanCdc, req/ack), or a

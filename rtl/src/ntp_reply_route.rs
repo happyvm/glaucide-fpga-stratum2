@@ -170,12 +170,27 @@ impl
             let end = go & b.last;
             // ---- formal properties (orchestrator; docs/formal.md, rows "NTP serveur" and "Flux d'octets") ----
             check!(!take | is_idle, "a reply is routed only between replies");
-            check!(!go | is_pay, "reply bytes are forwarded only inside a routed reply");
+            check!(
+                !go | is_pay,
+                "reply bytes are forwarded only inside a routed reply"
+            );
             check!(!(take & go), "a meta and a reply byte never share a cycle");
-            check!(!(take & !m.family & !req4.ready()), "an IPv4 reply waits for room on the IPv4 request channel");
-            check!(!(take & m.family & !req6.ready()), "an IPv6 reply waits for room on the IPv6 request channel");
-            check!(!(go & !fam & !pay4.ready()), "an IPv4 reply byte waits for room on the IPv4 payload channel");
-            check!(!(go & fam & !pay6.ready()), "an IPv6 reply byte waits for room on the IPv6 payload channel");
+            check!(
+                !(take & !m.family & !req4.ready()),
+                "an IPv4 reply waits for room on the IPv4 request channel"
+            );
+            check!(
+                !(take & m.family & !req6.ready()),
+                "an IPv6 reply waits for room on the IPv6 request channel"
+            );
+            check!(
+                !(go & !fam & !pay4.ready()),
+                "an IPv4 reply byte waits for room on the IPv4 payload channel"
+            );
+            check!(
+                !(go & fam & !pay6.ready()),
+                "an IPv6 reply byte waits for room on the IPv6 payload channel"
+            );
             cover!(take & !m.family, "an IPv4 reply is routed");
             cover!(take & m.family, "an IPv6 reply is routed");
             cover!(end & fam, "an IPv6 reply is completed");

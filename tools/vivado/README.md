@@ -108,3 +108,28 @@ Ce que contient `out/vivado_<carte>/` :
 À regarder en premier : `SUMMARY.md` (marge par horloge, unités classées par marge), `cdc_summary.rpt`
 (tout passage hors `rx_path`/`tx_path`/synchroniseurs de l'enveloppe est une erreur), `methodology.rpt`,
 puis la part routage/logique des pires chemins (si le routage domine, c'est le placement ou le fanout).
+
+### Candidat NTP natif32
+
+Generation du chemin Ethernet/IP/UDP/NTP client et serveur32bits :
+`cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 out/native32`.
+Utiliser ce repertoire dans les scripts Vivado. Les branches ARP/ICMP et
+le PHY MII gardent leurs internes octet. Ce candidat est valide par les
+tests fonctionnels ; sa tenue physique reste a verifier apres routage.
+Le PHY DP83848 reste limite au10/100. Le test logique gigabit passe a50MHz
+pour les trois profils NTP ; il ne valide ni le timing physique ni l'heure
+absolue a cette frequence.
+
+### Candidat natif32 a trois domaines
+
+`cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks out/top`
+produit le coeur et son enveloppe MMCM adaptee. L'horodatage et les interfaces
+PHY restent a100MHz, le reseau tourne a50MHz, le filtre/la selection/le servo
+et l'etat de synchronisation a25MHz. Les moteurs sont partages avec les
+variantes precedentes, avec des registres et canaux types par domaine.
+Les passages de temps, de mesures, d'etat et de commandes utilisent des FIFO
+CDC ; les sauts d'heure sont des evenements, pas des niveaux prolonges.
+Les trois sorties MMCM sont liees : ne pas ajouter de faux chemins entre
+clk_sys, clk_net et clk_25. Les groupes asynchrones existants ne separent que
+les horloges externes MII. Les CDC internes explicites sont attendues dans
+le rapport CDC de cette variante.

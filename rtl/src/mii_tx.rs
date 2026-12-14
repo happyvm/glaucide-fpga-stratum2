@@ -142,26 +142,13 @@ impl<C: Clock> Default for MiiTxG<C> {
 }
 
 #[lower]
-impl<C: Clock>
-    Unit<
-        Rx<FrameByte, C>,
-        (
-            Out<U<4>, C>,
-            Out<Bit, C>,
-            Out<Bit, C>,
-            Out<Bit, C>,
-        ),
-    > for MiiTxG<C>
+impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, Out<Bit, C>)>
+    for MiiTxG<C>
 {
     async fn run(
         &mut self,
         frames: Rx<FrameByte, C>,
-        (txd, tx_en, sfd, underrun): (
-            Out<U<4>, C>,
-            Out<Bit, C>,
-            Out<Bit, C>,
-            Out<Bit, C>,
-        ),
+        (txd, tx_en, sfd, underrun): (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, Out<Bit, C>),
     ) {
         loop {
             C::rising().await;

@@ -119,11 +119,8 @@ impl<C: Clock> Default for MiiRxG<C> {
 }
 
 #[lower]
-impl<C: Clock>
-    Unit<
-        (In<U<4>, C>, In<Bit, C>, In<Bit, C>),
-        (Tx<FrameByte, C>, Out<Bit, C>),
-    > for MiiRxG<C>
+impl<C: Clock> Unit<(In<U<4>, C>, In<Bit, C>, In<Bit, C>), (Tx<FrameByte, C>, Out<Bit, C>)>
+    for MiiRxG<C>
 {
     async fn run(
         &mut self,
@@ -164,24 +161,40 @@ impl<C: Clock>
             // One send site: held byte, as non-last, final or cut.
             let go = (send_prev & room) | (tail & room) | flush;
             let last = toolong | fin | flush;
-            let errb = toolong
-                | (fin & (er_seen | half))
-                | (flush & self.pend_err.get());
+            let errb = toolong | (fin & (er_seen | half)) | (flush & self.pend_err.get());
             let sent_last = go & last;
             let hold_out = self.hold.get();
 
-            check!(!pend | (have & !body), "a pending byte is held and not in a body");
+            check!(
+                !pend | (have & !body),
+                "a pending byte is held and not in a body"
+            );
             check!(!half | body, "a half byte only inside a body");
             check!(!body | !skip, "body and skip are exclusive");
-            check!(body | pend | !have, "a held byte belongs to a body or is pending");
-            check!(!(body | pend) | self.m_in.get(), "a body or a pending byte follows an SFD");
-            check!(cnt <= 1518, "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)");
+            check!(
+                body | pend | !have,
+                "a held byte belongs to a body or is pending"
+            );
+            check!(
+                !(body | pend) | self.m_in.get(),
+                "a body or a pending byte follows an SFD"
+            );
+            check!(
+                cnt <= 1518,
+                "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)"
+            );
             check!(
                 self.m_n.get() + have.zext::<11>() == cnt,
                 "bytes counted are the bytes sent plus the held one"
             );
-            check!(have | (cnt == 0), "no held byte means no byte of the frame yet");
-            check!(have | (self.m_n.get() == 0), "no held byte means nothing sent yet");
+            check!(
+                have | (cnt == 0),
+                "no held byte means no byte of the frame yet"
+            );
+            check!(
+                have | (self.m_n.get() == 0),
+                "no held byte means nothing sent yet"
+            );
             check!(
                 !self.sfd_r.get() | (body & !have),
                 "the SFD pulse is followed by a fresh body"
@@ -204,8 +217,14 @@ impl<C: Clock>
                     self.m_n.get() + 1 <= 1518,
                     "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)"
                 );
-                check!(!errb | last, "err only together with last (stream contract 2)");
-                check!(!last | have, "last follows at least one byte (stream contract 1)");
+                check!(
+                    !errb | last,
+                    "err only together with last (stream contract 2)"
+                );
+                check!(
+                    !last | have,
+                    "last follows at least one byte (stream contract 1)"
+                );
                 check!(
                     !(fin & (er_seen | half)) | errb,
                     "rx_er or a leftover nibble marks the frame bad (stream contract 4)"

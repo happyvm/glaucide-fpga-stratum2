@@ -86,8 +86,8 @@
 //!
 //! Let `now_s` = `time` bits 64..95 (NTP seconds, wrapping; used by the reply
 //! deadline), `now_t` = bits 58..89 (ticks of 2^-6 s, wrapping, used by the
-//! poll schedule). Each cycle in `SCAN` slot `sp` is
-//! examined; its **action** is the first that applies of:
+//! poll schedule). A pair of cycles in `SCAN` prepares then consumes a
+//! registered verdict for slot `sp`; its **action** is the first that applies of:
 //!
 //! 1. `up<sp>_en` = 0 and its flags are not all 0: they are cleared
 //!    (`out`, `pend`, `sent`, `burst`, `tries`, `arm` = 0; an outstanding
@@ -143,11 +143,11 @@
 //!    `cs` := `sp`, go to `LKP`.
 //! 6. none (including a disabled slot with clear flags): no action.
 //!
-//! `sp` advances (`sp + 1` mod 4) in each `SCAN` cycle where slot `sp` has
+//! `sp` advances (`sp + 1` mod 4) in each `SCAN` decision cycle where slot `sp` has
 //! no action, and stays otherwise (after actions 1, 3 and 4 the slot is
-//! examined again in the next `SCAN` cycle). A waiting reply `Meta` is
-//! taken in a `SCAN` cycle when slot `sp` has no action, or when it has one
-//! and `pri` = 1; `pri` toggles in every `SCAN` cycle, so under a flood of
+//! examined again after a new preparation cycle). A waiting reply `Meta` is
+//! taken in a decision cycle when slot `sp` has no action, or when it has one
+//! and `pri` = 1; `pri` toggles in every decision cycle, so under a flood of
 //! replies actions and replies alternate (the scheduler is never starved);
 //! a cycle that takes a reply performs no action.
 
@@ -429,6 +429,10 @@ pub struct NtpClient {
     pub sp: Reg<U<2>>,
     /// Alternates replies and scheduler actions in `SCAN`.
     pub pri: Reg<Bit>,
+    /// SCAN alternates preparation and decision. The table/timer verdict
+    /// reaches these registers before it can command metadata acceptance.
+    pub scan_ready: Reg<Bit>,
+    pub scan_action: Reg<U<5>>,
     // Reply.
     pub hit: Reg<Bit>,
     pub rxts: Reg<U<64>>,
@@ -745,10 +749,26 @@ impl
             let kxw = kx_s.zext::<8>();
             let ecur = mux(kxw > pcl, kxw, pcl);
             // `pt` of slot i from its own `kx`.
-            let pe0 = mux(self.kx0.get().zext::<8>() > pcl, self.kx0.get().zext::<8>(), pcl);
-            let pe1 = mux(self.kx1.get().zext::<8>() > pcl, self.kx1.get().zext::<8>(), pcl);
-            let pe2 = mux(self.kx2.get().zext::<8>() > pcl, self.kx2.get().zext::<8>(), pcl);
-            let pe3 = mux(self.kx3.get().zext::<8>() > pcl, self.kx3.get().zext::<8>(), pcl);
+            let pe0 = mux(
+                self.kx0.get().zext::<8>() > pcl,
+                self.kx0.get().zext::<8>(),
+                pcl,
+            );
+            let pe1 = mux(
+                self.kx1.get().zext::<8>() > pcl,
+                self.kx1.get().zext::<8>(),
+                pcl,
+            );
+            let pe2 = mux(
+                self.kx2.get().zext::<8>() > pcl,
+                self.kx2.get().zext::<8>(),
+                pcl,
+            );
+            let pe3 = mux(
+                self.kx3.get().zext::<8>() > pcl,
+                self.kx3.get().zext::<8>(),
+                pcl,
+            );
             // Ticks since `last` (the arming or the previous poll start).
             let since = now_t - m_last;
             // First poll: `ix * 16` ticks (ix * 2^-2 s) after the arming.
@@ -761,18 +781,31 @@ impl
             );
             let rt_ok = Bit::from(f_tries == U::<4>::from(0u8))
                 | Bit::from((now_t - m_rt) >= U::<32>::from(RETRY_TICKS));
-            let sc_dis = !s_en & Bit::from(fl != U::<11>::from(0u8));
-            let sc_arm = s_en & !f_out & !f_pend & Bit::from(f_burst == U::<3>::from(0u8)) & !f_arm;
-            let sc_dl = s_en & f_out & dl_due;
-            let sc_fire = s_en & !f_out & !f_pend & due;
-            let sc_lkp = s_en & !f_out & f_pend & rt_ok;
+            let sc_dis_n = !s_en & Bit::from(fl != U::<11>::from(0u8));
+            let sc_arm_n =
+                s_en & !f_out & !f_pend & Bit::from(f_burst == U::<3>::from(0u8)) & !f_arm;
+            let sc_dl_n = s_en & f_out & dl_due;
+            let sc_fire_n = s_en & !f_out & !f_pend & due;
+            let sc_lkp_n = s_en & !f_out & f_pend & rt_ok;
+            let action_n = sc_dis_n.zext::<5>()
+                | (sc_arm_n.zext::<5>() << 1u32)
+                | (sc_dl_n.zext::<5>() << 2u32)
+                | (sc_fire_n.zext::<5>() << 3u32)
+                | (sc_lkp_n.zext::<5>() << 4u32);
+            let action = self.scan_action.get();
+            let sc_dis = action.bit(0);
+            let sc_arm = action.bit(1);
+            let sc_dl = action.bit(2);
+            let sc_fire = action.bit(3);
+            let sc_lkp = action.bit(4);
             let sc_act = sc_dis | sc_dl | sc_arm | sc_fire | sc_lkp;
+            let scan_decide = is_scan & self.scan_ready.get();
 
             let have_m = Bit::from(meta.peek().is_some());
-            let take_m = is_scan & have_m & (!sc_act | self.pri.get());
+            let take_m = scan_decide & have_m & (!sc_act | self.pri.get());
             let _ = meta.recv_if(take_m);
             let mh = meta.head();
-            let do_sc = is_scan & !take_m;
+            let do_sc = scan_decide & !take_m;
 
             // Slot match of the Meta (lowest index).
             let fam = mh.family;
@@ -882,7 +915,8 @@ impl
             // ------------------------------------------- SMP
             // (prod + 2^32 - 1) >> 32 from the two partial products (exact:
             // the high one has 32 zero low bits once shifted).
-            let lo_up = ((self.plo.get().zext::<49>() + U::<49>::from(0xFFFF_FFFFu32)) >> 32u32).zext::<64>();
+            let lo_up = ((self.plo.get().zext::<49>() + U::<49>::from(0xFFFF_FFFFu32)) >> 32u32)
+                .zext::<64>();
             let phi = self.phi.get().zext::<64>() + lo_up;
             let disp = (prec_pow(r_prec) + prec_pow(precision.get())) + phi;
             let send_s = is_smp & samples.ready();
@@ -1084,20 +1118,55 @@ impl
             // outstanding request (Origin = the nonce sent, recomputed in CHK: the registered
             // comparison `oke` is still valid) and is not a KoD, an alarm or stratum 16+.
             check!(!to_c2 | (f_out & Bit::from(r_mode == 4u8) & (Bit::from(r_vn == 3u8) | Bit::from(r_vn == 4u8)) & org_eq), "a reply is used only if it is mode 4, version 3 or 4, and its Origin is the nonce sent for the outstanding request (F3)");
-            check!(!to_c2 | (Bit::from(r_st >= 1u8) & Bit::from(r_st <= 15u8) & !Bit::from(r_li == 3u8)), "a reply is used only with stratum 1..15 and no alarm");
-            check!(!(is_chk & !f_out & auth), "no reply is authentic without an outstanding request (a second reply is dropped)");
-            check!(!(is_c2 | is_smp) | m_path, "a Sample is only built from an authentic reply");
-            check!(!send_s | (is_smp & m_path), "a Sample is sent only in SMP, for an authentic reply");
-            check!(!(send_s & send_x), "a Sample and a miss never share a cycle");
+            check!(
+                !to_c2
+                    | (Bit::from(r_st >= 1u8) & Bit::from(r_st <= 15u8) & !Bit::from(r_li == 3u8)),
+                "a reply is used only with stratum 1..15 and no alarm"
+            );
+            check!(
+                !(is_chk & !f_out & auth),
+                "no reply is authentic without an outstanding request (a second reply is dropped)"
+            );
+            check!(
+                !(is_c2 | is_smp) | m_path,
+                "a Sample is only built from an authentic reply"
+            );
+            check!(
+                !send_s | (is_smp & m_path),
+                "a Sample is sent only in SMP, for an authentic reply"
+            );
+            check!(
+                !(send_s & send_x),
+                "a Sample and a miss never share a cycle"
+            );
             // Kiss-o'-Death (F9): applied only for an authentic KoD with the matching code.
-            check!(!(is_miss & self.kr.get()) | (Bit::from(r_st == 0u8) & Bit::from(r_rid == KOD_RATE)), "RATE back-off only for a stratum 0 reply carrying RATE");
-            check!(!(is_miss & self.kd.get()) | (Bit::from(r_st == 0u8) & (Bit::from(r_rid == KOD_DENY) | Bit::from(r_rid == KOD_RSTR))), "a slot dies only for a stratum 0 reply carrying DENY or RSTR");
-            check!(!(is_lkp_c | is_lwt_c | is_req_c | is_pay_c | is_c2 | is_smp) | (!self.kr.get() & !self.kd.get()), "no KoD pending outside the reply and MISS states");
-            check!(!(self.kr.get() & self.kd.get()), "a reply is at most one kind of KoD");
+            check!(
+                !(is_miss & self.kr.get())
+                    | (Bit::from(r_st == 0u8) & Bit::from(r_rid == KOD_RATE)),
+                "RATE back-off only for a stratum 0 reply carrying RATE"
+            );
+            check!(
+                !(is_miss & self.kd.get())
+                    | (Bit::from(r_st == 0u8)
+                        & (Bit::from(r_rid == KOD_DENY) | Bit::from(r_rid == KOD_RSTR))),
+                "a slot dies only for a stratum 0 reply carrying DENY or RSTR"
+            );
+            check!(
+                !(is_lkp_c | is_lwt_c | is_req_c | is_pay_c | is_c2 | is_smp)
+                    | (!self.kr.get() & !self.kd.get()),
+                "no KoD pending outside the reply and MISS states"
+            );
+            check!(
+                !(self.kr.get() & self.kd.get()),
+                "a reply is at most one kind of KoD"
+            );
             cover!(to_c2, "a reply is accepted");
             cover!(is_chk & !auth, "a reply is dropped as not authentic");
             cover!(send_s, "a Sample is sent");
-            cover!(is_chk & auth & unusable, "an authentic but unusable reply is counted as a miss");
+            cover!(
+                is_chk & auth & unusable,
+                "an authentic but unusable reply is counted as a miss"
+            );
             cover!(is_miss & self.kr.get(), "a RATE KoD is applied");
 
             with!(self <= {
@@ -1109,7 +1178,9 @@ impl
                 pt2: (U::<32>::from(0u8) - (poll_secs(pe2) << 6u32)).slice::<7, 17>(),
                 pt3: (U::<32>::from(0u8) - (poll_secs(pe3) << 6u32)).slice::<7, 17>(),
                 t1p: now.slice::<32, 64>() + mux(s_v6, tx_latency6.get(), tx_latency4.get()),
-                is_scan ? pri: !self.pri.get(),
+                scan_action: action_n,
+                scan_ready: is_scan & !self.scan_ready.get(),
+                scan_decide ? pri: !self.pri.get(),
                 take_m ? {
                     st: U::<4>::from(S_RX),
                     cs: m_idx,
@@ -1123,7 +1194,7 @@ impl
                     kr: Bit::Zero,
                     kd: Bit::Zero,
                 },
-                is_scan & !sc_act ? sp: ix + U::<2>::from(1u8),
+                scan_decide & !sc_act ? sp: ix + U::<2>::from(1u8),
                 take_b & Bit::from(pos < 48) ? pos: pos + U::<6>::from(1u8),
                 take_b & Bit::from(pos < 16) ? hdr: (hdr << 8u32) | data.zext::<128>(),
                 take_b & Bit::from(pos >= 24) & Bit::from(pos < 32) ? org: (self.org.get() << 8u32) | d64,

@@ -1,0 +1,251 @@
+use ntp_fpga::ntp_server::{rl_index, rl_mult, NtpReplyMeta};
+use ntp_fpga::ntp_server32::NtpServer32;
+use ntp_fpga::stream::Meta;
+use ntp_fpga::stream32::FrameWord32;
+use std::collections::VecDeque;
+use txhdl::comp::{chan, tie, DefaultClock, Running, Unit};
+use txhdl::types::{Bit, U};
+const SECRET: u64 = 0x539d_21f4_87ab_361d;
+const NOW: u64 = 0x12345678_90000000;
+const LAT: u64 = 1000;
+#[derive(Clone)]
+struct Request {
+    v6: bool,
+    src: u128,
+    bytes: Vec<u8>,
+    err: bool,
+    port: u16,
+    ts: u64,
+}
+fn req(id: usize) -> Request {
+    let mut bytes = vec![0u8; 48];
+    bytes[0] = 0x23;
+    bytes[2] = 6;
+    bytes[40..48].copy_from_slice(&(0x0192837465000000u64 + id as u64).to_be_bytes());
+    Request {
+        v6: id % 2 != 0,
+        src: if id % 2 == 0 {
+            0xc0000202 + (id % 8) as u128
+        } else {
+            0x20010db8000100020000000000000000 + (id % 8) as u128
+        },
+        bytes,
+        err: false,
+        port: 123,
+        ts: NOW - 100 - id as u64,
+    }
+}
+fn expected(r: &Request, kod: bool) -> Vec<u8> {
+    let mut b = vec![0u8; 48];
+    let vn = (r.bytes[0] >> 3) & 7;
+    b[0] = (if kod { 0xc0 } else { 0 }) | (vn << 3) | 4;
+    b[1] = if kod { 0 } else { 2 };
+    b[2] = r.bytes[2];
+    b[3] = 0xe8;
+    b[4..8].copy_from_slice(&0x01020304u32.to_be_bytes());
+    b[8..12].copy_from_slice(&0x05060708u32.to_be_bytes());
+    b[12..16].copy_from_slice(
+        &(if kod {
+            0x52415445u32
+        } else if r.v6 {
+            0x11223344
+        } else {
+            0x47505300
+        })
+        .to_be_bytes(),
+    );
+    b[16..24].copy_from_slice(&(if kod { 0 } else { 0x1020304050607080u64 }).to_be_bytes());
+    b[24..32].copy_from_slice(&r.bytes[40..48]);
+    if kod {
+        b[32..40].copy_from_slice(&r.bytes[40..48]);
+        b[40..48].copy_from_slice(&r.bytes[40..48]);
+    } else {
+        b[32..40].copy_from_slice(&r.ts.to_be_bytes());
+        b[40..48].copy_from_slice(&(NOW + LAT).max(r.ts).to_be_bytes());
+    }
+    b
+}
+fn exercise(requests: Vec<Request>, limit: u16, stalls: bool, secret: u64) -> Vec<usize> {
+    let (m4t, m4) = chan::<Meta, DefaultClock>();
+    let (p4t, p4) = chan::<FrameWord32, DefaultClock>();
+    let (m6t, m6) = chan::<Meta, DefaultClock>();
+    let (p6t, p6) = chan::<FrameWord32, DefaultClock>();
+    let (mt, mr) = chan::<NtpReplyMeta, DefaultClock>();
+    let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+    let mut dut = NtpServer32::default();
+    let mut want = Vec::new();
+    let mut buckets = [0u16; 4096];
+    for r in &requests {
+        let b0 = r.bytes[0];
+        let valid = r.bytes.len() >= 48
+            && !r.err
+            && (b0 & 7) == 3
+            && [3, 4].contains(&((b0 >> 3) & 7))
+            && ![0, 7, 13, 17, 19, 37].contains(&r.port);
+        if valid {
+            let key = if r.v6 {
+                (r.src >> 64) as u64
+            } else {
+                r.src as u64
+            };
+            let bucket = rl_index(key, secret);
+            let kod = limit != 0 && buckets[bucket] >= limit;
+            if !kod && limit != 0 {
+                buckets[bucket] += 1;
+            }
+            want.push((r.clone(), expected(r, kod)));
+        }
+    }
+    let state = dut.st.clone();
+    let mut sim = Running::new(dut.run(
+        (
+            m4,
+            p4,
+            m6,
+            p6,
+            tie(U::<96>::from((NOW as u128) << 32)),
+            tie(Bit::One),
+            tie(U::<8>::from(2u8)),
+            tie(U::<32>::from(0x47505300u32)),
+            tie(U::<32>::from(0x11223344u32)),
+            tie(U::<64>::from(0x1020304050607080u64)),
+            tie(U::<32>::from(0x01020304u32)),
+            tie(U::<32>::from(0x05060708u32)),
+            tie(U::<8>::from(0xe8u8)),
+            tie(U::<64>::from(LAT)),
+            tie(U::<16>::from(limit)),
+            tie(Bit::One),
+            tie(U::<64>::from(rl_mult(secret))),
+            tie(U::<16>::from(0u8)),
+        ),
+        (mt, pt),
+    ));
+    let (mut at, mut offset, mut meta_sent) = (0, 0, false);
+    let mut metas = VecDeque::new();
+    let mut actual = Vec::new();
+    let mut open = Vec::new();
+    let mut ends = Vec::new();
+    for t in 0..200_000 {
+        if at < requests.len() {
+            let r = &requests[at];
+            let mtx = if r.v6 { &m6t } else { &m4t };
+            let ptx = if r.v6 { &p6t } else { &p4t };
+            if !meta_sent && state.get().raw() == 0 && mtx.ready().to_bool() {
+                mtx.send(Meta {
+                    family: Bit::from_bool(r.v6),
+                    src: U::from(r.src),
+                    dst: U::from(if r.v6 {
+                        0x20010db8000100020000000000000001u128
+                    } else {
+                        0xc0000201
+                    }),
+                    sport: U::from(r.port),
+                    dport: U::from(123u16),
+                    len: U::from(r.bytes.len() as u16),
+                    eth_src: U::from(0x020000000002u64),
+                    rx_ts: U::from(r.ts),
+                });
+                meta_sent = true;
+            }
+            if meta_sent && ptx.ready().to_bool() && (!stalls || t % 7 != 2) {
+                let n = (r.bytes.len() - offset).min(4);
+                let mut data = 0;
+                for j in 0..n {
+                    data |= (r.bytes[offset + j] as u32) << (24 - 8 * j);
+                }
+                let last = offset + n == r.bytes.len();
+                ptx.send(FrameWord32 {
+                    data: U::from(data),
+                    keep: U::from((0xf0u8 >> n) & 15),
+                    last: Bit::from_bool(last),
+                    err: Bit::from_bool(last && r.err),
+                });
+                offset += n;
+                if last {
+                    at += 1;
+                    offset = 0;
+                    meta_sent = false;
+                }
+            }
+        }
+        if !stalls || t % 11 > 3 {
+            if let Some(m) = mr.recv() {
+                metas.push_back(m);
+            }
+        }
+        if !stalls || t % 13 > 4 {
+            if let Some(w) = pr.recv() {
+                assert_eq!(w.keep.raw(), 15);
+                assert!(!w.err.to_bool());
+                open.extend_from_slice(&(w.data.raw() as u32).to_be_bytes());
+                if w.last.to_bool() {
+                    actual.push(std::mem::take(&mut open));
+                    ends.push(t);
+                }
+            }
+        }
+        sim.cycle();
+        if at == requests.len() && actual.len() == want.len() {
+            break;
+        }
+    }
+    assert_eq!(at, requests.len());
+    assert_eq!(actual.len(), want.len());
+    assert_eq!(metas.len(), want.len());
+    for (got, (r, b)) in actual.iter().zip(want.iter()) {
+        assert_eq!(got, b);
+        let m = metas.pop_front().unwrap();
+        assert_eq!(m.family.to_bool(), r.v6);
+        assert_eq!(m.dst_ip.raw(), r.src);
+        assert_eq!(m.dport.raw(), r.port as u128);
+        assert_eq!(m.len.raw(), 48);
+    }
+    ends
+}
+#[test]
+fn policy_hash_wait_bram_read_and_kod_with_both_families() {
+    for secret in [SECRET, 0, 1, u64::MAX] {
+        let mut r: Vec<_> = (0..1024).map(req).collect();
+        let mut random = 0xfedcba9876543210u64;
+        for (id, packet) in r.iter_mut().enumerate() {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            packet.src = if packet.v6 {
+                ((random as u128) << 64) | id as u128
+            } else {
+                (random as u32) as u128
+            };
+            if id % 11 == 0 {
+                packet.bytes[0] = 0x24;
+            }
+            if id % 13 == 0 {
+                packet.bytes.truncate(47);
+            }
+            if id % 17 == 0 {
+                packet.err = true;
+            }
+            if id % 19 == 0 {
+                packet.port = 7;
+            }
+        }
+        exercise(r, 1, true, secret);
+    }
+}
+#[test]
+fn native_server_service_budget_with_early_packet_end() {
+    let ends = exercise((0..256).map(req).collect(), 0, false, SECRET);
+    let gaps: Vec<_> = ends.windows(2).map(|w| w[1] - w[0]).collect();
+    let worst = *gaps.iter().max().unwrap();
+    // 114 wire bytes including preamble/IFG =912ns,45.6cycles at50MHz.
+    // The full-chain offered-load bench separately runs at100MHz SYS.
+    assert!(
+        worst <= 45,
+        "server alone exceeds the50MHz gigabit request service budget: {worst}"
+    );
+    println!(
+        "Native NTP server: {}..{} cycles/reply",
+        gaps.iter().min().unwrap(),
+        worst
+    );
+}

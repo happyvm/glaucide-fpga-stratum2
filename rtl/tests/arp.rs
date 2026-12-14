@@ -341,6 +341,29 @@ fn flush_clears_the_cache_and_the_resolution() {
 }
 
 #[test]
+fn flush_at_learning_pipeline_boundary_never_resurrects_an_entry() {
+    let queries: Vec<_> = (120..190).map(|t| (t, RIP)).collect();
+    let baseline = Script {
+        resolves: vec![(0, RIP)], frames: vec![rxf(100, reply_to_us())],
+        lookups: queries, ..Default::default()
+    };
+    let out = run(&baseline, 240, always);
+    let first_hit = out.rsp.iter().find(|r| r.1).expect("solicited reply must be learned").0;
+    // Include the validation edge, queued write and visible cache update,
+    // without coupling the test to a hard-coded channel latency.
+    for edge in first_hit.saturating_sub(4)..=first_hit + 1 {
+        let script = Script {
+            resolves: vec![(0, RIP)], frames: vec![rxf(100, reply_to_us())],
+            lookups: vec![(220, RIP), (230, RIP)], flush: vec![edge],
+            ..Default::default()
+        };
+        let out = run(&script, 260, always);
+        assert_eq!(out.rsp.len(), 2);
+        assert!(out.rsp.iter().all(|r| !r.1 && r.2 == 0), "flush edge {edge}");
+    }
+}
+
+#[test]
 fn err_frame_is_ignored() {
     let mut f = rxf(0, request_for(IP));
     f.err = true;

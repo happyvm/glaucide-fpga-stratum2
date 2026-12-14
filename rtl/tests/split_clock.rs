@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+use ntp_fpga::clock::{DisciplinedClock, INCR};
+use ntp_fpga::clocks::{ClkNet50 as N, ClkSync25 as S};
+use ntp_fpga::split_clock::{
+    ClockCommand, CommandReceive, CommandSend, Cross, StatusReceive, StatusSend, TimeFeed,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+use txhdl::comp::{
+    chan, join2, signal, tie, Clock, DefaultClock as F, In, Out, Reg, Running, Unit,
+};
+use txhdl::types::{Bit, U};
+#[derive(Default)]
+struct TickTime {
+    v: Reg<U<96>>,
+}
+impl Unit<(), Out<U<96>>> for TickTime {
+    async fn run(&mut self, _: (), out: Out<U<96>>) {
+        loop {
+            F::rising().await;
+            out.set(self.v.get());
+            self.v.set(self.v.get() + U::<96>::new(INCR));
+        }
+    }
+}
+struct OffsetNet;
+impl Clock for OffsetNet {
+    const NAME: &'static str = "offset_net";
+    const PERIOD: u64 = 4;
+    const PHASE: u64 = 1;
+}
+fn time_feed<D: Clock, const DIV: u8>() {
+    let mut source = TickTime::default();
+    let mut feed = TimeFeed::<D, DIV>::default();
+    let (a, b) = signal::<U<96>, F>();
+    let (c, d) = signal::<U<96>, D>();
+    let src = source.v;
+    let mut sim = Running::new(join2(source.run((), a), feed.run(b, c)));
+    let (mut last, mut updates, mut gap) = (0u128, 0u32, None);
+    for _ in 0..4000 {
+        sim.step();
+        let v = d.get().raw();
+        if v != 0 && v != last {
+            if updates > 16 {
+                assert_eq!(
+                    v - last,
+                    INCR * DIV as u128,
+                    "one coherent fast-time snapshot every destination cycle"
+                );
+                let g = src.get().raw() - v;
+                if let Some(old) = gap {
+                    assert_eq!(g, old, "snapshot age cannot accumulate");
+                }
+                gap = Some(g);
+            }
+            updates += 1;
+            last = v;
+        }
+    }
+    assert!(updates > 400);
+    assert!(gap.unwrap() < INCR * 40);
+}
+#[test]
+fn fast_time_to_network_has_fixed_age() {
+    time_feed::<N, 2>();
+}
+#[test]
+fn fast_time_to_offset_network_is_coherent() {
+    time_feed::<OffsetNet, 2>();
+}
+#[test]
+fn fast_time_to_discipline_has_fixed_age() {
+    time_feed::<S, 4>();
+}
+
+#[test]
+fn steps_cross_once_and_keep_all_96_bits() {
+    let mut sender = CommandSend::default();
+    let mut cdc = Cross::<ClockCommand, S, F>::default();
+    let mut receive = CommandReceive::default();
+    let mut clock = DisciplinedClock::default();
+    let mut baseline = DisciplinedClock::default();
+    let a = clock.acc;
+    let b = baseline.acc;
+    let applied = receive.applied;
+    let (tr_o, tr) = signal::<U<32>, S>();
+    let (st_o, st) = signal::<U<96>, S>();
+    let (en_o, en) = signal::<Bit, S>();
+    let (at, ar) = chan::<ClockCommand, S>();
+    let (bt, br) = chan::<ClockCommand, F>();
+    let (tro, tri) = signal::<U<32>, F>();
+    let (sto, sti) = signal::<U<96>, F>();
+    let (eo, ei) = signal::<Bit, F>();
+    let (timeo, _) = signal::<U<96>, F>();
+    let (marko, _) = signal::<Bit, F>();
+    let (bo, _) = signal::<U<96>, F>();
+    let (bmo, _) = signal::<Bit, F>();
+    let mut sim = Running::new(join2(
+        join2(sender.run((tr, st, en), at), cdc.run(ar, bt)),
+        join2(
+            receive.run(br, (tro, sto, eo)),
+            join2(
+                clock.run((tri, sti, ei), (timeo, marko)),
+                baseline.run(
+                    (
+                        tie(U::<32>::from(0u8)),
+                        tie(U::<96>::from(0u8)),
+                        tie(Bit::Zero),
+                    ),
+                    (bo, bmo),
+                ),
+            ),
+        ),
+    ));
+    let mut expected = 0u128;
+    let mut events = 0;
+    let mask = (1u128 << 96) - 1;
+    for i in 0..1200u64 {
+        let slow = i / 8;
+        let fire = (8..120).contains(&slow) && slow % 3 != 0;
+        let mag = ((slow as u128) << 65) | ((slow as u128) << 31) | slow as u128;
+        let delta = if slow % 2 == 0 {
+            mag
+        } else {
+            (0u128.wrapping_sub(mag)) & mask
+        };
+        tr_o.set(U::<32>::from(0u8));
+        st_o.set(U::<96>::new(delta));
+        en_o.set(Bit::from_bool(fire));
+        if i % 8 == 0 && fire {
+            events += 1;
+            expected = expected.wrapping_add(delta) & mask;
+        }
+        sim.step();
+    }
+    assert_eq!(applied.get().raw(), events);
+    assert_eq!(a.get().raw().wrapping_sub(b.get().raw()) & mask, expected);
+}
+#[test]
+fn status_snapshots_never_mix_epochs() {
+    let mut sender = StatusSend::default();
+    let mut cdc = Cross::default();
+    let mut receiver = StatusReceive::default();
+    let (so, si) = signal::<Bit, S>();
+    let (sto, sti) = signal::<U<8>, S>();
+    let (io, ii) = signal::<U<32>, S>();
+    let (i6o, i6i) = signal::<U<32>, S>();
+    let (to, ti) = signal::<U<64>, S>();
+    let (dlo, dli) = signal::<U<32>, S>();
+    let (dso, dsi) = signal::<U<32>, S>();
+    let (ot, orr) = chan::<_, S>();
+    let (nt, nr) = chan::<_, N>();
+    let (syo, sy) = signal::<Bit, N>();
+    let (ssto, sst) = signal::<U<8>, N>();
+    let (rio, ri) = signal::<U<32>, N>();
+    let (ri6o, ri6) = signal::<U<32>, N>();
+    let (rtso, rts) = signal::<U<64>, N>();
+    let (rdlo, rdl) = signal::<U<32>, N>();
+    let (rdso, rds) = signal::<U<32>, N>();
+    let mut sim = Running::new(join2(
+        sender.run((si, sti, ii, i6i, ti, dli, dsi), ot),
+        join2(
+            cdc.run(orr, nt),
+            receiver.run(nr, (syo, ssto, rio, ri6o, rtso, rdlo, rdso)),
+        ),
+    ));
+    let mut last = 0;
+    for i in 0..2000u64 {
+        let x = (i / 8 + 1) as u32;
+        so.set(Bit::from_bool(x & 1 != 0));
+        sto.set(U::<8>::new((x & 255) as u128));
+        io.set(U::<32>::from(x));
+        i6o.set(U::<32>::from(!x));
+        to.set(U::<64>::from(((x as u64) << 32) | x as u64));
+        dlo.set(U::<32>::from(x ^ 0xdeadbeef));
+        dso.set(U::<32>::from(x.wrapping_mul(1234567)));
+        sim.step();
+        let got = ri.get().raw() as u32;
+        if got != 0 {
+            assert!(got >= last);
+            last = got;
+            assert_eq!(ri6.get().raw() as u32, !got);
+            assert_eq!(sst.get().raw() as u32, got & 255);
+            assert_eq!(sy.get().to_bool(), got & 1 != 0);
+            assert_eq!(rts.get().raw() as u64, ((got as u64) << 32) | got as u64);
+            assert_eq!(rdl.get().raw() as u32, got ^ 0xdeadbeef);
+            assert_eq!(rds.get().raw() as u32, got.wrapping_mul(1234567));
+        }
+    }
+    assert!(last > 225);
+}

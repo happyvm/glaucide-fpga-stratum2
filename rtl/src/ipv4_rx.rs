@@ -11,8 +11,10 @@
 //!
 //! The payload of one Ethernet frame (IPv4 header, data, Ethernet padding) is
 //! read one byte per cycle; the 20 header bytes are parsed on the fly and
-//! the verdict is taken on byte 20, **before any payload byte is
-//! forwarded**. The packet is forwarded only if all of these hold:
+//! each 16-bit checksum word is registered before addition. After header
+//! byte 20, one cycle completes the checksum decision and the next emits
+//! metadata, **before any payload byte is forwarded**. The packet is
+//! forwarded only if all of these hold:
 //!
 //! * I0: the Ethernet destination is not group addressed (`EthMeta.multicast`
 //!   clear: `eth_rx` already matched our MAC or broadcast, so this leaves
@@ -47,7 +49,7 @@
 //! # Outputs
 //!
 //! For a forwarded packet, on the channels of its protocol: one [`IpMeta`]
-//! sent in the cycle byte 20 is taken (so before the first payload byte),
+//! sent from a registered verdict after byte 20 is taken, before the first payload byte,
 //! then the IPv4 payload (header stripped) as `FrameByte`, truncated to the
 //! IPv4 total length (Ethernet padding removed), `last` on its final byte,
 //! one byte per cycle at best. The meta and the payload are on separate
@@ -82,12 +84,15 @@
 //! `meta` and `payload` come from `eth_rx` through registered channels
 //! (never port to port); each output must feed a registered channel or FIFO.
 //! One input byte is taken exactly when the output it feeds has room.
-use crate::csum::{csum_add, csum_ok};
+use crate::csum::{csum16_add, csum16_ok_after_add, csum_add, csum_fold};
 use crate::eth_rx::EthMeta;
 use crate::stream::FrameByte;
 use txhdl::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{assume, check, cover, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
+use txhdl::{
+    assume, check, cover, lower, with, Trace, Transaction as TransactionDerive,
+    Value as ValueDerive,
+};
 
 /// IP protocol numbers.
 pub const PROTO_ICMP: u8 = 1;
@@ -118,8 +123,16 @@ pub struct Ipv4Rx {
     pub tl: Reg<U<16>>,
     pub ttl: Reg<U<8>>,
     pub proto: Reg<U<8>>,
-    /// Running header sum (not folded) and high byte of the word in progress.
-    pub acc: Reg<U<32>>,
+    /// Running header sum with end-around carry folded after every word.
+    pub acc: Reg<U<16>>,
+    /// One-cycle checksum word stage; a new word arrives at most every2cycles.
+    pub word_r: Reg<U<16>>,
+    pub word_v: Reg<Bit>,
+    pub check_wait: Reg<Bit>,
+    pub check_icmp: Reg<Bit>,
+    pub check_udp: Reg<Bit>,
+    /// Proof-only plain sum, independent of the folded implementation.
+    pub m_sum: Reg<U<32>>,
     pub hi: Reg<U<8>>,
     pub src: Reg<U<32>>,
     /// I6 verdict on `src`, registered every cycle (the source is stable from
@@ -132,6 +145,10 @@ pub struct Ipv4Rx {
     /// The packet is being forwarded to ICMP / UDP.
     pub f_icmp: Reg<Bit>,
     pub f_udp: Reg<Bit>,
+    /// Validated header waiting for its metadata channel. Header fields are
+    /// held while pending; no payload byte is consumed until metadata is sent.
+    pub pending_icmp: Reg<Bit>,
+    pub pending_udp: Reg<Bit>,
     /// The final packet byte is held, the padding is being swallowed.
     pub sw: Reg<Bit>,
     pub held: Reg<U<8>>,
@@ -169,6 +186,8 @@ impl
             let tl = self.tl.get();
             let acc = self.acc.get();
             let hi = self.hi.get();
+            let word_v = self.word_v.get();
+            let check_wait = self.check_wait.get();
             let f_icmp = self.f_icmp.get();
             let f_udp = self.f_udp.get();
             let sw = self.sw.get();
@@ -196,10 +215,12 @@ impl
             let c8 = Bit::from(b.data != U::<8>::from(0u8));
             let ok_n = (p0 & c0) | (!p0 & ok & (!p6 | c6) & (!p7 | c7) & (!p8 | c8));
 
-            // Verdict on byte 20 (index 19).
+            // Register words before arithmetic: the stream-valid/data masking
+            // must not feed the checksum adder and metadata-valid in one cycle.
             let word = (hi.zext::<16>() << 8u32) | b.data.zext::<16>();
-            let sum_fin = csum_add(acc, word);
-            let ck_ok = csum_ok(sum_fin);
+            let sum_fin = csum16_add(acc, self.word_r.get());
+            let ck_ok = csum16_ok_after_add(acc, self.word_r.get());
+            let reference_sum = csum_add(self.m_sum.get(), word);
             let src = self.src.get();
             let dst_fin = (self.dst.get() << 8u32) | b.data.zext::<32>();
             // I6: 0/8, 127/8, 224/4, 240/4 (incl. 255.255.255.255), our own address.
@@ -213,9 +234,9 @@ impl
             let proto = self.proto.get();
             let to_icmp = Bit::from(proto == U::<8>::from(PROTO_ICMP));
             let to_udp = Bit::from(proto == U::<8>::from(PROTO_UDP));
-            let accept = ok_n & ck_ok & src_ok & dst_ok & Bit::from(tl > 20) & !last;
-            let dec_icmp = p19 & accept & to_icmp;
-            let dec_udp = p19 & accept & to_udp;
+            let accept_prefix = ok_n & src_ok & dst_ok & Bit::from(tl > 20) & !last;
+            let dec_icmp = check_wait & self.check_icmp.get() & ck_ok;
+            let dec_udp = check_wait & self.check_udp.get() & ck_ok;
             let dec_fwd = dec_icmp | dec_udp;
 
             // Payload phase.
@@ -224,31 +245,37 @@ impl
             let hold = fwd & is_end & !last;
             let send_pay = fwd & !hold;
             let send_held = sw & last;
-            let meta_room = (dec_icmp & icmp_m.ready()) | (dec_udp & udp_m.ready());
+            let pending_icmp = self.pending_icmp.get();
+            let pending_udp = self.pending_udp.get();
+            let pending = pending_icmp | pending_udp;
+            let emit_icmp = pending_icmp & icmp_m.ready();
+            let emit_udp = pending_udp & udp_m.ready();
+            let emit_meta = emit_icmp | emit_udp;
             let pay_room = (f_icmp & icmp_p.ready()) | (f_udp & udp_p.ready());
 
             let take = Bit::from(have)
+                & !pending
+                & !check_wait
                 & (!p0 | mv)
-                & (!dec_fwd | meta_room)
                 & (!(send_pay | send_held) | pay_room);
             let _ = payload.recv_if(take);
             let _ = meta.recv_if(take & p0);
 
             let ip_meta = IpMeta {
                 src,
-                dst: dst_fin,
+                dst: self.dst.get(),
                 proto,
                 len: tl - U::<16>::from(20u16),
                 eth_src: self.esrc.get(),
                 ttl: self.ttl.get(),
                 rx_ts: self.ets.get(),
             };
-            let m_icmp = take & dec_icmp;
-            let m_udp = take & dec_udp;
-            if m_icmp.to_bool() {
+            let m_icmp = dec_icmp;
+            let m_udp = dec_udp;
+            if emit_icmp.to_bool() {
                 icmp_m.send(ip_meta);
             }
-            if m_udp.to_bool() {
+            if emit_udp.to_bool() {
                 udp_m.send(ip_meta);
             }
             // The byte sent: the current one, or the held one at the frame end.
@@ -270,57 +297,190 @@ impl
             }
 
             // ---- formal properties (orchestrator; docs/formal.md, rows "IPv4" and "Flux") ----
-            assume!(!have | !b.err | last, "payload: err only together with last (stream contract 2)");
-            assume!(!(have & Bit::from(pos >= 1517)) | last, "a frame has at most 1518 bytes (stream contract 3)");
-            assume!(!self.m_lv.get() | Bit::from(local_ip.get() == self.m_lip.get()), "local_ip is constant (configuration wire)");
+            assume!(
+                !have | !b.err | last,
+                "payload: err only together with last (stream contract 2)"
+            );
+            assume!(
+                !(have & Bit::from(pos >= 1517)) | last,
+                "a frame has at most 1518 bytes (stream contract 3)"
+            );
+            assume!(
+                !self.m_lv.get() | Bit::from(local_ip.get() == self.m_lip.get()),
+                "local_ip is constant (configuration wire)"
+            );
             let m_any = m_icmp | m_udp;
-            let m_dec = take & dec_fwd;
+            let m_dec = dec_fwd;
             let p_any = p_icmp | p_udp;
             let m_cnt = self.m_cnt.get();
             let fwd_any = f_icmp | f_udp;
             let src_hi = src >> 24u32;
+            check!(
+                !(pending_icmp & pending_udp),
+                "one pending metadata destination"
+            );
+            check!(
+                !pending | (Bit::from(pos == 20) & !fwd_any & !take),
+                "pending header is held before payload"
+            );
+            check!(
+                !emit_meta | pending,
+                "metadata is emitted only from a registered verdict"
+            );
+            // Validate the actual delayed output as well as the raw verdict
+            // below. These operands are held for the whole pending phase.
+            check!(Bit::from(mux(word_v,sum_fin,acc) == csum_fold(self.m_sum.get())), "folded IPv4 accumulator including its pending word equals the independent plain sum");
+            check!(
+                !check_wait | (Bit::from(pos == 20u8) & !fwd_any & !take & word_v),
+                "IPv4 checksum decision holds the payload after the complete header"
+            );
+            check!(
+                !emit_meta | Bit::from(acc == 0xffffu16),
+                "emitted IPv4 metadata have a valid header checksum"
+            );
+            check!(
+                !emit_meta
+                    | (Bit::from(self.m_b0.get() == 0x45u8)
+                        & !self.m_mc.get()
+                        & !self.esrc.get().bit(40)
+                        & Bit::from((self.m_b6.get() & 0x3Fu8) == 0u8)
+                        & Bit::from(self.m_b7.get() == 0u8)
+                        & Bit::from(self.ttl.get() != 0u8)
+                        & Bit::from(tl > 20)
+                        & Bit::from(self.dst.get() == local_ip.get())
+                        & Bit::from(src_hi != 0u8)
+                        & Bit::from(src_hi != 127u8)
+                        & Bit::from(src_hi < 224u8)
+                        & Bit::from(src != local_ip.get())),
+                "emitted IPv4 metadata retain the validated header fields"
+            );
+            check!(
+                !(emit_icmp | emit_udp)
+                    | ((emit_icmp & Bit::from(proto == 1u8))
+                        | (emit_udp & Bit::from(proto == 17u8))),
+                "emitted IPv4 metadata match the registered protocol"
+            );
             // The verdict, restated from the raw bytes (independent of `ok`, `src_ok_r`, `accept`).
-            check!(!m_any | p19, "a packet is forwarded on byte 20 of the header only");
+            check!(
+                !m_any | (check_wait & Bit::from(pos == 20u8)),
+                "a packet is forwarded only after the complete header checksum stage"
+            );
             check!(!m_any | (Bit::from(self.m_b0.get() == 0x45u8) & !self.m_mc.get() & !self.esrc.get().bit(40)), "version 4, IHL 5, Ethernet destination and source not group addressed (I0, I1, E1)");
-            check!(!m_any | (Bit::from((self.m_b6.get() & 0x3Fu8) == 0u8) & Bit::from(self.m_b7.get() == 0u8)), "no fragment: MF clear and offset 0 (I3)");
+            check!(
+                !m_any
+                    | (Bit::from((self.m_b6.get() & 0x3Fu8) == 0u8)
+                        & Bit::from(self.m_b7.get() == 0u8)),
+                "no fragment: MF clear and offset 0 (I3)"
+            );
             check!(!m_any | !Bit::from(self.ttl.get() == 0u8), "TTL not 0 (I4)");
             check!(!m_any | Bit::from(tl > 20), "total length above 20 (I1)");
-            check!(!m_any | Bit::from(dst_fin == local_ip.get()), "destination is our address (I5)");
-            check!(!m_any | (!Bit::from(src_hi == 0u8) & !Bit::from(src_hi == 127u8) & Bit::from(src_hi < 224u8) & !Bit::from(src == local_ip.get())), "source is a valid unicast host address (I6)");
-            check!(!m_any | !last, "a packet has a byte after the header");
-            check!(!m_icmp | Bit::from(proto == 1u8), "ICMP meta only for protocol 1");
-            check!(!m_udp | Bit::from(proto == 17u8), "UDP meta only for protocol 17");
+            check!(
+                !m_any | Bit::from(self.dst.get() == local_ip.get()),
+                "destination is our address (I5)"
+            );
+            check!(
+                !m_any
+                    | (!Bit::from(src_hi == 0u8)
+                        & !Bit::from(src_hi == 127u8)
+                        & Bit::from(src_hi < 224u8)
+                        & !Bit::from(src == local_ip.get())),
+                "source is a valid unicast host address (I6)"
+            );
+            check!(!m_any | check_wait, "a packet has a byte after the header");
+            check!(
+                !m_icmp | Bit::from(proto == 1u8),
+                "ICMP meta only for protocol 1"
+            );
+            check!(
+                !m_udp | Bit::from(proto == 17u8),
+                "UDP meta only for protocol 17"
+            );
             check!(!(m_icmp & m_udp), "a packet goes to one protocol");
             check!(!(f_icmp & f_udp), "forwarding to one protocol at a time");
-            check!(!(m_any & fwd_any), "a new packet is not decided while one is being forwarded");
+            check!(
+                !(m_any & fwd_any),
+                "a new packet is not decided while one is being forwarded"
+            );
             // Invariants tying `ok` to the raw bytes (the induction needs them).
-            check!(!(ok & Bit::from(pos >= 1)) | (Bit::from(self.m_b0.get() == 0x45u8) & !self.m_mc.get() & !self.esrc.get().bit(40)), "ok: byte 0 and the group bits were good");
-            check!(!(ok & Bit::from(pos >= 7)) | Bit::from((self.m_b6.get() & 0x3Fu8) == 0u8), "ok: flags and offset high were good");
-            check!(!(ok & Bit::from(pos >= 8)) | Bit::from(self.m_b7.get() == 0u8), "ok: offset low was good");
-            check!(!(ok & Bit::from(pos >= 9)) | !Bit::from(self.ttl.get() == 0u8), "ok: TTL was not 0");
+            check!(
+                !(ok & Bit::from(pos >= 1))
+                    | (Bit::from(self.m_b0.get() == 0x45u8)
+                        & !self.m_mc.get()
+                        & !self.esrc.get().bit(40)),
+                "ok: byte 0 and the group bits were good"
+            );
+            check!(
+                !(ok & Bit::from(pos >= 7)) | Bit::from((self.m_b6.get() & 0x3Fu8) == 0u8),
+                "ok: flags and offset high were good"
+            );
+            check!(
+                !(ok & Bit::from(pos >= 8)) | Bit::from(self.m_b7.get() == 0u8),
+                "ok: offset low was good"
+            );
+            check!(
+                !(ok & Bit::from(pos >= 9)) | !Bit::from(self.ttl.get() == 0u8),
+                "ok: TTL was not 0"
+            );
             // Payload.
-            check!(!p_any | fwd_any, "a payload byte is sent only for a forwarded packet");
+            check!(
+                !p_any | fwd_any,
+                "a payload byte is sent only for a forwarded packet"
+            );
             check!(!p_icmp | f_icmp, "ICMP payload only on the ICMP channel");
             check!(!p_udp | f_udp, "UDP payload only on the UDP channel");
             check!(!(p_icmp & p_udp), "one channel per byte");
-            check!(!p_any | !sw | last, "while the final byte is held only it is sent, with the frame's last");
-            check!(!(p_any & o_last) | last, "the packet ends with the frame (last of the input)");
-            check!(!(p_any & o_err) | o_last, "err only together with last (stream contract 2)");
-            check!(!(p_any & o_last & !o_err) | Bit::from(m_cnt + 1 == tl - 20), "a good packet carries exactly total length - 20 payload bytes");
-            check!(!(fwd_any & !sw) | (Bit::from(pos >= 20) & Bit::from(pos < tl)), "forwarding: past the header and before the end");
-            check!(!(fwd_any & !sw) | Bit::from(m_cnt + 20 == pos), "forwarding: the byte count follows the position");
-            check!(!sw | Bit::from(m_cnt + 21 == tl), "final byte held: all others were sent");
+            check!(
+                !p_any | !sw | last,
+                "while the final byte is held only it is sent, with the frame's last"
+            );
+            check!(
+                !(p_any & o_last) | last,
+                "the packet ends with the frame (last of the input)"
+            );
+            check!(
+                !(p_any & o_err) | o_last,
+                "err only together with last (stream contract 2)"
+            );
+            check!(
+                !(p_any & o_last & !o_err) | Bit::from(m_cnt + 1 == tl - 20),
+                "a good packet carries exactly total length - 20 payload bytes"
+            );
+            check!(
+                !(fwd_any & !sw) | (Bit::from(pos >= 20) & Bit::from(pos < tl)),
+                "forwarding: past the header and before the end"
+            );
+            check!(
+                !(fwd_any & !sw) | Bit::from(m_cnt + 20 == pos),
+                "forwarding: the byte count follows the position"
+            );
+            check!(
+                !sw | Bit::from(m_cnt + 21 == tl),
+                "final byte held: all others were sent"
+            );
             check!(!sw | fwd_any, "a held byte belongs to a forwarded packet");
-            check!(!sw | (Bit::from(pos >= tl) & Bit::from(tl > 20)), "final byte held: the position is at or past the total length");
+            check!(
+                !sw | (Bit::from(pos >= tl) & Bit::from(tl > 20)),
+                "final byte held: the position is at or past the total length"
+            );
             cover!(m_icmp, "an ICMP packet is forwarded");
             cover!(m_udp, "a UDP packet is forwarded");
-            cover!(take & p19 & !accept & !last, "a header is rejected on byte 20");
+            cover!(
+                check_wait & !dec_fwd,
+                "a header is rejected after its checksum word stage"
+            );
             cover!(send_held, "a held final byte is sent after the padding");
-            cover!(p_any & o_last & o_err & !b.err, "a packet longer than its frame is aborted");
+            cover!(
+                p_any & o_last & o_err & !b.err,
+                "a packet longer than its frame is aborted"
+            );
             cover!(p_any & o_last & !o_err, "a good packet is completed");
 
             with!(self <= {
                 src_ok_r: src_ok_n,
+                word_v: take & in_h & odd & !last,
+                check_wait: take & p19 & !last,
+                check_icmp: take & p19 & accept_prefix & to_icmp,
+                check_udp: take & p19 & accept_prefix & to_udp,
                 take ? pos: pos + U::<16>::from(1u16),
                 take ? ok: ok_n,
                 take & p2 ? tl: b.data.zext::<16>() << 8u32,
@@ -342,10 +502,16 @@ impl
                 take & in_src ? src: (src << 8u32) | b.data.zext::<32>(),
                 take & in_dst ? dst: dst_fin,
                 take & in_h & !odd ? hi: b.data,
-                take & in_h & odd ? acc: sum_fin,
-                take & dec_fwd ? {
-                    f_icmp: dec_icmp,
-                    f_udp: dec_udp,
+                take & in_h & odd ? word_r: word,
+                word_v ? acc: sum_fin,
+                take & in_h & odd ? m_sum: reference_sum,
+                // Registered valid bits use their direct next-state equations.
+                // Avoid a shared checksum-dependent write enable for both.
+                pending_icmp: (pending_icmp & !emit_meta) | dec_icmp,
+                pending_udp: (pending_udp & !emit_meta) | dec_udp,
+                emit_meta ? {
+                    f_icmp: pending_icmp,
+                    f_udp: pending_udp,
                 },
                 take & hold ? {
                     sw: Bit::One,
@@ -353,7 +519,8 @@ impl
                 },
                 take & last ? {
                     pos: U::<16>::from(0u16),
-                    acc: U::<32>::from(0u32),
+                    acc: U::<16>::from(0u16),
+                    m_sum: U::<32>::from(0u32),
                     f_icmp: Bit::Zero,
                     f_udp: Bit::Zero,
                     sw: Bit::Zero,

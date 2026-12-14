@@ -151,9 +151,40 @@ impl Unit for NtpClock {
     }
 }
 
+/// Parallel32-bit carry-select chunks, exact modulo2^96.
+/// Complemented operands compute the +1 alternatives independently; this
+/// avoids a second serial incrementer on the middle/high chunks.
+#[lower]
+pub fn add96_select(a: U<96>, b: U<96>) -> U<96> {
+    let lo = a.slice::<0, 32>().zext::<33>() + b.slice::<0, 32>().zext::<33>();
+    let am = a.slice::<32, 32>();
+    let bm = b.slice::<32, 32>();
+    let m0 = am.zext::<33>() + bm.zext::<33>();
+    let m1 = !((!am).zext::<33>() + (!bm).zext::<33>());
+    let mid = mux(lo.bit(32), m1, m0);
+    let ah = a.slice::<64, 32>();
+    let bh = b.slice::<64, 32>();
+    let h0 = ah + bh;
+    let h1 = !((!ah) + (!bh));
+    let hi = mux(mid.bit(32), h1, h0);
+    (hi.zext::<96>() << 64u32)
+        | (mid.slice::<0, 32>().zext::<96>() << 32u32)
+        | lo.slice::<0, 32>().zext::<96>()
+}
+
 /// The disciplinable clock (T2.1), see the module documentation.
-#[derive(Default, Trace)]
-pub struct DisciplinedClock {
+/// Original interface, with immediate trim application.
+pub type DisciplinedClock = DisciplinedClockOf<false>;
+/// 100MHz counter with two preparation registers for the frequency command.
+/// The accumulator still advances every10ns; steps retain their original latency.
+/// Trim changes take effect two100MHz cycles later (at most20ps phase difference
+/// for a full -500ppm to +500ppm command change).
+pub type PipelinedDisciplinedClock = DisciplinedClockOf<true>;
+
+#[derive(Trace)]
+pub struct DisciplinedClockOf<const PIPE: bool> {
+    pub p_trim: Reg<U<32>>,
+    pub p_inc: Reg<U<96>>,
     /// The accumulator, 32.64.
     pub acc: Reg<U<96>>,
     /// A step was applied by the last edge.
@@ -174,8 +205,27 @@ pub struct DisciplinedClock {
     pub g_hi: Reg<U<97>>,
 }
 
+impl<const PIPE: bool> Default for DisciplinedClockOf<PIPE> {
+    fn default() -> Self {
+        Self {
+            p_trim: Reg::default(),
+            p_inc: Reg::new(U::new(INCR)),
+            acc: Reg::default(),
+            st: Reg::default(),
+            g_valid: Reg::default(),
+            g_prev: Reg::default(),
+            g_inc: Reg::default(),
+            g_step: Reg::default(),
+            g_any: Reg::default(),
+            g_hi: Reg::default(),
+        }
+    }
+}
+
 #[lower]
-impl Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)> for DisciplinedClock {
+impl<const PIPE: bool> Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)>
+    for DisciplinedClockOf<PIPE>
+{
     async fn run(
         &mut self,
         (trim, step, step_en): (In<U<32>>, In<U<96>>, In<Bit>),
@@ -197,9 +247,14 @@ impl Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)> for Disciplin
                 U::<32>::from(TRIM_HI),
                 mux(under, U::<32>::from(TRIM_LO), t),
             );
-            let inc = tc.sext::<96>() + INCR;
+            let raw_inc = tc.sext::<96>() + INCR;
+            let inc = mux(Bit::from_bool(PIPE), self.p_inc.get(), raw_inc);
+            let prepared = self.p_trim.get().sext::<96>() + INCR;
             let sadd = mux(se, s, U::<96>::from(0u32));
-            let next = acc + inc + sadd;
+            let plain_next = acc + inc + sadd;
+            let sum = acc ^ inc ^ sadd;
+            let carry = ((acc & inc) | (acc & sadd) | (inc & sadd)) << 1u32;
+            let next = mux(Bit::from_bool(PIPE), add96_select(sum, carry), plain_next);
 
             // ---- properties ----
             let prev = self.g_prev.get();
@@ -267,6 +322,8 @@ impl Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)> for Disciplin
 
             with!(self <= {
                 Bit::One ? {
+                    p_trim: tc,
+                    p_inc: prepared,
                     acc: next,
                     st: se,
                     g_valid: Bit::One,

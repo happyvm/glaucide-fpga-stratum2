@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Committed 32-bit transmit frame store. Data is 32 bits plus keep[3:0]
+//! and last, with the original Gray-pointer/commit and timestamp handshakes.
+//! Pointers and occupancy count beats, not bytes. No frame is released before
+//! its last beat has been committed; an err terminator rewinds the writer.
+//! The 15-cycle resolution guard includes the last beat's four bytes in the
+//! MII unpacker and its registered output channels. SFD capture is independent
+//! of payload packing. The physical MII remains a byte interface.
+use crate::clocks::ClkTx;
+use crate::stream::Ts;
+use crate::stream32::{word_bytes, word_keep, FrameWord32};
+use txhdl::comp::{join2, mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use txhdl::types::{Bit, U};
+use txhdl::{check, cover, lower, with, Trace};
+
+/// Nominal latency from the SFD strobe to the capture, in ns (see the
+/// module documentation).
+pub const TX_STAMP_BIAS_NS: u64 = 60;
+/// [`TX_STAMP_BIAS_NS`] in NTP units (2^-32 s), rounded.
+pub const TX_STAMP_BIAS: u64 = ((TX_STAMP_BIAS_NS << 32) + 500_000_000) / 1_000_000_000;
+/// `ClkTx` cycles after the SFD and the release of `last` before a frame
+/// is declared sent (an `underrun` pulse of the frame comes earlier).
+pub const RESOLVE_WAIT: u8 = 15;
+
+/// The transmit path, generic over the memory size (`ADDR`, `DEPTH =
+/// 1 << ADDR`, `PTRS = ADDR + 1`, all stated because const expressions
+/// need nightly) and the two clocks, `S` (`clk_sys`) and `C` (`ClkTx`),
+/// so that the tests can choose their periods and phases. The design uses
+/// [`TxPath`].
+#[derive(Trace)]
+pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, S: Clock, C: Clock>
+{
+    /// `{data[31:0], byte_count_minus_one[1:0], last}` fits a 1024x36 BRAM.
+    /// One write port (`clk_sys`), one synchronous read port (`ClkTx`);
+    /// the other reads only feed the formal checks and are pruned.
+    #[ram_style("block")]
+    pub mem: Mem<U<35>, DEPTH, S>,
+    /// Proof-only last-bit witness. All its reads feed checks and synthesis
+    /// removes it. Keeping these reads off mem preserves its two BRAM ports.
+    #[distributed]
+    pub last_shadow: Mem<U<1>, DEPTH, S>,
+    // ---- clk_sys ----
+    pub wptr: Reg<U<PTRS>, S>,
+    pub cptr: Reg<U<PTRS>, S>,
+    /// Copy of `cptr` offered to the ClkTx side, stable during a handshake.
+    pub cx: Reg<U<PTRS>, S>,
+    pub hreq: Reg<Bit, S>,
+    #[async_reg]
+    pub ha1: Reg<Bit, S>,
+    #[async_reg]
+    pub ha2: Reg<Bit, S>,
+    #[async_reg]
+    pub rg1: Reg<U<PTRS>, S>,
+    #[async_reg]
+    pub rg2: Reg<U<PTRS>, S>,
+    /// `rg2` back to binary, registered.
+    pub rb: Reg<U<PTRS>, S>,
+    #[async_reg]
+    pub sf1: Reg<Bit, S>,
+    #[async_reg]
+    pub sf2: Reg<Bit, S>,
+    pub sf3: Reg<Bit, S>,
+    #[async_reg]
+    pub ok1: Reg<Bit, S>,
+    #[async_reg]
+    pub ok2: Reg<Bit, S>,
+    pub ok3: Reg<Bit, S>,
+    #[async_reg]
+    pub bd1: Reg<Bit, S>,
+    #[async_reg]
+    pub bd2: Reg<Bit, S>,
+    pub bd3: Reg<Bit, S>,
+    pub cap: Reg<U<64>, S>,
+    pub stamp: Reg<U<64>, S>,
+    pub pend: Reg<Bit, S>,
+    pub ack: Reg<Bit, S>,
+    // ---- ClkTx ----
+    pub rptr: Reg<U<PTRS>, C>,
+    pub readq: Reg<U<35>, C>,
+    pub read_valid: Reg<Bit, C>,
+    pub rgray: Reg<U<PTRS>, C>,
+    pub cpt: Reg<U<PTRS>, C>,
+    #[async_reg]
+    pub hq1: Reg<Bit, C>,
+    #[async_reg]
+    pub hq2: Reg<Bit, C>,
+    pub hq3: Reg<Bit, C>,
+    #[async_reg]
+    pub ak1: Reg<Bit, C>,
+    #[async_reg]
+    pub ak2: Reg<Bit, C>,
+    /// Inside a frame: its first byte released, its last not yet.
+    pub busy: Reg<Bit, C>,
+    /// A released frame not yet resolved (ok or bad).
+    pub unres: Reg<Bit, C>,
+    pub sfd_seen: Reg<Bit, C>,
+    pub sent_last: Reg<Bit, C>,
+    pub win: Reg<U<4>, C>,
+    pub t_sfd: Reg<Bit, C>,
+    pub t_ok: Reg<Bit, C>,
+    pub t_bad: Reg<Bit, C>,
+    // ---- ghosts (checks only) ----
+    /// Frames released (first byte sent), ok, bad: ClkTx.
+    pub g_rel: Reg<U<8>, C>,
+    pub g_ok: Reg<U<8>, C>,
+    pub g_bad: Reg<U<8>, C>,
+    /// Stamps sent: clk_sys.
+    pub g_st: Reg<U<8>, S>,
+    /// Bytes accepted in the current (uncommitted) frame: clk_sys.
+    pub g_open: Reg<U<PTRS>, S>,
+}
+
+/// The wide transmit store: 1024 beats, up to 4096 payload bytes.
+pub type TxWords32 = TxWords32G<10, 1024, 11, DefaultClock, ClkTx>;
+/// The same logic with a 16-byte memory, for the formal proof.
+pub type TxWords32Formal = TxWords32G<4, 16, 5, DefaultClock, ClkTx>;
+
+impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock> Default
+    for TxWords32G<A, D, P, S, C>
+{
+    fn default() -> Self {
+        TxWords32G {
+            mem: Mem::default(),
+            last_shadow: Mem::default(),
+            wptr: Reg::default(),
+            cptr: Reg::default(),
+            cx: Reg::default(),
+            hreq: Reg::default(),
+            ha1: Reg::default(),
+            ha2: Reg::default(),
+            rg1: Reg::default(),
+            rg2: Reg::default(),
+            rb: Reg::default(),
+            sf1: Reg::default(),
+            sf2: Reg::default(),
+            sf3: Reg::default(),
+            ok1: Reg::default(),
+            ok2: Reg::default(),
+            ok3: Reg::default(),
+            bd1: Reg::default(),
+            bd2: Reg::default(),
+            bd3: Reg::default(),
+            cap: Reg::default(),
+            stamp: Reg::default(),
+            pend: Reg::default(),
+            ack: Reg::default(),
+            rptr: Reg::default(),
+            readq: Reg::default(),
+            read_valid: Reg::default(),
+            rgray: Reg::default(),
+            cpt: Reg::default(),
+            hq1: Reg::default(),
+            hq2: Reg::default(),
+            hq3: Reg::default(),
+            ak1: Reg::default(),
+            ak2: Reg::default(),
+            busy: Reg::default(),
+            unres: Reg::default(),
+            sfd_seen: Reg::default(),
+            sent_last: Reg::default(),
+            win: Reg::default(),
+            t_sfd: Reg::default(),
+            t_ok: Reg::default(),
+            t_bad: Reg::default(),
+            g_rel: Reg::default(),
+            g_ok: Reg::default(),
+            g_bad: Reg::default(),
+            g_st: Reg::default(),
+            g_open: Reg::default(),
+        }
+    }
+}
+
+#[lower]
+impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock>
+    Unit<
+        (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
+        (Tx<Ts, S>, Tx<FrameWord32, C>),
+    > for TxWords32G<A, D, P, S, C>
+{
+    async fn run(
+        &mut self,
+        (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
+        (stamps, tx_frames): (Tx<Ts, S>, Tx<FrameWord32, C>),
+    ) {
+        join2(
+            // ---------------- clk_sys ----------------
+            async {
+                loop {
+                    S::rising().await;
+                    let wptr = self.wptr.get();
+                    let cptr = self.cptr.get();
+                    let cx = self.cx.get();
+                    let hreq = self.hreq.get();
+                    let g = self.rg2.get();
+                    // The read pointer as seen here, back to binary (`rb`
+                    // registers it; `rs` is the registered value).
+                    let rs_n = g
+                        ^ (g >> 1u32)
+                        ^ (g >> 2u32)
+                        ^ (g >> 3u32)
+                        ^ (g >> 4u32)
+                        ^ (g >> 5u32)
+                        ^ (g >> 6u32)
+                        ^ (g >> 7u32)
+                        ^ (g >> 8u32)
+                        ^ (g >> 9u32)
+                        ^ (g >> 10u32)
+                        ^ (g >> 11u32)
+                        ^ (g >> 12u32)
+                        ^ (g >> 13u32)
+                        ^ (g >> 14u32)
+                        ^ (g >> 15u32);
+                    let rs = self.rb.get();
+                    let used = wptr - rs;
+                    let full = Bit::from(used == D);
+
+                    // Input: an aborted last is taken even when full (it
+                    // writes nothing).
+                    let b = frames.head();
+                    let bv = Bit::from(frames.peek().is_some());
+                    let abort_in = b.last & b.err;
+                    let take = bv & (!full | abort_in);
+                    check!(!take | Bit::from(b.keep == 8u8) | Bit::from(b.keep == 12u8)
+                        | Bit::from(b.keep == 14u8) | Bit::from(b.keep == 15u8),
+                        "accepted beat has contiguous nonempty keep");
+                    check!(!take | b.last | Bit::from(b.keep == 15u8),
+                        "only the final beat can be partial");
+                    check!(!take | !b.err | b.last, "err only accompanies last");
+                    let _ = frames.recv_if(!full | abort_in);
+                    let wr = take & !abort_in;
+                    let commit = wr & b.last;
+                    let rewind = take & abort_in;
+                    let wptr1 = wptr + 1;
+
+                    // Handshake of the committed pointer.
+                    let hs_idle = Bit::from(self.ha2.get() == hreq);
+                    let offer = hs_idle & Bit::from(cx != cptr);
+
+                    // Timestamp events.
+                    let sfd_e = self.sf2.get() ^ self.sf3.get();
+                    let ok_e = self.ok2.get() ^ self.ok3.get();
+                    let bad_e = self.bd2.get() ^ self.bd3.get();
+                    let now = time.get().slice::<32, 64>() - TX_STAMP_BIAS;
+                    let capv = mux(sfd_e, now, self.cap.get());
+                    let pend = self.pend.get();
+                    let send = pend & stamps.ready();
+                    if send.to_bool() {
+                        stamps.send(self.stamp.get());
+                    }
+
+                    // ---- properties (clk_sys) ----
+                    let rp = self.rptr.get();
+                    let open = self.g_open.get();
+                    let m_cp = self.last_shadow.read((cptr - 1).slice::<0, A>());
+                    let m_cx = self.last_shadow.read((cx - 1).slice::<0, A>());
+                    check!(used <= D, "occupancy seen by the writer never exceeds the memory");
+                    check!(rp - rs <= used, "the synchronised read pointer lags the real one");
+                    check!(wptr - rp <= D, "never more unread bytes than the memory holds");
+                    check!(wptr - cptr == open, "bytes past the commit point are exactly the open frame");
+                    check!(cptr - rp <= wptr - rp, "the commit point is between read and write pointers");
+                    if wr.to_bool() {
+                        check!(wptr - rp < D, "a write never lands on an unread byte");
+                    }
+                    if Bit::from(cptr != rp).to_bool() {
+                        check!(
+                            m_cp.bit(0).to_bool(),
+                            "the byte before the commit point is a frame's last"
+                        );
+                    }
+                    if Bit::from(cx != rp).to_bool() {
+                        check!(
+                            m_cx.bit(0).to_bool(),
+                            "the offered commit point ends a frame"
+                        );
+                    }
+                    check!(cx - rp <= cptr - rp, "the offered commit point is at or behind the commit point");
+                    // Event chains: one transition at most in flight.
+                    let par = self.t_ok.get() ^ self.t_bad.get();
+                    let ok_fl = self.t_ok.get() ^ self.ok3.get();
+                    let bad_fl = self.t_bad.get() ^ self.bd3.get();
+                    check!(
+                        (self.t_ok.get() ^ self.ok1.get()).zext::<2>()
+                            + (self.ok1.get() ^ self.ok2.get()).zext::<2>()
+                            + (self.ok2.get() ^ self.ok3.get()).zext::<2>()
+                            <= 1,
+                        "ok toggle: one change at most in the synchroniser"
+                    );
+                    check!(
+                        (self.t_bad.get() ^ self.bd1.get()).zext::<2>()
+                            + (self.bd1.get() ^ self.bd2.get()).zext::<2>()
+                            + (self.bd2.get() ^ self.bd3.get()).zext::<2>()
+                            <= 1,
+                        "bad toggle: one change at most in the synchroniser"
+                    );
+                    check!(
+                        (self.t_sfd.get() ^ self.sf1.get()).zext::<2>()
+                            + (self.sf1.get() ^ self.sf2.get()).zext::<2>()
+                            + (self.sf2.get() ^ self.sf3.get()).zext::<2>()
+                            <= 1,
+                        "sfd toggle: one change at most in the synchroniser"
+                    );
+                    check!(
+                        (self.ack.get() ^ self.ak1.get()).zext::<2>()
+                            + (self.ak1.get() ^ self.ak2.get()).zext::<2>()
+                            <= 1,
+                        "ack toggle: one change at most in the synchroniser"
+                    );
+                    check!(
+                        ok_fl.zext::<2>() + bad_fl.zext::<2>() + pend.zext::<2>() <= 1,
+                        "one resolved frame at most awaits its acknowledgement"
+                    );
+                    check!(
+                        (par ^ self.ack.get()) == (ok_fl | bad_fl | pend),
+                        "every resolution is acknowledged once"
+                    );
+                    check!(
+                        self.g_st.get() + pend.zext::<8>() + ok_fl.zext::<8>() == self.g_ok.get(),
+                        "one stamp per frame that went out complete, none for the others"
+                    );
+                    cover!(full & bv, "back-pressure: the buffer is full");
+                    cover!(rewind & Bit::from(open != 0), "an aborted frame is dropped");
+                    cover!(send, "a stamp is delivered");
+                    cover!(send & Bit::from(self.g_st.get() == 1), "two stamps are delivered");
+
+                    with!(self <= {
+                        wr ? mem.at(wptr.slice::<0, A>()): (b.data.zext::<35>() << 3u32) | ((word_bytes(b.keep)-U::<3>::from(1u8)).slice::<0,2>().zext::<35>() << 1u32) | b.last.zext::<35>(),
+                        wr ? last_shadow.at(wptr.slice::<0,A>()): b.last.zext::<1>(),
+                        wr ? { wptr: wptr1, g_open: open + 1 },
+                        commit ? { cptr: wptr1, g_open: 0 },
+                        rewind ? { wptr: cptr, g_open: 0 },
+                        offer ? { cx: cptr, hreq: !hreq },
+                        Bit::One ? {
+                            ha1: self.hq3.get(),
+                            ha2: self.ha1.get(),
+                            rg1: self.rgray.get(),
+                            rg2: self.rg1.get(),
+                            rb: rs_n,
+                            sf1: self.t_sfd.get(),
+                            sf2: self.sf1.get(),
+                            sf3: self.sf2.get(),
+                            ok1: self.t_ok.get(),
+                            ok2: self.ok1.get(),
+                            ok3: self.ok2.get(),
+                            bd1: self.t_bad.get(),
+                            bd2: self.bd1.get(),
+                            bd3: self.bd2.get(),
+                        },
+                        sfd_e ? cap: now,
+                        ok_e ? { pend: Bit::One, stamp: capv },
+                        send ? { pend: Bit::Zero, ack: !self.ack.get(), g_st: self.g_st.get() + 1 },
+                        bad_e ? ack: !self.ack.get(),
+                    });
+                }
+            },
+            // ---------------- ClkTx ----------------
+            async {
+                loop {
+                    C::rising().await;
+                    let rp = self.rptr.get();
+                    let cpt = self.cpt.get();
+                    let busy = self.busy.get();
+                    let unres = self.unres.get();
+                    let seen = self.sfd_seen.get();
+                    let slast = self.sent_last.get();
+                    let win = self.win.get();
+                    let par = self.t_ok.get() ^ self.t_bad.get();
+
+                    // Committed pointer handshake.
+                    let hq_e = self.hq2.get() ^ self.hq3.get();
+
+                    // Release.
+                    let word = self.readq.get();
+                    let hdata = word.slice::<3, 32>();
+                    let hlast = word.bit(0);
+                    let have = Bit::from(rp != cpt);
+                    let free = !busy & !unres & Bit::from(self.ak2.get() == par);
+                    let can = have & self.read_valid.get() & (busy | free);
+                    let snd = can & tx_frames.ready();
+                    if snd.to_bool() {
+                        tx_frames.send(FrameWord32 { data: hdata, keep: word_keep(word.slice::<1,2>().zext::<3>()+U::<3>::from(1u8)), last: hlast, err: Bit::Zero });
+                    }
+                    let start = snd & !busy;
+                    let rp1 = rp + 1;
+                    // Look ahead only when the current beat is consumed.
+                    // Otherwise refresh the held address, including while a
+                    // not-yet-committed location is being filled by clk_sys.
+                    let read_at = mux(snd, rp1, rp);
+
+                    // Resolution.
+                    let s = sfd.get();
+                    let u = underrun.get();
+                    let take_sfd = s & unres & !seen;
+                    let bad = u & unres;
+                    let armed = unres & seen & slast;
+                    let ok = armed & Bit::from(win == RESOLVE_WAIT) & !bad;
+
+                    // ---- properties (ClkTx) ----
+                    let cptr = self.cptr.get();
+                    let cx = self.cx.get();
+                    let wptr = self.wptr.get();
+                    let m_cpt = self.last_shadow.read((cpt - 1).slice::<0, A>());
+                    check!(!snd | (word.bit(0) == self.last_shadow.read(rp.slice::<0,A>()).bit(0)),
+                        "prefetched last bit belongs to the current read pointer");
+                    check!(!busy | have, "no gap inside a released frame: its next byte is there");
+                    check!(cpt - rp <= cx - rp, "the released region ends at or behind the offered commit point");
+                    check!(cpt - rp <= cptr - rp, "only committed bytes are released");
+                    check!(cptr - rp <= wptr - rp, "the commit point is behind the write pointer");
+                    check!(wptr - rp <= D, "the read pointer never passes the writer");
+                    if Bit::from(cpt != rp).to_bool() {
+                        check!(
+                            m_cpt.bit(0).to_bool(),
+                            "the released region ends with a frame's last"
+                        );
+                    }
+                    if snd.to_bool() {
+                        check!(rp != cptr, "a byte is released only after its frame's last was received");
+                        check!(!start | !unres, "one frame in flight at a time");
+                    }
+                    check!(
+                        self.rgray.get() == (rp ^ (rp >> 1u32)),
+                        "the crossing read pointer is the Gray code of the read pointer"
+                    );
+                    check!(
+                        (self.hreq.get() ^ self.hq1.get()).zext::<2>()
+                            + (self.hq1.get() ^ self.hq2.get()).zext::<2>()
+                            + (self.hq2.get() ^ self.hq3.get()).zext::<2>()
+                            + (self.hq3.get() ^ self.ha1.get()).zext::<2>()
+                            + (self.ha1.get() ^ self.ha2.get()).zext::<2>()
+                            <= 1,
+                        "commit handshake: one change at most around the loop"
+                    );
+                    if Bit::from(self.hq3.get() == self.hreq.get()).to_bool() {
+                        check!(cpt == cx, "a completed handshake leaves the offered pointer loaded");
+                    }
+                    check!(
+                        self.g_rel.get() == self.g_ok.get() + self.g_bad.get() + unres.zext::<8>(),
+                        "every released frame is resolved once, ok or bad"
+                    );
+                    check!(!unres | (par == self.ack.get()), "a frame in flight waits on no earlier acknowledgement");
+                    check!(win <= RESOLVE_WAIT, "resolution wait counter range");
+                    check!(!slast | !busy, "the last byte ends the frame");
+                    if unres.to_bool() {
+                        check!(
+                            (self.t_ok.get() == self.ok3.get()) && (self.t_bad.get() == self.bd3.get()),
+                            "nothing of an earlier frame is in flight while one is unresolved"
+                        );
+                    }
+                    cover!(start, "a frame is released");
+                    cover!(snd & hlast & Bit::from(self.g_rel.get() == 2), "two frames go out");
+                    cover!(ok, "a frame is resolved as sent");
+                    cover!(bad, "a frame is resolved as truncated (underrun)");
+                    cover!(snd & busy & hlast, "a frame of two bytes or more is released complete");
+
+                    with!(self <= {
+                        readq: self.mem.read(read_at.slice::<0,A>()),
+                        read_valid: Bit::One,
+                        hq_e ? cpt: self.cx.get(),
+                        Bit::One ? {
+                            hq1: self.hreq.get(),
+                            hq2: self.hq1.get(),
+                            hq3: self.hq2.get(),
+                            ak1: self.ack.get(),
+                            ak2: self.ak1.get(),
+                        },
+                        snd ? { rptr: rp1, rgray: rp1 ^ (rp1 >> 1u32) },
+                        snd & hlast ? { busy: Bit::Zero, sent_last: Bit::One },
+                        start ? {
+                            busy: !hlast,
+                            unres: Bit::One,
+                            sfd_seen: Bit::Zero,
+                            sent_last: hlast,
+                            win: 0,
+                            g_rel: self.g_rel.get() + 1,
+                        },
+                        take_sfd ? { sfd_seen: Bit::One, t_sfd: !self.t_sfd.get() },
+                        armed & Bit::from(win < RESOLVE_WAIT) ? win: win + 1,
+                        ok ? { unres: Bit::Zero, t_ok: !self.t_ok.get(), g_ok: self.g_ok.get() + 1 },
+                        bad ? { unres: Bit::Zero, t_bad: !self.t_bad.get(), g_bad: self.g_bad.get() + 1 },
+                    });
+                }
+            },
+        )
+        .await;
+    }
+}

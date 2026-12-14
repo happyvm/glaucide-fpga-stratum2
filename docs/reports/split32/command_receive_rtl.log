@@ -1,0 +1,4 @@
+PASS generated RTL: empty FIFO ignored, atomic command, exactly one step pulse, trim-only update
+/mnt/c/Users/JC/Documents/Codex/2026-12-13/https-github-com-happyvm-glaucide-fpga/asic/split32/command_receive_tb.v:25: $finish called at 106000 (1ps)
+PASS generated RTL: 5000 counter ticks, prepared clamp/increment, exact step events
+/mnt/c/Users/JC/Documents/Codex/2026-12-13/https-github-com-happyvm-glaucide-fpga/asic/split32/clock_pipeline_tb.v:38: $finish called at 50006000 (1ps)

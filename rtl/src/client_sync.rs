@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+//! NTP discipline; its containing domain selects its clock.
+use super::clock_filter::ClockFilter;
+use super::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
+use super::selection::Selection;
+use super::servo::Servo;
+use super::sync_state::SyncState;
+use crate::config::ConfigSet;
+use crate::ntp_types::{PeerStat, Sample, Selected};
+use crate::top::{n_enabled, peer_ref};
+use std::marker::PhantomData;
+use txhdl::types::{Bit, U};
+use txhdl::{lower, Trace};
+/// Selected fan-out: one `Selected` in, the same to two consumers. Takes
+/// an element only when both outputs have room and sends it to both in
+/// that cycle (no element is duplicated or lost; a stalled consumer stalls
+/// the producer).
+#[derive(Trace, Default)]
+pub struct ForkSelected {}
+
+#[lower]
+impl Unit<Rx<Selected>, (Tx<Selected>, Tx<Selected>)> for ForkSelected {
+    async fn run(&mut self, inp: Rx<Selected>, (a, b): (Tx<Selected>, Tx<Selected>)) {
+        loop {
+            DefaultClock::rising().await;
+            let go = Bit::from(inp.peek().is_some()) & a.ready() & b.ready();
+            let v = inp.head();
+            let _ = inp.recv_if(go);
+            if go.to_bool() {
+                a.send(v);
+                b.send(v);
+            }
+        }
+    }
+}
+
+/// Glue of [`ClientSync`]: the 32.32 time (`time >> 32`, registered: one
+/// cycle late, irrelevant for the ageing it is used for) for the
+/// selection's `now`, and the one Reference ID of the sync state on both
+/// of the server's `ref_id` / `ref_id6` (RFC 5905: the reference id names
+/// the system peer, whatever the family of the request).
+#[derive(Trace, Default)]
+pub struct ClientGlue {
+    pub now_r: Reg<U<64>>,
+}
+
+#[lower]
+impl Unit<(In<U<96>>, In<U<32>>), (Out<U<64>>, Out<U<32>>, Out<U<32>>)> for ClientGlue {
+    async fn run(
+        &mut self,
+        (time, ref_in): (In<U<96>>, In<U<32>>),
+        (now, ref_id, ref_id6): (Out<U<64>>, Out<U<32>>, Out<U<32>>),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            now.set(self.now_r.get());
+            ref_id.set(ref_in.get());
+            ref_id6.set(ref_in.get());
+            self.now_r.set(time.get().slice::<32, 64>());
+        }
+    }
+}
+
+/// Phase B sync source (`WithClient`): `samples`/`miss` (from the NTP
+/// client, T4.2) -> `ClockFilter` -> `Selection` -> fork -> { `Servo` ->
+/// `trim`, `step`, `step_en` of the clock; `SyncState` -> `synced`,
+/// `stratum`, `ref_id` (= `ref_id6`), `ref_ts`, `root_delay`,
+/// `root_disp` of the server }. The servo's `synced` is the sync state's
+/// `servo_synced`. `peer_ref0..3` are the reference ids of the
+/// configuration's upstream slots, computed at synthesis
+/// (`refid_ipv4`/`refid_ipv6` of `ConfigSet::UPSTREAM[i]`). Every link is a
+/// registered channel or a register-driven wire (filter, selection, servo
+/// and sync state have registered outputs, their headers).
+///
+/// In `ArtyCoreClient` (`top_client.rs`) `samples`/`miss` come from the
+/// NTP client. In [`ArtyCore`] they are fed by [`Idle`] units: the filter
+/// never gets a sample, the selection never runs, the servo keeps trim 0
+/// and the state stays unsynchronised (stratum 16), i.e. the same
+/// behaviour as [`Standalone`].
+#[derive(Trace)]
+pub struct ClientSync<C: ConfigSet> {
+    pub filter: ClockFilter,
+    pub selection: Selection,
+    pub fork: ForkSelected,
+    pub servo: Servo,
+    pub state: SyncState,
+    pub glue: ClientGlue,
+    _c: PhantomData<C>,
+}
+
+impl<C: ConfigSet> Default for ClientSync<C> {
+    fn default() -> Self {
+        ClientSync {
+            filter: Default::default(),
+            selection: Default::default(),
+            fork: Default::default(),
+            servo: Default::default(),
+            state: Default::default(),
+            glue: Default::default(),
+            _c: PhantomData,
+        }
+    }
+}
+
+/// Number of enabled upstream slots of `C` (`UPSTREAM[i].2`, the
+/// `up<i>_en` wires of `config`): the selection's `n_en` (start-up
+/// majority, security finding F4).
+#[lower]
+impl<C: ConfigSet>
+    Unit<
+        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
+        (
+            Out<Bit>,
+            Out<U<8>>,
+            Out<U<32>>,
+            Out<U<32>>,
+            Out<U<64>>,
+            Out<U<32>>,
+            Out<U<32>>,
+            Out<U<32>>,
+            Out<U<96>>,
+            Out<Bit>,
+        ),
+    > for ClientSync<C>
+{
+    async fn run(
+        &mut self,
+        (time, precision, poll_log2, samples, miss): (
+            In<U<96>>,
+            In<U<8>>,
+            In<U<8>>,
+            Rx<Sample>,
+            Rx<U<2>>,
+        ),
+        (synced, stratum, ref_id, ref_id6, ref_ts, root_delay, root_disp, trim, step, step_en): (
+            Out<Bit>,
+            Out<U<8>>,
+            Out<U<32>>,
+            Out<U<32>>,
+            Out<U<64>>,
+            Out<U<32>>,
+            Out<U<32>>,
+            Out<U<32>>,
+            Out<U<96>>,
+            Out<Bit>,
+        ),
+    ) {
+        let (st_tx, st_rx) = chan::<PeerStat, DefaultClock>();
+        let (sel_tx, sel_rx) = chan::<Selected, DefaultClock>();
+        let (sv_tx, sv_rx) = chan::<Selected, DefaultClock>();
+        let (ss_tx, ss_rx) = chan::<Selected, DefaultClock>();
+        let (now_o, now) = signal::<U<64>, DefaultClock>();
+        let (ref_o, ref_i) = signal::<U<32>, DefaultClock>();
+        let (state_o, _state) = signal::<U<3>, DefaultClock>();
+        let (ssync_o, ssync) = signal::<Bit, DefaultClock>();
+        let (leap_o, _leap) = signal::<U<2>, DefaultClock>();
+        let time_b = time.clone();
+        let time_c = time.clone();
+        join2(
+            join2(
+                join2(
+                    self.filter.run((samples, miss), st_tx),
+                    self.selection.run(
+                        (st_rx, now, tie(U::<3>::new(n_enabled::<C>() as u128))),
+                        sel_tx,
+                    ),
+                ),
+                join2(
+                    self.fork.run(sel_rx, (sv_tx, ss_tx)),
+                    self.glue.run((time, ref_i), (now_o, ref_id, ref_id6)),
+                ),
+            ),
+            join2(
+                self.servo.run(
+                    (sv_rx, poll_log2, time_b),
+                    (trim, step, step_en, state_o, ssync_o),
+                ),
+                self.state.run(
+                    (
+                        ss_rx,
+                        time_c,
+                        ssync,
+                        precision,
+                        tie(U::<32>::new(peer_ref::<C>(0) as u128)),
+                        tie(U::<32>::new(peer_ref::<C>(1) as u128)),
+                        tie(U::<32>::new(peer_ref::<C>(2) as u128)),
+                        tie(U::<32>::new(peer_ref::<C>(3) as u128)),
+                    ),
+                    (
+                        synced, stratum, ref_o, ref_ts, root_delay, root_disp, leap_o,
+                    ),
+                ),
+            ),
+        )
+        .await;
+    }
+}

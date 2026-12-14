@@ -122,10 +122,22 @@ impl
             let v2 = Bit::from(p2.peek().is_some());
             let v3 = Bit::from(p3.peek().is_some());
             // Stream contract of each payload input (stream.rs, rule 2).
-            assume!(!v0 | !b0.err | b0.last, "payload: err only together with last (stream contract 2)");
-            assume!(!v1 | !b1.err | b1.last, "payload: err only together with last (stream contract 2)");
-            assume!(!v2 | !b2.err | b2.last, "payload: err only together with last (stream contract 2)");
-            assume!(!v3 | !b3.err | b3.last, "payload: err only together with last (stream contract 2)");
+            assume!(
+                !v0 | !b0.err | b0.last,
+                "payload: err only together with last (stream contract 2)"
+            );
+            assume!(
+                !v1 | !b1.err | b1.last,
+                "payload: err only together with last (stream contract 2)"
+            );
+            assume!(
+                !v2 | !b2.err | b2.last,
+                "payload: err only together with last (stream contract 2)"
+            );
+            assume!(
+                !v3 | !b3.err | b3.last,
+                "payload: err only together with last (stream contract 2)"
+            );
 
             // Round-robin choice: order rr+1, rr+2, rr+3, rr.
             // `ek_i`: source i wins when rr == k (order rr+1, rr+2, rr+3, rr).
@@ -145,10 +157,22 @@ impl
             let e31 = !q0 & q1;
             let e32 = !q0 & !q1 & q2;
             let e33 = !q0 & !q1 & !q2 & q3;
-            let s0 = (Bit::from(rr == 0) & e00) | (Bit::from(rr == 1) & e10) | (Bit::from(rr == 2) & e20) | (Bit::from(rr == 3) & e30);
-            let s1 = (Bit::from(rr == 0) & e01) | (Bit::from(rr == 1) & e11) | (Bit::from(rr == 2) & e21) | (Bit::from(rr == 3) & e31);
-            let s2 = (Bit::from(rr == 0) & e02) | (Bit::from(rr == 1) & e12) | (Bit::from(rr == 2) & e22) | (Bit::from(rr == 3) & e32);
-            let s3 = (Bit::from(rr == 0) & e03) | (Bit::from(rr == 1) & e13) | (Bit::from(rr == 2) & e23) | (Bit::from(rr == 3) & e33);
+            let s0 = (Bit::from(rr == 0) & e00)
+                | (Bit::from(rr == 1) & e10)
+                | (Bit::from(rr == 2) & e20)
+                | (Bit::from(rr == 3) & e30);
+            let s1 = (Bit::from(rr == 0) & e01)
+                | (Bit::from(rr == 1) & e11)
+                | (Bit::from(rr == 2) & e21)
+                | (Bit::from(rr == 3) & e31);
+            let s2 = (Bit::from(rr == 0) & e02)
+                | (Bit::from(rr == 1) & e12)
+                | (Bit::from(rr == 2) & e22)
+                | (Bit::from(rr == 3) & e32);
+            let s3 = (Bit::from(rr == 0) & e03)
+                | (Bit::from(rr == 1) & e13)
+                | (Bit::from(rr == 2) & e23)
+                | (Bit::from(rr == 3) & e33);
             let any = q0 | q1 | q2 | q3;
 
             let hroom = hdr.ready();
@@ -162,14 +186,26 @@ impl
             let _ = h1.recv_if(t1);
             let _ = h2.recv_if(t2);
             let _ = h3.recv_if(t3);
-            let winner = mux(s1, U::<2>::from(1u8), mux(s2, U::<2>::from(2u8), mux(s3, U::<2>::from(3u8), U::<2>::from(0u8))));
+            let winner = mux(
+                s1,
+                U::<2>::from(1u8),
+                mux(
+                    s2,
+                    U::<2>::from(2u8),
+                    mux(s3, U::<2>::from(3u8), U::<2>::from(0u8)),
+                ),
+            );
             let hh0 = h0.head();
             let hh1 = h1.head();
             let hh2 = h2.head();
             let hh3 = h3.head();
             let hsel = EthHdr {
                 dst: mux(s1, hh1.dst, mux(s2, hh2.dst, mux(s3, hh3.dst, hh0.dst))),
-                ethertype: mux(s1, hh1.ethertype, mux(s2, hh2.ethertype, mux(s3, hh3.ethertype, hh0.ethertype))),
+                ethertype: mux(
+                    s1,
+                    hh1.ethertype,
+                    mux(s2, hh2.ethertype, mux(s3, hh3.ethertype, hh0.ethertype)),
+                ),
             };
             if take_h.to_bool() {
                 hdr.send(hsel);
@@ -193,7 +229,11 @@ impl
             let o_data = mux(g1, b1.data, mux(g2, b2.data, mux(g3, b3.data, b0.data)));
             let o_last = mux(g1, b1.last, mux(g2, b2.last, mux(g3, b3.last, b0.last)));
             let o_err = mux(g1, b1.err, mux(g2, b2.err, mux(g3, b3.err, b0.err)));
-            let ob = FrameByte { data: o_data, last: o_last, err: o_err };
+            let ob = FrameByte {
+                data: o_data,
+                last: o_last,
+                err: o_err,
+            };
             if pay_go.to_bool() {
                 payload.send(ob);
             }
@@ -211,37 +251,115 @@ impl
             let dd1 = U::<2>::from(1u8) - rr - U::<2>::from(1u8);
             let dd2 = U::<2>::from(2u8) - rr - U::<2>::from(1u8);
             let dd3 = U::<2>::from(3u8) - rr - U::<2>::from(1u8);
-            check!(Bit::from(m_open == is_pay), "a frame is open exactly while forwarding");
-            check!(!is_pay | Bit::from(gr == m_g), "the grant is held until last was forwarded");
-            check!(!take_h | !m_open, "no hdr is sent inside a frame (no interleaving)");
-            check!(!pay_go | m_open, "hdr precedes its payload: payload bytes only inside a frame");
-            check!(!(t0 | t1 | t2 | t3) | (t0 ^ t1 ^ t2 ^ t3), "at most one source granted at a time");
-            check!(!((t0 & t1) | (t0 & t2) | (t0 & t3) | (t1 & t2) | (t1 & t3) | (t2 & t3)), "at most one hdr taken per cycle");
-            check!(!((r_0 & r_1) | (r_0 & r_2) | (r_0 & r_3) | (r_1 & r_2) | (r_1 & r_3) | (r_2 & r_3)), "at most one payload channel read per cycle");
-            check!(!r_0 | Bit::from(m_g == 0), "a forwarded payload byte comes from the granted source");
-            check!(!r_1 | Bit::from(m_g == 1), "a forwarded payload byte comes from the granted source");
-            check!(!r_2 | Bit::from(m_g == 2), "a forwarded payload byte comes from the granted source");
-            check!(!r_3 | Bit::from(m_g == 3), "a forwarded payload byte comes from the granted source");
-            check!(!pay_go | !o_err | o_last, "output: err only together with last (stream contract 2)");
-            check!(!(t0 | t1 | t2 | t3) | (t0 & Bit::from(winner == 0)) | (t1 & Bit::from(winner == 1)) | (t2 & Bit::from(winner == 2)) | (t3 & Bit::from(winner == 3)), "the grant index matches the source taken");
+            check!(
+                Bit::from(m_open == is_pay),
+                "a frame is open exactly while forwarding"
+            );
+            check!(
+                !is_pay | Bit::from(gr == m_g),
+                "the grant is held until last was forwarded"
+            );
+            check!(
+                !take_h | !m_open,
+                "no hdr is sent inside a frame (no interleaving)"
+            );
+            check!(
+                !pay_go | m_open,
+                "hdr precedes its payload: payload bytes only inside a frame"
+            );
+            check!(
+                !(t0 | t1 | t2 | t3) | (t0 ^ t1 ^ t2 ^ t3),
+                "at most one source granted at a time"
+            );
+            check!(
+                !((t0 & t1) | (t0 & t2) | (t0 & t3) | (t1 & t2) | (t1 & t3) | (t2 & t3)),
+                "at most one hdr taken per cycle"
+            );
+            check!(
+                !((r_0 & r_1)
+                    | (r_0 & r_2)
+                    | (r_0 & r_3)
+                    | (r_1 & r_2)
+                    | (r_1 & r_3)
+                    | (r_2 & r_3)),
+                "at most one payload channel read per cycle"
+            );
+            check!(
+                !r_0 | Bit::from(m_g == 0),
+                "a forwarded payload byte comes from the granted source"
+            );
+            check!(
+                !r_1 | Bit::from(m_g == 1),
+                "a forwarded payload byte comes from the granted source"
+            );
+            check!(
+                !r_2 | Bit::from(m_g == 2),
+                "a forwarded payload byte comes from the granted source"
+            );
+            check!(
+                !r_3 | Bit::from(m_g == 3),
+                "a forwarded payload byte comes from the granted source"
+            );
+            check!(
+                !pay_go | !o_err | o_last,
+                "output: err only together with last (stream contract 2)"
+            );
+            check!(
+                !(t0 | t1 | t2 | t3)
+                    | (t0 & Bit::from(winner == 0))
+                    | (t1 & Bit::from(winner == 1))
+                    | (t2 & Bit::from(winner == 2))
+                    | (t3 & Bit::from(winner == 3)),
+                "the grant index matches the source taken"
+            );
             // Starvation bound: monitor w_i counts frames granted to others
             // while hdr_i is pending; w_i + distance <= 3 (helper), so a
             // pending source is never passed over a fourth time.
-            check!(Bit::from(w0.zext::<3>() + dd0.zext::<3>() <= 3), "starvation monitor 0");
-            check!(!(take_h & !s0 & q0) | Bit::from(w0 <= 2), "source 0 pending is granted within 3 other grants");
-            check!(!(take_h & !s1 & q1) | Bit::from(w1 <= 2), "source 1 pending is granted within 3 other grants");
-            check!(!(take_h & !s2 & q2) | Bit::from(w2 <= 2), "source 2 pending is granted within 3 other grants");
-            check!(!(take_h & !s3 & q3) | Bit::from(w3 <= 2), "source 3 pending is granted within 3 other grants");
-            check!(Bit::from(w1.zext::<3>() + dd1.zext::<3>() <= 3), "starvation monitor 1");
-            check!(Bit::from(w2.zext::<3>() + dd2.zext::<3>() <= 3), "starvation monitor 2");
-            check!(Bit::from(w3.zext::<3>() + dd3.zext::<3>() <= 3), "starvation monitor 3");
+            check!(
+                Bit::from(w0.zext::<3>() + dd0.zext::<3>() <= 3),
+                "starvation monitor 0"
+            );
+            check!(
+                !(take_h & !s0 & q0) | Bit::from(w0 <= 2),
+                "source 0 pending is granted within 3 other grants"
+            );
+            check!(
+                !(take_h & !s1 & q1) | Bit::from(w1 <= 2),
+                "source 1 pending is granted within 3 other grants"
+            );
+            check!(
+                !(take_h & !s2 & q2) | Bit::from(w2 <= 2),
+                "source 2 pending is granted within 3 other grants"
+            );
+            check!(
+                !(take_h & !s3 & q3) | Bit::from(w3 <= 2),
+                "source 3 pending is granted within 3 other grants"
+            );
+            check!(
+                Bit::from(w1.zext::<3>() + dd1.zext::<3>() <= 3),
+                "starvation monitor 1"
+            );
+            check!(
+                Bit::from(w2.zext::<3>() + dd2.zext::<3>() <= 3),
+                "starvation monitor 2"
+            );
+            check!(
+                Bit::from(w3.zext::<3>() + dd3.zext::<3>() <= 3),
+                "starvation monitor 3"
+            );
             cover!(t0, "source 0 granted");
             cover!(t1, "source 1 granted");
             cover!(t2, "source 2 granted");
             cover!(t3, "source 3 granted");
-            cover!(take_h & ((q0 & q1) | (q0 & q2) | (q0 & q3) | (q1 & q2) | (q1 & q3) | (q2 & q3)), "two sources contend");
+            cover!(
+                take_h & ((q0 & q1) | (q0 & q2) | (q0 & q3) | (q1 & q2) | (q1 & q3) | (q2 & q3)),
+                "two sources contend"
+            );
             cover!(end & o_err, "a frame is forwarded with err on last");
-            cover!(end & Bit::from(m_g == 3), "a frame of source 3 is forwarded completely");
+            cover!(
+                end & Bit::from(m_g == 3),
+                "a frame of source 3 is forwarded completely"
+            );
 
             with!(self <= {
                 take_h ? {

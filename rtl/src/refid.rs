@@ -58,7 +58,12 @@ pub const fn md5(msg: &[u8]) -> [u8; 16] {
             | ((blk[4 * w + 3] as u32) << 24);
         w += 1;
     }
-    let (mut a, mut b, mut c, mut d) = (0x6745_2301u32, 0xefcd_ab89u32, 0x98ba_dcfeu32, 0x1032_5476u32);
+    let (mut a, mut b, mut c, mut d) = (
+        0x6745_2301u32,
+        0xefcd_ab89u32,
+        0x98ba_dcfeu32,
+        0x1032_5476u32,
+    );
     let mut r = 0;
     while r < 64 {
         let (f, g) = if r < 16 {
@@ -70,10 +75,7 @@ pub const fn md5(msg: &[u8]) -> [u8; 16] {
         } else {
             (c ^ (b | !d), (7 * r) % 16)
         };
-        let t = a
-            .wrapping_add(f)
-            .wrapping_add(K[r])
-            .wrapping_add(m[g]);
+        let t = a.wrapping_add(f).wrapping_add(K[r]).wrapping_add(m[g]);
         a = d;
         d = c;
         c = b;

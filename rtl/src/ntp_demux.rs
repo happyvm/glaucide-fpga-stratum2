@@ -81,11 +81,8 @@ pub struct NtpDemux {
 }
 
 #[lower]
-impl
-    Unit<
-        (Rx<Meta>, Rx<FrameByte>),
-        (Tx<Meta>, Tx<FrameByte>, Tx<Meta>, Tx<FrameByte>),
-    > for NtpDemux
+impl Unit<(Rx<Meta>, Rx<FrameByte>), (Tx<Meta>, Tx<FrameByte>, Tx<Meta>, Tx<FrameByte>)>
+    for NtpDemux
 {
     async fn run(
         &mut self,
@@ -119,7 +116,11 @@ impl
             let room_b = mux(sel, cli.ready(), srv.ready());
             let take = fwd & have & room_b;
             let _ = payload.recv_if(take);
-            let out = FrameByte { data: b.data, last: b.last, err: b.err };
+            let out = FrameByte {
+                data: b.data,
+                last: b.last,
+                err: b.err,
+            };
             if (take & sel).to_bool() {
                 cli.send(out);
             }
@@ -128,16 +129,41 @@ impl
             }
 
             // ---- formal properties (orchestrator; docs/formal.md, rows "NTP serveur" and "Client NTP") ----
-            assume!(!(self.m_pv.get() & !self.m_pt.get()) | (have & Bit::from(b.data == self.m_pd.get())), "a channel holds its head until it is taken");
+            assume!(
+                !(self.m_pv.get() & !self.m_pt.get())
+                    | (have & Bit::from(b.data == self.m_pd.get())),
+                "a channel holds its head until it is taken"
+            );
             let first = self.m_first.get();
             check!(!go | !fwd, "a datagram is decided only between datagrams");
-            check!(!take | fwd, "payload bytes are forwarded only inside a datagram, after its meta");
-            check!(!first | (self.m_pv.get() & !self.m_pt.get()), "the first byte has been offered and not taken");
-            check!(!first | (Bit::from((self.m_pd.get() & 7u8) == MODE_SERVER) == sel), "the datagram's pair matches the mode of its first byte");
-            check!(!first | fwd, "the first byte is pending only inside a datagram");
-            check!(!(take & first) | (is4 == sel), "mode 4 goes to the client pair, every other mode to the server pair");
-            check!(!(go & is4 & !cli_meta.ready()), "the meta of a reply waits for room on the client pair");
-            check!(!(go & !is4 & !srv_meta.ready()), "the meta of a request waits for room on the server pair");
+            check!(
+                !take | fwd,
+                "payload bytes are forwarded only inside a datagram, after its meta"
+            );
+            check!(
+                !first | (self.m_pv.get() & !self.m_pt.get()),
+                "the first byte has been offered and not taken"
+            );
+            check!(
+                !first | (Bit::from((self.m_pd.get() & 7u8) == MODE_SERVER) == sel),
+                "the datagram's pair matches the mode of its first byte"
+            );
+            check!(
+                !first | fwd,
+                "the first byte is pending only inside a datagram"
+            );
+            check!(
+                !(take & first) | (is4 == sel),
+                "mode 4 goes to the client pair, every other mode to the server pair"
+            );
+            check!(
+                !(go & is4 & !cli_meta.ready()),
+                "the meta of a reply waits for room on the client pair"
+            );
+            check!(
+                !(go & !is4 & !srv_meta.ready()),
+                "the meta of a request waits for room on the server pair"
+            );
             check!(!(take & first & !have), "the first byte is a real byte");
             cover!(go & is4, "a server reply is routed to the client");
             cover!(go & !is4, "a request is routed to the server");

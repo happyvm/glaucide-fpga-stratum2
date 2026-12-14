@@ -63,7 +63,10 @@ use crate::crc32::{crc32_step, INIT};
 use crate::stream::{FrameByte, MAX_FRAME};
 use txhdl::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{assume, check, cover, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
+use txhdl::{
+    assume, check, cover, lower, with, Trace, Transaction as TransactionDerive,
+    Value as ValueDerive,
+};
 
 /// Minimum frame length before the FCS (64 - 4).
 pub const MIN_BODY: usize = 60;
@@ -149,7 +152,10 @@ impl Unit<(Rx<EthHdr>, Rx<FrameByte>, In<U<48>>), Tx<FrameByte>> for EthTx {
             let _ = hdr.recv_if(take_h);
             let pb = payload.head();
             let pv = Bit::from(payload.peek().is_some());
-            assume!(!pb.err | pb.last, "payload: err only together with last (stream contract 2)");
+            assume!(
+                !pb.err | pb.last,
+                "payload: err only together with last (stream contract 2)"
+            );
 
             // What happens this cycle.
             let over = Bit::from(cnt == MAX_FRAME);
@@ -164,132 +170,266 @@ impl Unit<(Rx<EthHdr>, Rx<FrameByte>, In<U<48>>), Tx<FrameByte>> for EthTx {
             let _ = payload.recv_if(pay_in | (is_drain & pv));
 
             // The byte.
-            let hb = mux(cnt == 0, self.dst.get().slice::<40,8>(), mux(cnt == 1, self.dst.get().slice::<32,8>(), mux(cnt == 2, self.dst.get().slice::<24,8>(), mux(cnt == 3, self.dst.get().slice::<16,8>(), mux(cnt == 4, self.dst.get().slice::<8,8>(), mux(cnt == 5, self.dst.get().slice::<0,8>(), mux(cnt == 6, self.src.get().slice::<40,8>(), mux(cnt == 7, self.src.get().slice::<32,8>(), mux(cnt == 8, self.src.get().slice::<24,8>(), mux(cnt == 9, self.src.get().slice::<16,8>(), mux(cnt == 10, self.src.get().slice::<8,8>(), mux(cnt == 11, self.src.get().slice::<0,8>(), mux(cnt == 12, self.et.get().slice::<8,8>(), mux(cnt == 13, self.et.get().slice::<0,8>(), U::<8>::from(0u8)))))))))))))));
+            let hb = mux(
+                cnt == 0,
+                self.dst.get().slice::<40, 8>(),
+                mux(
+                    cnt == 1,
+                    self.dst.get().slice::<32, 8>(),
+                    mux(
+                        cnt == 2,
+                        self.dst.get().slice::<24, 8>(),
+                        mux(
+                            cnt == 3,
+                            self.dst.get().slice::<16, 8>(),
+                            mux(
+                                cnt == 4,
+                                self.dst.get().slice::<8, 8>(),
+                                mux(
+                                    cnt == 5,
+                                    self.dst.get().slice::<0, 8>(),
+                                    mux(
+                                        cnt == 6,
+                                        self.src.get().slice::<40, 8>(),
+                                        mux(
+                                            cnt == 7,
+                                            self.src.get().slice::<32, 8>(),
+                                            mux(
+                                                cnt == 8,
+                                                self.src.get().slice::<24, 8>(),
+                                                mux(
+                                                    cnt == 9,
+                                                    self.src.get().slice::<16, 8>(),
+                                                    mux(
+                                                        cnt == 10,
+                                                        self.src.get().slice::<8, 8>(),
+                                                        mux(
+                                                            cnt == 11,
+                                                            self.src.get().slice::<0, 8>(),
+                                                            mux(
+                                                                cnt == 12,
+                                                                self.et.get().slice::<8, 8>(),
+                                                                mux(
+                                                                    cnt == 13,
+                                                                    self.et.get().slice::<0, 8>(),
+                                                                    U::<8>::from(0u8),
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            );
             let fb = (crc ^ U::<32>::from(INIT)).slice::<0, 8>();
-            let data = mux(send_hdr, hb, mux(send_pay, pb.data, mux(send_fcs, fb, U::<8>::from(0u8))));
+            let data = mux(
+                send_hdr,
+                hb,
+                mux(send_pay, pb.data, mux(send_fcs, fb, U::<8>::from(0u8))),
+            );
             let last = abort | (send_fcs & Bit::from(self.k.get() == 3));
             let errb = abort;
             let next = crc32_step(crc, data);
             let m_n = self.m_n.get();
 
             // Invariants (stated before any wait/branch so they hold every cycle).
-            check!(!is_idle | Bit::from(m_n == 0), "idle: nothing of a frame sent");
-            check!(!is_drain | Bit::from(m_n == 0), "draining: the aborted frame is closed");
-            check!(!(is_hdr | is_pay | is_pad) | Bit::from(m_n == cnt), "bytes sent = bytes counted before the FCS");
-            check!(!is_fcs | Bit::from(m_n == cnt + self.k.get().zext::<11>()), "in the FCS: sent = counted + FCS bytes");
-            check!(cnt <= MAX_FRAME, "a frame has at most 1514 bytes before the FCS");
-            check!(!is_hdr | Bit::from(cnt < 14), "header state ends at byte 14");
-            check!(!is_pad | (Bit::from(cnt >= 14) & Bit::from(cnt < MIN_BODY)), "padding only below 60 bytes");
-            check!(!is_pay | Bit::from(cnt >= 14), "payload follows the header");
-            check!(!is_fcs | Bit::from(cnt >= MIN_BODY), "the FCS comes only after padding to 60 bytes");
-            check!(!(is_hdr & Bit::from(cnt == 0)) | Bit::from(crc == INIT), "the CRC register starts a frame at INIT");
-            check!(!self.m_chk.get() | Bit::from(crc == self.m_exp.get()), "the CRC register is the step of the byte sent");
             check!(
-                !(is_fcs & Bit::from(self.k.get() == 0)) | Bit::from(crc == (self.m_cf.get() >> 0u32)),
+                !is_idle | Bit::from(m_n == 0),
+                "idle: nothing of a frame sent"
+            );
+            check!(
+                !is_drain | Bit::from(m_n == 0),
+                "draining: the aborted frame is closed"
+            );
+            check!(
+                !(is_hdr | is_pay | is_pad) | Bit::from(m_n == cnt),
+                "bytes sent = bytes counted before the FCS"
+            );
+            check!(
+                !is_fcs | Bit::from(m_n == cnt + self.k.get().zext::<11>()),
+                "in the FCS: sent = counted + FCS bytes"
+            );
+            check!(
+                cnt <= MAX_FRAME,
+                "a frame has at most 1514 bytes before the FCS"
+            );
+            check!(
+                !is_hdr | Bit::from(cnt < 14),
+                "header state ends at byte 14"
+            );
+            check!(
+                !is_pad | (Bit::from(cnt >= 14) & Bit::from(cnt < MIN_BODY)),
+                "padding only below 60 bytes"
+            );
+            check!(!is_pay | Bit::from(cnt >= 14), "payload follows the header");
+            check!(
+                !is_fcs | Bit::from(cnt >= MIN_BODY),
+                "the FCS comes only after padding to 60 bytes"
+            );
+            check!(
+                !(is_hdr & Bit::from(cnt == 0)) | Bit::from(crc == INIT),
+                "the CRC register starts a frame at INIT"
+            );
+            check!(
+                !self.m_chk.get() | Bit::from(crc == self.m_exp.get()),
+                "the CRC register is the step of the byte sent"
+            );
+            check!(
+                !(is_fcs & Bit::from(self.k.get() == 0))
+                    | Bit::from(crc == (self.m_cf.get() >> 0u32)),
                 "the CRC register shifts out byte 0 of the final CRC"
             );
             check!(
-                !(send_fcs & Bit::from(self.k.get() == 0)) | Bit::from(data == !(self.m_cf.get() >> 0u32).slice::<0, 8>()),
+                !(send_fcs & Bit::from(self.k.get() == 0))
+                    | Bit::from(data == !(self.m_cf.get() >> 0u32).slice::<0, 8>()),
                 "FCS byte 0 is the complemented CRC byte 0 (little endian on the wire)"
             );
             check!(
-                !(is_fcs & Bit::from(self.k.get() == 1)) | Bit::from(crc == (self.m_cf.get() >> 8u32)),
+                !(is_fcs & Bit::from(self.k.get() == 1))
+                    | Bit::from(crc == (self.m_cf.get() >> 8u32)),
                 "the CRC register shifts out byte 1 of the final CRC"
             );
             check!(
-                !(send_fcs & Bit::from(self.k.get() == 1)) | Bit::from(data == !(self.m_cf.get() >> 8u32).slice::<0, 8>()),
+                !(send_fcs & Bit::from(self.k.get() == 1))
+                    | Bit::from(data == !(self.m_cf.get() >> 8u32).slice::<0, 8>()),
                 "FCS byte 1 is the complemented CRC byte 1 (little endian on the wire)"
             );
             check!(
-                !(is_fcs & Bit::from(self.k.get() == 2)) | Bit::from(crc == (self.m_cf.get() >> 16u32)),
+                !(is_fcs & Bit::from(self.k.get() == 2))
+                    | Bit::from(crc == (self.m_cf.get() >> 16u32)),
                 "the CRC register shifts out byte 2 of the final CRC"
             );
             check!(
-                !(send_fcs & Bit::from(self.k.get() == 2)) | Bit::from(data == !(self.m_cf.get() >> 16u32).slice::<0, 8>()),
+                !(send_fcs & Bit::from(self.k.get() == 2))
+                    | Bit::from(data == !(self.m_cf.get() >> 16u32).slice::<0, 8>()),
                 "FCS byte 2 is the complemented CRC byte 2 (little endian on the wire)"
             );
             check!(
-                !(is_fcs & Bit::from(self.k.get() == 3)) | Bit::from(crc == (self.m_cf.get() >> 24u32)),
+                !(is_fcs & Bit::from(self.k.get() == 3))
+                    | Bit::from(crc == (self.m_cf.get() >> 24u32)),
                 "the CRC register shifts out byte 3 of the final CRC"
             );
             check!(
-                !(send_fcs & Bit::from(self.k.get() == 3)) | Bit::from(data == !(self.m_cf.get() >> 24u32).slice::<0, 8>()),
+                !(send_fcs & Bit::from(self.k.get() == 3))
+                    | Bit::from(data == !(self.m_cf.get() >> 24u32).slice::<0, 8>()),
                 "FCS byte 3 is the complemented CRC byte 3 (little endian on the wire)"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 0)) | Bit::from(data == (self.dst.get() >> 40u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 0))
+                    | Bit::from(data == (self.dst.get() >> 40u32).slice::<0, 8>()),
                 "header byte 0 is destination MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 1)) | Bit::from(data == (self.dst.get() >> 32u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 1))
+                    | Bit::from(data == (self.dst.get() >> 32u32).slice::<0, 8>()),
                 "header byte 1 is destination MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 2)) | Bit::from(data == (self.dst.get() >> 24u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 2))
+                    | Bit::from(data == (self.dst.get() >> 24u32).slice::<0, 8>()),
                 "header byte 2 is destination MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 3)) | Bit::from(data == (self.dst.get() >> 16u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 3))
+                    | Bit::from(data == (self.dst.get() >> 16u32).slice::<0, 8>()),
                 "header byte 3 is destination MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 4)) | Bit::from(data == (self.dst.get() >> 8u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 4))
+                    | Bit::from(data == (self.dst.get() >> 8u32).slice::<0, 8>()),
                 "header byte 4 is destination MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 5)) | Bit::from(data == (self.dst.get() >> 0u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 5))
+                    | Bit::from(data == (self.dst.get() >> 0u32).slice::<0, 8>()),
                 "header byte 5 is destination MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 6)) | Bit::from(data == (self.src.get() >> 40u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 6))
+                    | Bit::from(data == (self.src.get() >> 40u32).slice::<0, 8>()),
                 "header byte 6 is source MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 7)) | Bit::from(data == (self.src.get() >> 32u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 7))
+                    | Bit::from(data == (self.src.get() >> 32u32).slice::<0, 8>()),
                 "header byte 7 is source MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 8)) | Bit::from(data == (self.src.get() >> 24u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 8))
+                    | Bit::from(data == (self.src.get() >> 24u32).slice::<0, 8>()),
                 "header byte 8 is source MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 9)) | Bit::from(data == (self.src.get() >> 16u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 9))
+                    | Bit::from(data == (self.src.get() >> 16u32).slice::<0, 8>()),
                 "header byte 9 is source MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 10)) | Bit::from(data == (self.src.get() >> 8u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 10))
+                    | Bit::from(data == (self.src.get() >> 8u32).slice::<0, 8>()),
                 "header byte 10 is source MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 11)) | Bit::from(data == (self.src.get() >> 0u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 11))
+                    | Bit::from(data == (self.src.get() >> 0u32).slice::<0, 8>()),
                 "header byte 11 is source MAC byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 12)) | Bit::from(data == (self.et.get() >> 8u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 12))
+                    | Bit::from(data == (self.et.get() >> 8u32).slice::<0, 8>()),
                 "header byte 12 is EtherType byte, most significant first"
             );
             check!(
-                !(send_hdr & Bit::from(cnt == 13)) | Bit::from(data == (self.et.get() >> 0u32).slice::<0, 8>()),
+                !(send_hdr & Bit::from(cnt == 13))
+                    | Bit::from(data == (self.et.get() >> 0u32).slice::<0, 8>()),
                 "header byte 13 is EtherType byte, most significant first"
             );
             if go.to_bool() {
-                check!(!errb | last, "err only together with last (stream contract 2)");
+                check!(
+                    !errb | last,
+                    "err only together with last (stream contract 2)"
+                );
                 check!(!last | go, "last is a byte of the stream");
                 check!(Bit::from(m_n + 1 <= 1518), "a frame has at most 1518 bytes");
-                check!(!(last & !errb) | Bit::from(m_n + 1 >= 64), "a good frame has at least 64 bytes with FCS");
+                check!(
+                    !(last & !errb) | Bit::from(m_n + 1 >= 64),
+                    "a good frame has at least 64 bytes with FCS"
+                );
                 check!(!(last & !errb) | send_fcs, "a good frame ends with its FCS");
-                check!(!send_fcs | Bit::from(m_n >= MIN_BODY), "the FCS follows 60 padded bytes");
+                check!(
+                    !send_fcs | Bit::from(m_n >= MIN_BODY),
+                    "the FCS follows 60 padded bytes"
+                );
                 check!(!pre | !last, "no last before the FCS");
-                check!(!(last & !errb) | Bit::from(self.k.get() == 3), "last on the fourth FCS byte");
+                check!(
+                    !(last & !errb) | Bit::from(self.k.get() == 3),
+                    "last on the fourth FCS byte"
+                );
             }
-            cover!(send_fcs & last & Bit::from(m_n >= 63) & Bit::from(cnt >= 64), "a long frame is sent complete");
+            cover!(
+                send_fcs & last & Bit::from(m_n >= 63) & Bit::from(cnt >= 64),
+                "a long frame is sent complete"
+            );
             cover!(send_pad & Bit::from(cnt == 20), "a short frame is padded");
-            cover!(send_fcs & last & Bit::from(cnt == MIN_BODY), "a frame ends with its FCS at the minimum size");
+            cover!(
+                send_fcs & last & Bit::from(cnt == MIN_BODY),
+                "a frame ends with its FCS at the minimum size"
+            );
             cover!(abort & !over, "a frame is aborted by the payload");
             cover!(abort & over, "a frame is aborted for length");
 
             if go.to_bool() {
-                frames.send(FrameByte { data, last, err: errb });
+                frames.send(FrameByte {
+                    data,
+                    last,
+                    err: errb,
+                });
             }
 
             let end_pay = send_pay & pb.last;

@@ -188,8 +188,8 @@
 //!
 //! The `check!`/`cover!` are written by the orchestrator (row "Filtre/sélection"
 //! of `docs/formal.md`) from the invariants above.
-use crate::ntp_types::{PeerStat, Sample, PHI_Q32};
-use txhdl::comp::{mux, Clock, DefaultClock, Mem, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, Mem, Reg, Rx, Tx, Unit};
+use super::ntp_types::{PeerStat, Sample, PHI_Q32};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -243,7 +243,11 @@ fn shr_rank(x: U<64>, r: U<4>) -> U<64> {
                         mux(
                             r == 5,
                             x >> 6u32,
-                            mux(r == 6, x >> 7u32, mux(r == 7, x >> 8u32, U::<64>::from(0u8))),
+                            mux(
+                                r == 6,
+                                x >> 7u32,
+                                mux(r == 7, x >> 8u32, U::<64>::from(0u8)),
+                            ),
                         ),
                     ),
                 ),
@@ -252,17 +256,68 @@ fn shr_rank(x: U<64>, r: U<4>) -> U<64> {
     )
 }
 
-
 /// `x >> n` for `n` in 0..=7 (0 beyond). Formal only.
 #[lower]
 fn shr8v(x: U<8>, n: U<4>) -> U<8> {
-    mux(n == 0, x, mux(n == 1, x >> 1u32, mux(n == 2, x >> 2u32, mux(n == 3, x >> 3u32, mux(n == 4, x >> 4u32, mux(n == 5, x >> 5u32, mux(n == 6, x >> 6u32, mux(n == 7, x >> 7u32, U::<8>::from(0u8)))))))))
+    mux(
+        n == 0,
+        x,
+        mux(
+            n == 1,
+            x >> 1u32,
+            mux(
+                n == 2,
+                x >> 2u32,
+                mux(
+                    n == 3,
+                    x >> 3u32,
+                    mux(
+                        n == 4,
+                        x >> 4u32,
+                        mux(
+                            n == 5,
+                            x >> 5u32,
+                            mux(n == 6, x >> 6u32, mux(n == 7, x >> 7u32, U::<8>::from(0u8))),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
 }
 
 /// `1 << n` for `n` in 0..=7 (0 beyond). Formal only.
 #[lower]
 fn onehot8(n: U<4>) -> U<8> {
-    mux(n == 0, U::<8>::from(1u8), mux(n == 1, U::<8>::from(2u8), mux(n == 2, U::<8>::from(4u8), mux(n == 3, U::<8>::from(8u8), mux(n == 4, U::<8>::from(16u8), mux(n == 5, U::<8>::from(32u8), mux(n == 6, U::<8>::from(64u8), mux(n == 7, U::<8>::from(128u8), U::<8>::from(0u8)))))))))
+    mux(
+        n == 0,
+        U::<8>::from(1u8),
+        mux(
+            n == 1,
+            U::<8>::from(2u8),
+            mux(
+                n == 2,
+                U::<8>::from(4u8),
+                mux(
+                    n == 3,
+                    U::<8>::from(8u8),
+                    mux(
+                        n == 4,
+                        U::<8>::from(16u8),
+                        mux(
+                            n == 5,
+                            U::<8>::from(32u8),
+                            mux(
+                                n == 6,
+                                U::<8>::from(64u8),
+                                mux(n == 7, U::<8>::from(128u8), U::<8>::from(0u8)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
 }
 
 /// Number of bits set. Formal only.
@@ -282,7 +337,39 @@ fn pc8(x: U<8>) -> U<4> {
 /// 0..=8 (the value of 8 beyond). Formal only.
 #[lower]
 fn dbound(n: U<4>) -> U<64> {
-    mux(n == 0, U::<64>::from(0u64), mux(n == 1, U::<64>::from(34359738368u64), mux(n == 2, U::<64>::from(51539607552u64), mux(n == 3, U::<64>::from(60129542144u64), mux(n == 4, U::<64>::from(64424509440u64), mux(n == 5, U::<64>::from(66571993088u64), mux(n == 6, U::<64>::from(67645734912u64), mux(n == 7, U::<64>::from(68182605824u64), U::<64>::from(68451041280u64)))))))))
+    mux(
+        n == 0,
+        U::<64>::from(0u64),
+        mux(
+            n == 1,
+            U::<64>::from(34359738368u64),
+            mux(
+                n == 2,
+                U::<64>::from(51539607552u64),
+                mux(
+                    n == 3,
+                    U::<64>::from(60129542144u64),
+                    mux(
+                        n == 4,
+                        U::<64>::from(64424509440u64),
+                        mux(
+                            n == 5,
+                            U::<64>::from(66571993088u64),
+                            mux(
+                                n == 6,
+                                U::<64>::from(67645734912u64),
+                                mux(
+                                    n == 7,
+                                    U::<64>::from(68182605824u64),
+                                    U::<64>::from(68451041280u64),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
 }
 
 /// Sorting relation of the minimum-delay stage (`best`, age `bj`) against the
@@ -559,7 +646,11 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             // True |off_b - off0| of two signed 64-bit values, saturated at MAXDISP.
             let ge_o = Bit::from((off_b ^ sign64) >= (off0 ^ sign64));
             let dd0 = mux(ge_o, off_b - off0, off0 - off_b);
-            let dd = mux(Bit::from(dd0 >= U::<64>::from(MAXDISP)), U::<64>::from(MAXDISP), dd0);
+            let dd = mux(
+                Bit::from(dd0 >= U::<64>::from(MAXDISP)),
+                U::<64>::from(MAXDISP),
+                dd0,
+            );
             let pick0 = s_pick & Bit::from(r == 0);
             let pick_j = s_pick & !Bit::from(r == 0);
 
@@ -625,7 +716,11 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let maxd = U::<64>::from(MAXDISP);
             let ph_cp = self.p_head.read(cp);
             let s0 = (cp.zext::<5>() << 3u32) | ph_cp.zext::<5>();
-            let ua = mux(Bit::from(jj == 0), U::<8>::from(0u8), shr8v(um, U::<4>::from(8u8) - jj));
+            let ua = mux(
+                Bit::from(jj == 0),
+                U::<8>::from(0u8),
+                shr8v(um, U::<4>::from(8u8) - jj),
+            );
             let jb = shr8v(cand, bj.zext::<4>()).bit(0);
             let ub0 = shr8v(um, b0.zext::<4>()).bit(0);
             let pb0 = shr8v(pm, b0.zext::<4>()).bit(0);
@@ -644,24 +739,100 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let ek5 = self.m_eff.read(U::<3>::from(5u8));
             let ek6 = self.m_eff.read(U::<3>::from(6u8));
             let ek7 = self.m_eff.read(U::<3>::from(7u8));
-            check!(Bit::from(st <= S_OUT), "the sequencer is in one of its 14 states");
-            check!(!(m_busy ^ run), "an event is being processed exactly from its intake to its PeerStat");
-            check!(!take | !m_busy, "an event is taken only when none is in progress");
-            check!(!(take_s & take_m), "never a sample and a miss in the same cycle");
-            check!(!send_o | m_busy, "a PeerStat is sent only for an event in progress (one per event)");
-            check!(!run | Bit::from(cp == self.m_peer.get()), "the peer processed is the peer of the event");
-            check!(!run | (Bit::from(head == ph_cp) & Bit::from(head + U::<3>::from(1u8) == self.m_ph.get())), "an event moves the head of its peer by one stage");
-            check!(!run | (Bit::from((reach >> 1u32) == (self.m_pr.get() & 0x7Fu8)) & !(reach.bit(0) ^ m_s)), "reach shifts by one: a sample shifts in 1, a miss shifts in 0");
-            check!(!(run & m_s) | (Bit::from(self.m_off.read(s0) == self.m_soff.get()) & Bit::from(self.m_dly.read(s0) == self.m_sdly.get()) & Bit::from(self.m_dsp.read(s0) == self.m_sdsp.get()) & Bit::from(self.m_t4.read(s0) == self.m_st4.get())), "the sample taken is the stage of age 0");
-            check!(!(run & m_s) | (Bit::from(tnow == self.m_st4.get()) & Bit::from(stratum == self.m_sstr.get()) & Bit::from(leap == self.m_slp.get()) & Bit::from(meta.slice::<64, 32>() == self.m_srid.get()) & Bit::from(meta.slice::<32, 32>() == self.m_srdl.get()) & Bit::from(meta.slice::<0, 32>() == self.m_srds.get())), "the metadata and tnow are those of the sample taken");
-            check!(!(run & !m_acc) | (!(hv ^ self.m_hv.get()) & Bit::from(tlast == self.m_tl.get()) & Bit::from(self.p_roff.read(cp) == self.m_ro.get()) & Bit::from(self.p_rdly.read(cp) == self.m_rd.get()) & Bit::from(self.p_rdsp.read(cp) == self.m_rs.get()) & Bit::from(self.p_rjit.read(cp) == self.m_rj.get())), "without an accepted update the stored result is unchanged, all fields together");
+            check!(
+                Bit::from(st <= S_OUT),
+                "the sequencer is in one of its 14 states"
+            );
+            check!(
+                !(m_busy ^ run),
+                "an event is being processed exactly from its intake to its PeerStat"
+            );
+            check!(
+                !take | !m_busy,
+                "an event is taken only when none is in progress"
+            );
+            check!(
+                !(take_s & take_m),
+                "never a sample and a miss in the same cycle"
+            );
+            check!(
+                !send_o | m_busy,
+                "a PeerStat is sent only for an event in progress (one per event)"
+            );
+            check!(
+                !run | Bit::from(cp == self.m_peer.get()),
+                "the peer processed is the peer of the event"
+            );
+            check!(
+                !run | (Bit::from(head == ph_cp)
+                    & Bit::from(head + U::<3>::from(1u8) == self.m_ph.get())),
+                "an event moves the head of its peer by one stage"
+            );
+            check!(
+                !run | (Bit::from((reach >> 1u32) == (self.m_pr.get() & 0x7Fu8))
+                    & !(reach.bit(0) ^ m_s)),
+                "reach shifts by one: a sample shifts in 1, a miss shifts in 0"
+            );
+            check!(
+                !(run & m_s)
+                    | (Bit::from(self.m_off.read(s0) == self.m_soff.get())
+                        & Bit::from(self.m_dly.read(s0) == self.m_sdly.get())
+                        & Bit::from(self.m_dsp.read(s0) == self.m_sdsp.get())
+                        & Bit::from(self.m_t4.read(s0) == self.m_st4.get())),
+                "the sample taken is the stage of age 0"
+            );
+            check!(
+                !(run & m_s)
+                    | (Bit::from(tnow == self.m_st4.get())
+                        & Bit::from(stratum == self.m_sstr.get())
+                        & Bit::from(leap == self.m_slp.get())
+                        & Bit::from(meta.slice::<64, 32>() == self.m_srid.get())
+                        & Bit::from(meta.slice::<32, 32>() == self.m_srdl.get())
+                        & Bit::from(meta.slice::<0, 32>() == self.m_srds.get())),
+                "the metadata and tnow are those of the sample taken"
+            );
+            check!(
+                !(run & !m_acc)
+                    | (!(hv ^ self.m_hv.get())
+                        & Bit::from(tlast == self.m_tl.get())
+                        & Bit::from(self.p_roff.read(cp) == self.m_ro.get())
+                        & Bit::from(self.p_rdly.read(cp) == self.m_rd.get())
+                        & Bit::from(self.p_rdsp.read(cp) == self.m_rs.get())
+                        & Bit::from(self.p_rjit.read(cp) == self.m_rj.get())),
+                "without an accepted update the stored result is unchanged, all fields together"
+            );
             check!(!m_acc | (s_out & hv & !Bit::from(mcnt == 0)), "an accepted update is followed by the PeerStat, with a result and at least one usable stage");
-            check!(!m_acc | (Bit::from(self.p_roff.read(cp) == off0) & Bit::from(self.p_rdly.read(cp) == dly0) & Bit::from(tlast == t40) & Bit::from(self.p_rdsp.read(cp) == dsum) & Bit::from(self.p_rjit.read(cp) == sres.slice::<0, 64>())), "an accepted update stores the rank 0 stage, the dispersion sum and the jitter");
-            check!(!(m_acc & Bit::from(mcnt == 1)) | Bit::from(sres == 0), "one usable stage: jitter 0");
+            check!(
+                !m_acc
+                    | (Bit::from(self.p_roff.read(cp) == off0)
+                        & Bit::from(self.p_rdly.read(cp) == dly0)
+                        & Bit::from(tlast == t40)
+                        & Bit::from(self.p_rdsp.read(cp) == dsum)
+                        & Bit::from(self.p_rjit.read(cp) == sres.slice::<0, 64>())),
+                "an accepted update stores the rank 0 stage, the dispersion sum and the jitter"
+            );
+            check!(
+                !(m_acc & Bit::from(mcnt == 1)) | Bit::from(sres == 0),
+                "one usable stage: jitter 0"
+            );
             // Ageing pass.
-            check!(!run | (Bit::from(r <= 8) & Bit::from(dsum <= dbound(r))), "at most 8 ranks; the dispersion sum after r ranks is at most MAXDISP (1 - 2^-r)");
-            check!(!ageing | (Bit::from(pm == 0) & Bit::from(mcnt == 0) & Bit::from(r == 0) & Bit::from(jj <= 8) & Bit::from(rm == shr8v(reach, jj))), "ageing pass: nothing ranked yet, at most 8 ages, rm is reach from age jj on");
-            check!(!(s_agef | (s_mul & !mk)) | (Bit::from(jj <= 7) & rm.bit(0)), "a dispersion is aged only for a stage of age 0..=7 whose reach bit is set");
+            check!(
+                !run | (Bit::from(r <= 8) & Bit::from(dsum <= dbound(r))),
+                "at most 8 ranks; the dispersion sum after r ranks is at most MAXDISP (1 - 2^-r)"
+            );
+            check!(
+                !ageing
+                    | (Bit::from(pm == 0)
+                        & Bit::from(mcnt == 0)
+                        & Bit::from(r == 0)
+                        & Bit::from(jj <= 8)
+                        & Bit::from(rm == shr8v(reach, jj))),
+                "ageing pass: nothing ranked yet, at most 8 ages, rm is reach from age jj on"
+            );
+            check!(
+                !(s_agef | (s_mul & !mk)) | (Bit::from(jj <= 7) & rm.bit(0)),
+                "a dispersion is aged only for a stage of age 0..=7 whose reach bit is set"
+            );
             check!(!(ageing & ua.bit(0)) | (reach.bit(0) & Bit::from(ek0 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (0)");
             check!(!(ageing & ua.bit(1)) | (reach.bit(1) & Bit::from(ek1 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (1)");
             check!(!(ageing & ua.bit(2)) | (reach.bit(2) & Bit::from(ek2 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (2)");
@@ -670,42 +841,138 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             check!(!(ageing & ua.bit(5)) | (reach.bit(5) & Bit::from(ek5 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (5)");
             check!(!(ageing & ua.bit(6)) | (reach.bit(6) & Bit::from(ek6 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (6)");
             check!(!(ageing & ua.bit(7)) | (reach.bit(7) & Bit::from(ek7 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (7)");
-            check!(!(post & um.bit(0)) | (reach.bit(0) & Bit::from(ek0 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (0)");
-            check!(!(post & um.bit(1)) | (reach.bit(1) & Bit::from(ek1 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (1)");
-            check!(!(post & um.bit(2)) | (reach.bit(2) & Bit::from(ek2 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (2)");
-            check!(!(post & um.bit(3)) | (reach.bit(3) & Bit::from(ek3 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (3)");
-            check!(!(post & um.bit(4)) | (reach.bit(4) & Bit::from(ek4 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (4)");
-            check!(!(post & um.bit(5)) | (reach.bit(5) & Bit::from(ek5 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (5)");
-            check!(!(post & um.bit(6)) | (reach.bit(6) & Bit::from(ek6 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (6)");
-            check!(!(post & um.bit(7)) | (reach.bit(7) & Bit::from(ek7 < maxd)), "a usable stage has its reach bit and an aged dispersion below MAXDISP (7)");
+            check!(
+                !(post & um.bit(0)) | (reach.bit(0) & Bit::from(ek0 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (0)"
+            );
+            check!(
+                !(post & um.bit(1)) | (reach.bit(1) & Bit::from(ek1 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (1)"
+            );
+            check!(
+                !(post & um.bit(2)) | (reach.bit(2) & Bit::from(ek2 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (2)"
+            );
+            check!(
+                !(post & um.bit(3)) | (reach.bit(3) & Bit::from(ek3 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (3)"
+            );
+            check!(
+                !(post & um.bit(4)) | (reach.bit(4) & Bit::from(ek4 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (4)"
+            );
+            check!(
+                !(post & um.bit(5)) | (reach.bit(5) & Bit::from(ek5 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (5)"
+            );
+            check!(
+                !(post & um.bit(6)) | (reach.bit(6) & Bit::from(ek6 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (6)"
+            );
+            check!(
+                !(post & um.bit(7)) | (reach.bit(7) & Bit::from(ek7 < maxd)),
+                "a usable stage has its reach bit and an aged dispersion below MAXDISP (7)"
+            );
             // Ranks: a selection sort over the usable stages.
             check!(!post | (Bit::from((pm & !um) == 0) & Bit::from(mcnt == pc8(pm)) & Bit::from(mcnt <= r)), "the ranked stages are usable stages, mcnt counts them, never more than the ranks filled (at most 8)");
             check!(!post | Bit::from(mcnt == r) | Bit::from(pm == um), "ranks are filled in order: a rank is left empty only when every usable stage is ranked");
-            check!(!s_scan | (Bit::from(r < 8) & !Bit::from(cm == 0) & Bit::from(jj <= 7) & Bit::from(cm == shr8v(cand, jj)) & Bit::from(oh == onehot8(jj))), "scan: candidates left from age jj on, at least one");
-            check!(!(s_scan & found) | (Bit::from(bm == onehot8(bj.zext::<4>())) & Bit::from(bj.zext::<4>() < jj) & jb & Bit::from(bdly == self.m_dly.read(sx_b))), "scan: the best so far is a candidate already scanned, bdly is its delay");
+            check!(
+                !s_scan
+                    | (Bit::from(r < 8)
+                        & !Bit::from(cm == 0)
+                        & Bit::from(jj <= 7)
+                        & Bit::from(cm == shr8v(cand, jj))
+                        & Bit::from(oh == onehot8(jj))),
+                "scan: candidates left from age jj on, at least one"
+            );
+            check!(
+                !(s_scan & found)
+                    | (Bit::from(bm == onehot8(bj.zext::<4>()))
+                        & Bit::from(bj.zext::<4>() < jj)
+                        & jb
+                        & Bit::from(bdly == self.m_dly.read(sx_b))),
+                "scan: the best so far is a candidate already scanned, bdly is its delay"
+            );
             check!(!(s_scan & Bit::from(jj > w4) & cand_w) | (found & minrel(bdly, bj, dw, w)), "scan: the best so far has the minimum delay of the candidates scanned, the newest of equals (any age w)");
-            check!(!s_pick | (Bit::from(r < 8) & found & Bit::from(bm == onehot8(bj.zext::<4>())) & jb & Bit::from(bdly == self.m_dly.read(sx_b))), "pick: the stage picked is a candidate, bdly is its delay");
+            check!(
+                !s_pick
+                    | (Bit::from(r < 8)
+                        & found
+                        & Bit::from(bm == onehot8(bj.zext::<4>()))
+                        & jb
+                        & Bit::from(bdly == self.m_dly.read(sx_b))),
+                "pick: the stage picked is a candidate, bdly is its delay"
+            );
             check!(!(s_pick & cand_w) | minrel(bdly, bj, dw, w), "pick: the stage picked has the minimum delay of the candidates, the newest of equals (any age w)");
             // Rank 0: the result (RFC 5905 §10: the minimum-delay sample of the usable stages).
             let have0 = post & !Bit::from(mcnt == 0);
-            check!(!have0 | (ub0 & pb0 & Bit::from(dly0 == self.m_dly.read(sx_0)) & Bit::from(off0 == self.m_off.read(sx_0)) & Bit::from(t40 == self.m_t4.read(sx_0))), "rank 0: offset, delay and t4 are those of one usable stage");
+            check!(
+                !have0
+                    | (ub0
+                        & pb0
+                        & Bit::from(dly0 == self.m_dly.read(sx_0))
+                        & Bit::from(off0 == self.m_off.read(sx_0))
+                        & Bit::from(t40 == self.m_t4.read(sx_0))),
+                "rank 0: offset, delay and t4 are those of one usable stage"
+            );
             check!(!(have0 & um_w) | minrel(dly0, b0, dw, w), "rank 0 has the minimum delay of the usable stages, the newest of equals (any age w)");
             // Acceptance.
             let jit = s_div | s_sq0 | s_sq;
-            check!(!(jit | s_acc) | (!Bit::from(mcnt == 0) & !m_acc), "a result is computed only with a usable stage, once per event");
+            check!(
+                !(jit | s_acc) | (!Bit::from(mcnt == 0) & !m_acc),
+                "a result is computed only with a usable stage, once per event"
+            );
             check!(!(jit | s_acc) | !self.m_hv.get() | (!Bit::from(t40 == self.m_tl.get()) & Bit::from((t40 - self.m_tl.get()) < sign64)), "an accepted t4 is strictly newer than the previous one (era-modular, RFC 5905 A.5.2)");
-            check!(!jit | Bit::from(mcnt >= 2), "the jitter is computed only with two usable stages or more");
-            check!(!(s_acc & Bit::from(mcnt == 1)) | Bit::from(sres == 0), "one usable stage: the jitter stored is 0");
+            check!(
+                !jit | Bit::from(mcnt >= 2),
+                "the jitter is computed only with two usable stages or more"
+            );
+            check!(
+                !(s_acc & Bit::from(mcnt == 1)) | Bit::from(sres == 0),
+                "one usable stage: the jitter stored is 0"
+            );
             check!(!s_div | Bit::from(it <= 74), "division: at most 75 steps");
             check!(!s_sq | Bit::from(it <= 37), "square root: at most 38 steps");
-            check!(!s_acc | Bit::from(dsum < maxd), "the filter dispersion stored is below MAXDISP");
-            check!(!(send_o & m_acc) | Bit::from(self.p_rdsp.read(cp) < maxd), "PeerStat after an accepted update: dispersion below MAXDISP");
+            check!(
+                !s_acc | Bit::from(dsum < maxd),
+                "the filter dispersion stored is below MAXDISP"
+            );
+            check!(
+                !(send_o & m_acc) | Bit::from(self.p_rdsp.read(cp) < maxd),
+                "PeerStat after an accepted update: dispersion below MAXDISP"
+            );
             // The PeerStat sent.
             let o_dly = self.p_rdly.read(cp);
-            check!(!(send_o & valid) | (hv & !Bit::from(reach == 0) & !Bit::from(stratum == 0) & Bit::from(stratum < 16) & !Bit::from(leap == 3)), "valid: a result exists, reach != 0, stratum 1..=15, leap != 3");
-            check!(!(send_o & m_s & (Bit::from(self.m_sstr.get() == 0) | Bit::from(self.m_sstr.get() > 15) | Bit::from(self.m_slp.get() == 3))) | !valid, "a sample of an unusable peer (stratum 0 or above 15, leap 3) gives valid = 0");
-            check!(!(send_o & !m_s & Bit::from((self.m_pr.get() & 0x7Fu8) == 0)) | !valid, "a miss that empties reach gives valid = 0");
-            check!(!(send_o & m_acc) | (ub0 & Bit::from(o_dly == self.m_dly.read(sx_0)) & Bit::from(self.p_roff.read(cp) == self.m_off.read(sx_0)) & Bit::from(tlast == self.m_t4.read(sx_0))), "PeerStat after an accepted update: offset, delay and t4 of one usable stage");
+            check!(
+                !(send_o & valid)
+                    | (hv
+                        & !Bit::from(reach == 0)
+                        & !Bit::from(stratum == 0)
+                        & Bit::from(stratum < 16)
+                        & !Bit::from(leap == 3)),
+                "valid: a result exists, reach != 0, stratum 1..=15, leap != 3"
+            );
+            check!(
+                !(send_o
+                    & m_s
+                    & (Bit::from(self.m_sstr.get() == 0)
+                        | Bit::from(self.m_sstr.get() > 15)
+                        | Bit::from(self.m_slp.get() == 3)))
+                    | !valid,
+                "a sample of an unusable peer (stratum 0 or above 15, leap 3) gives valid = 0"
+            );
+            check!(
+                !(send_o & !m_s & Bit::from((self.m_pr.get() & 0x7Fu8) == 0)) | !valid,
+                "a miss that empties reach gives valid = 0"
+            );
+            check!(
+                !(send_o & m_acc)
+                    | (ub0
+                        & Bit::from(o_dly == self.m_dly.read(sx_0))
+                        & Bit::from(self.p_roff.read(cp) == self.m_off.read(sx_0))
+                        & Bit::from(tlast == self.m_t4.read(sx_0))),
+                "PeerStat after an accepted update: offset, delay and t4 of one usable stage"
+            );
             check!(!(send_o & m_acc & um_w) | Bit::from(o_dly <= dw), "PeerStat after an accepted update: its delay is the minimum of the usable stages (any age w)");
             // Frame: what an event may write, for any memory address (witness `m_wa`).
             let wa = self.m_wa.get();
@@ -717,21 +984,48 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let e_s = Bit::from(st == 0) & hs;
             let e_m = Bit::from(st == 0) & !hs & hm;
             let e_p = mux(hs, sh.peer, mh);
-            let e_slot = (e_p.zext::<5>() << 3u32) | (self.p_head.read(e_p) - U::<3>::from(1u8)).zext::<5>();
+            let e_slot =
+                (e_p.zext::<5>() << 3u32) | (self.p_head.read(e_p) - U::<3>::from(1u8)).zext::<5>();
             check!(!q_v | self.q_ws.get() | (Bit::from(self.m_off.read(wa) == self.q_off.get()) & Bit::from(self.m_dly.read(wa) == self.q_dly.get()) & Bit::from(self.m_dsp.read(wa) == self.q_dsp.get()) & Bit::from(self.m_t4.read(wa) == self.q_t4.get())), "a stage changes only when a sample is taken, and only the slot before the head of its peer");
-            check!(!q_v | self.q_tk.get() | (Bit::from(self.p_head.read(wp) == self.q_head.get()) & Bit::from(self.p_reach.read(wp) == self.q_reach.get())), "head and reach of a peer change only when an event of that peer is taken");
+            check!(
+                !q_v | self.q_tk.get()
+                    | (Bit::from(self.p_head.read(wp) == self.q_head.get())
+                        & Bit::from(self.p_reach.read(wp) == self.q_reach.get())),
+                "head and reach of a peer change only when an event of that peer is taken"
+            );
             check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "tnow and the metadata of a peer change only when a sample of that peer is taken (a miss leaves them)");
-            check!(!q_v | self.q_acc.get() | (!(self.p_hv.read(wp).bit(0) ^ self.q_hv.get()) & Bit::from(self.p_tlast.read(wp) == self.q_tlast.get()) & Bit::from(self.p_roff.read(wp) == self.q_roff.get()) & Bit::from(self.p_rdly.read(wp) == self.q_rdly.get()) & Bit::from(self.p_rdsp.read(wp) == self.q_rdsp.get()) & Bit::from(self.p_rjit.read(wp) == self.q_rjit.get())), "the result of a peer changes only when an update of that peer is accepted");
-            check!(!self.q_acc.get() | (m_acc & Bit::from(cp == wp)), "a result is accepted only for the peer of the event");
+            check!(
+                !q_v | self.q_acc.get()
+                    | (!(self.p_hv.read(wp).bit(0) ^ self.q_hv.get())
+                        & Bit::from(self.p_tlast.read(wp) == self.q_tlast.get())
+                        & Bit::from(self.p_roff.read(wp) == self.q_roff.get())
+                        & Bit::from(self.p_rdly.read(wp) == self.q_rdly.get())
+                        & Bit::from(self.p_rdsp.read(wp) == self.q_rdsp.get())
+                        & Bit::from(self.p_rjit.read(wp) == self.q_rjit.get())),
+                "the result of a peer changes only when an update of that peer is accepted"
+            );
+            check!(
+                !self.q_acc.get() | (m_acc & Bit::from(cp == wp)),
+                "a result is accepted only for the peer of the event"
+            );
             // Within the reach of the solver (the four below need 22 to 300 cycles: simulation only).
             cover!(take_s, "a sample is taken");
             cover!(take_m, "a miss is taken");
             cover!(s_agef, "the dispersion of a stage is aged");
             cover!(s_rank, "the ageing pass ends");
-            cover!(send_o & m_s & valid & m_acc, "a sample is accepted and reported valid");
+            cover!(
+                send_o & m_s & valid & m_acc,
+                "a sample is accepted and reported valid"
+            );
             cover!(send_o & !m_s & !valid, "a miss is reported with valid = 0");
-            cover!(send_o & m_s & !m_acc, "a sample that is not usable leaves the result unchanged");
-            cover!(s_pick & !Bit::from(r == 0), "a second usable stage is ranked");
+            cover!(
+                send_o & m_s & !m_acc,
+                "a sample that is not usable leaves the result unchanged"
+            );
+            cover!(
+                s_pick & !Bit::from(r == 0),
+                "a second usable stage is ranked"
+            );
 
             with!(self <= {
                 // Intake: shift the stage ring, reach, store the sample.

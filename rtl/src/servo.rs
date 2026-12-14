@@ -4,7 +4,7 @@
 //!
 //! [`Servo`] turns the combined offset of the system peer ([`Selected`],
 //! from the selection T4.4) into the two handles of the
-//! [`DisciplinedClock`](crate::clock::DisciplinedClock) (T2.1): a
+//! [`DisciplinedClock`](super::clock::DisciplinedClock) (T2.1): a
 //! frequency trim and a one-shot phase step. It is a PI loop inspired by
 //! RFC 5905 §11.3 / A.5.5.6 `local_clock()` (states, STEPT, STEPOUT,
 //! PANICT) and by Fakernet (half of the correction applied persistently,
@@ -152,18 +152,18 @@
 //! * step: `step` and `state` new in P+1, `step_en` high in P+1 only, so the
 //!   clock shows the step in P+2 (its own one-cycle latency); `trim` =
 //!   `freq` from P+1. IDLE again in P+1.
-//! * process: phases MUL1 (30 cycles, P+1..P+30), SHR (`pn` cycles), MUL2
+//! * process: LOAD (P+1), MUL1 (30 cycles, P+2..P+31), SHR (`pn` cycles), MUL2
 //!   (17 cycles), FIN and FIN2 (1 cycle each): `state` new in P+1, `trim` =
-//!   old `freq` in P+1 .. P+49+pn, the new `trim` from cycle **P + 50 + pn**
-//!   (54..60 cycles), when the unit is IDLE again and may pop the next
+//!   old `freq` in P+1 .. P+50+pn, the new `trim` from cycle **P + 51 + pn**
+//!   (55..61 cycles), when the unit is IDLE again and may pop the next
 //!   event. (If the slew of the previous update has already expired in
 //!   FIN2, `trim` = `freq` shows the new `freq` one cycle earlier, from
-//!   P + 49 + pn.) The
+//!   P + 50 + pn.) The
 //!   clock applies a trim one cycle after it is driven (clock.rs).
 //!
 //! An event sent on the channel in cycle n (TxHDL `chan`) is popped in cycle
 //! n+1 at the earliest (tests `cycles_per_event`, `back_to_back_events_are_paced`).
-//! Bound: at most 60 cycles per event (poll 10), 1 cycle for an ignored one.
+//! Bound: at most 61 cycles per event (poll 10), 1 cycle for an ignored one.
 //!
 //! # Closed-loop behaviour
 //!
@@ -199,11 +199,45 @@
 //! Area:one 80-bit shift-and-add multiplier (`ma`, `mp`, a 32-bit
 //! multiplier register `mb`) used twice, no divider, no barrel shifter (the
 //! poll shifts are sequential or 7:1 muxes on 17 bits).
-use crate::clock::MAXTRIM as MAXTRIM_U128;
-use crate::ntp_types::Selected;
-use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Unit};
+use super::clock::MAXTRIM as MAXTRIM_U128;
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Unit};
+use super::ntp_types::Selected;
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
+
+/// Compare a signed offset's magnitude with the fixed step threshold,
+/// without placing a 64-bit negation before the comparator.
+#[lower]
+pub fn above_step(th: U<64>) -> Bit {
+    Bit::from(th > U::<64>::from(STEPT_Q)) & Bit::from(th < U::<64>::from(STEPT_Q.wrapping_neg()))
+}
+
+#[lower]
+pub fn above_panic(th: U<64>) -> Bit {
+    Bit::from(th > U::<64>::from(PANICT_Q)) & Bit::from(th < U::<64>::from(PANICT_Q.wrapping_neg()))
+}
+
+/// Combinational equivalence harness with unconstrained 64-bit offsets.
+#[derive(Trace, Default)]
+pub struct ServoThresholdEquiv {}
+#[lower]
+impl Unit<In<U<64>>, ()> for ServoThresholdEquiv {
+    async fn run(&mut self, offset: In<U<64>>, _: ()) {
+        loop {
+            DefaultClock::rising().await;
+            let th = offset.get();
+            let abs = mux(th.bit(63), -th, th);
+            check!(
+                above_step(th) == Bit::from(abs > STEPT_Q),
+                "STEPT equivalence for every offset"
+            );
+            check!(
+                above_panic(th) == Bit::from(abs > PANICT_Q),
+                "PANICT equivalence for every offset"
+            );
+        }
+    }
+}
 
 /// States (RFC 5905 A.5.5.6 numbering, plus PANIC).
 pub const NSET: u8 = 0;
@@ -243,7 +277,7 @@ pub const POLL_MAX: u8 = 10;
 /// Cycles from the pop of a processed event to the first cycle showing the
 /// new trim (and the first cycle the unit can pop again).
 pub const fn process_cycles(poll: u8) -> u64 {
-    1 + MUL1_CYCLES as u64 + poll as u64 + MUL2_CYCLES as u64 + 2
+    2 + MUL1_CYCLES as u64 + poll as u64 + MUL2_CYCLES as u64 + 2
 }
 
 // Phases of the sequencer.
@@ -253,6 +287,7 @@ const SHR: u8 = 2;
 const MUL2: u8 = 3;
 const FIN: u8 = 4;
 const FIN2: u8 = 5;
+const LOAD: u8 = 6;
 
 const SIGN32: u32 = 1 << 31;
 const BIAS_HI: u32 = SIGN32 + MAXTRIM;
@@ -376,7 +411,11 @@ fn sle32(a: U<32>, b: U<32>) -> Bit {
 /// `|x| <= MAXTRIM` for a two's complement word (formal only).
 #[lower]
 fn in_trim(x: U<32>) -> Bit {
-    mux(x.bit(31), Bit::from(x >= U::<32>::from(0u32.wrapping_sub(MAXTRIM))), Bit::from(x <= U::<32>::from(MAXTRIM)))
+    mux(
+        x.bit(31),
+        Bit::from(x >= U::<32>::from(0u32.wrapping_sub(MAXTRIM))),
+        Bit::from(x <= U::<32>::from(MAXTRIM)),
+    )
 }
 
 #[derive(Default, Trace)]
@@ -407,6 +446,11 @@ pub struct Servo {
     /// Multiplier: multiplicand (shifts left), multiplier (shifts right),
     /// accumulator; `mq` the integral time factor, `sm` the slew magnitude.
     pub ma: Reg<U<80>>,
+    /// Two 32-bit halves of the incoming magnitude. Sample without an
+    /// event enable; LOAD consumes them after the decision has been registered.
+    pub mag_lo: Reg<U<32>>,
+    pub mag_hi: Reg<U<32>>,
+    pub mag_carry: Reg<Bit>,
     pub mb: Reg<U<32>>,
     pub mp: Reg<U<80>>,
     pub mq: Reg<U<17>>,
@@ -484,14 +528,29 @@ impl
             let ev = pop & h.valid;
             let th = h.offset;
             let sg = th.bit(63);
-            let a = mux(sg, -th, th);
-            let big = Bit::from(a > STEPT_Q);
-            let huge = Bit::from(a > PANICT_Q);
+            let th_lo = th.slice::<0, 32>();
+            let th_hi = th.slice::<32, 32>();
+            let mag_lo = mux(sg, -th_lo, th_lo);
+            let mag_hi = mux(sg, !th_hi, th_hi);
+            let mag_carry = sg & Bit::from(th_lo == 0u8);
+            let in_load = Bit::from(ph == LOAD);
+            let prepared_mag = (self.mag_hi.get() + self.mag_carry.get().zext::<32>())
+                .concat::<32, 64>(self.mag_lo.get());
+            // |signed(th)| > K is the open unsigned interval (K, -K).
+            // Constant comparisons avoid a 64-bit negation before the event
+            // decision; in particular this handles i64::MIN without overflow.
+            let big = above_step(th);
+            let huge = above_panic(th);
             let jt = h.jitter;
             let jbig = Bit::from(jt >= 2_147_483_648u64);
             let j1 = jt.slice::<0, 34>();
             let j3 = (j1 << 1u32) + j1;
-            let spk = !jbig & Bit::from(a > j3.zext::<64>()) & Bit::from(a > SPKMIN_Q);
+            // The spike gate is consulted only for an offset <= STEPT, whose
+            // magnitude fits in 32 bits. Larger offsets use big/huge above.
+            let spk = !big
+                & !jbig
+                & Bit::from(mag_lo.zext::<34>() > j3)
+                & Bit::from(mag_lo > U::<32>::from(SPKMIN_Q as u32));
             let pin = poll_log2.get();
             let pn = mux(
                 Bit::from(pin < POLL_MIN),
@@ -612,6 +671,19 @@ impl
             let r_abs = mux(th.bit(63), U::<64>::from(0u8) - th, th);
             let r_big = Bit::from(r_abs >= U::<64>::from(STEPT_Q + 1));
             let r_huge = Bit::from(r_abs >= U::<64>::from(PANICT_Q + 1));
+            check!(
+                big == r_big,
+                "constant interval agrees with absolute STEPT comparison"
+            );
+            check!(
+                huge == r_huge,
+                "constant interval agrees with absolute PANICT comparison"
+            );
+            check!(
+                big | (spk
+                    == (!jbig & Bit::from(r_abs > j3.zext::<64>()) & Bit::from(r_abs > SPKMIN_Q))),
+                "small-offset spike gate agrees with the full-width reference"
+            );
             let m_ev = self.m_ev.get();
             let m_big = self.m_big.get();
             let m_huge = self.m_huge.get();
@@ -629,51 +701,201 @@ impl
             let busy = !is_idle;
             let m_after = m_ev & !Bit::from(m_st == NSET);
             // Bounds (trim within +-500 ppm, anti-windup).
-            check!(in_trim(o_trim), "trim is within [-MAXTRIM, MAXTRIM] (+-500 ppm)");
-            check!(in_trim(freq) & in_trim(tr), "the integrator and the slewed trim are within [-MAXTRIM, MAXTRIM]");
-            check!(Bit::from(self.sm.get() <= U::<32>::from(MAXTRIM)), "the slew magnitude is at most MAXTRIM");
-            check!(!Bit::from(m_ph == FIN) | mux(self.m_sg.get(), sle32(freq, self.m_freq.get()), sle32(self.m_freq.get(), freq)), "anti-windup: the integrator never moves against the offset");
-            check!(!Bit::from(m_ph == FIN) | Bit::from(freq == self.m_freq.get()) | mux(self.m_sg.get(), sle32(self.m_sm.get() - U::<32>::from(MAXTRIM), freq), sle32(freq, U::<32>::from(MAXTRIM) - self.m_sm.get())), "anti-windup: the integrator moves at most to MAXTRIM - slew");
-            check!(Bit::from(m_ph == FIN) | Bit::from(freq == self.m_freq.get()), "the integrator changes only at the end of a processed update");
+            check!(
+                in_trim(o_trim),
+                "trim is within [-MAXTRIM, MAXTRIM] (+-500 ppm)"
+            );
+            check!(
+                in_trim(freq) & in_trim(tr),
+                "the integrator and the slewed trim are within [-MAXTRIM, MAXTRIM]"
+            );
+            check!(
+                Bit::from(self.sm.get() <= U::<32>::from(MAXTRIM)),
+                "the slew magnitude is at most MAXTRIM"
+            );
+            check!(
+                !Bit::from(m_ph == FIN)
+                    | mux(
+                        self.m_sg.get(),
+                        sle32(freq, self.m_freq.get()),
+                        sle32(self.m_freq.get(), freq)
+                    ),
+                "anti-windup: the integrator never moves against the offset"
+            );
+            check!(
+                !Bit::from(m_ph == FIN)
+                    | Bit::from(freq == self.m_freq.get())
+                    | mux(
+                        self.m_sg.get(),
+                        sle32(self.m_sm.get() - U::<32>::from(MAXTRIM), freq),
+                        sle32(freq, U::<32>::from(MAXTRIM) - self.m_sm.get())
+                    ),
+                "anti-windup: the integrator moves at most to MAXTRIM - slew"
+            );
+            check!(
+                Bit::from(m_ph == FIN) | Bit::from(freq == self.m_freq.get()),
+                "the integrator changes only at the end of a processed update"
+            );
             // States.
-            check!(Bit::from(st <= PANIC) & !Bit::from(st == FSET) & Bit::from(ph <= FIN2), "state is NSET, SPIK, FREQ, SYNC or PANIC; the sequencer is in one of its 6 phases");
-            check!(m_ev | Bit::from(st == m_st), "the state changes only on a valid event");
-            check!(!(m_ev & Bit::from(m_st == NSET)) | Bit::from(st == FREQ), "NSET: the first valid event leads to FREQ");
-            check!(!(m_after & m_huge) | Bit::from(st == PANIC), "after start-up an offset above PANICT leads to PANIC");
-            check!(!(m_after & m_big & !m_huge) | Bit::from(st == SPIK), "after start-up an offset above STEPT leads to SPIK");
-            check!(!(m_after & !m_big) | Bit::from(st == SYNC) | Bit::from(st == FREQ) | (Bit::from(st == SPIK) & Bit::from(m_st == SYNC)), "a small offset leads to FREQ or SYNC, or to SPIK from SYNC (spike gate)");
-            check!(!Bit::from(st == PANIC) | Bit::from(m_st == PANIC) | (m_after & m_huge), "PANIC is entered only on an offset above PANICT");
-            check!(!o_synced | Bit::from(st == FREQ) | Bit::from(st == SYNC), "synced only in FREQ or SYNC");
+            check!(
+                Bit::from(st <= PANIC) & !Bit::from(st == FSET) & Bit::from(ph <= LOAD),
+                "state is NSET, SPIK, FREQ, SYNC or PANIC; the sequencer is in one of its 7 phases"
+            );
+            check!(
+                m_ev | Bit::from(st == m_st),
+                "the state changes only on a valid event"
+            );
+            check!(
+                !(m_ev & Bit::from(m_st == NSET)) | Bit::from(st == FREQ),
+                "NSET: the first valid event leads to FREQ"
+            );
+            check!(
+                !(m_after & m_huge) | Bit::from(st == PANIC),
+                "after start-up an offset above PANICT leads to PANIC"
+            );
+            check!(
+                !(m_after & m_big & !m_huge) | Bit::from(st == SPIK),
+                "after start-up an offset above STEPT leads to SPIK"
+            );
+            check!(
+                !(m_after & !m_big)
+                    | Bit::from(st == SYNC)
+                    | Bit::from(st == FREQ)
+                    | (Bit::from(st == SPIK) & Bit::from(m_st == SYNC)),
+                "a small offset leads to FREQ or SYNC, or to SPIK from SYNC (spike gate)"
+            );
+            check!(
+                !Bit::from(st == PANIC) | Bit::from(m_st == PANIC) | (m_after & m_huge),
+                "PANIC is entered only on an offset above PANICT"
+            );
+            check!(
+                !o_synced | Bit::from(st == FREQ) | Bit::from(st == SYNC),
+                "synced only in FREQ or SYNC"
+            );
             // Step: only from NSET on an offset above STEPT, one cycle, at most once.
-            check!(!(se ^ (m_ev & Bit::from(m_st == NSET) & m_big)), "step_en exactly in the cycle after a valid event in NSET with |offset| > STEPT");
-            check!(!se | (Bit::from(stp.slice::<32, 64>() == self.m_th.get()) & Bit::from(stp.slice::<0, 32>() == 0)), "the step word is the offset of the event, in the accumulator format");
-            check!(se | Bit::from(stp == self.m_stp.get()), "the step word changes only with step_en");
+            check!(
+                !(se ^ (m_ev & Bit::from(m_st == NSET) & m_big)),
+                "step_en exactly in the cycle after a valid event in NSET with |offset| > STEPT"
+            );
+            check!(
+                !se | (Bit::from(stp.slice::<32, 64>() == self.m_th.get())
+                    & Bit::from(stp.slice::<0, 32>() == 0)),
+                "the step word is the offset of the event, in the accumulator format"
+            );
+            check!(
+                se | Bit::from(stp == self.m_stp.get()),
+                "the step word changes only with step_en"
+            );
             check!(!(se & m_done), "at most one step after reset");
-            check!(!(se | m_done) | !nset, "after a step the state is never NSET again");
-            check!(!se | (is_idle & Bit::from(freq == self.m_freq.get())), "a step starts no computation and leaves the integrator");
-            check!(!(nset & !se) | (Bit::from(stp == 0) & Bit::from(freq == 0) & Bit::from(tr == 0) & is_idle & !m_done), "NSET: no step yet, trim 0");
+            check!(
+                !(se | m_done) | !nset,
+                "after a step the state is never NSET again"
+            );
+            check!(
+                !se | (is_idle & Bit::from(freq == self.m_freq.get())),
+                "a step starts no computation and leaves the integrator"
+            );
+            check!(
+                !(nset & !se)
+                    | (Bit::from(stp == 0)
+                        & Bit::from(freq == 0)
+                        & Bit::from(tr == 0)
+                        & is_idle
+                        & !m_done),
+                "NSET: no step yet, trim 0"
+            );
             // No change without a valid event.
-            check!(!self.m_quiet.get() | (Bit::from(st == m_st) & Bit::from(freq == self.m_freq.get()) & Bit::from(tr == self.m_tr.get()) & Bit::from(tl == self.m_tl.get()) & Bit::from(pl == self.m_pl.get()) & !(muv ^ self.m_muv.get()) & !(slw ^ self.m_slw.get()) & Bit::from(fc == self.m_fc.get()) & Bit::from(stp == self.m_stp.get()) & !se & is_idle), "idle without a valid event (none, or valid = 0): nothing changes (holdover)");
-            check!(!(busy & Bit::from(m_ph == IDLE)) | (m_ev & Bit::from(ph == MUL1)), "a computation starts only on a valid event");
-            check!(!(m_after & m_huge) | (is_idle & Bit::from(freq == self.m_freq.get()) & Bit::from(tr == self.m_tr.get())), "an offset above PANICT is never followed after start-up");
-            check!(!(m_after & m_big & (Bit::from(m_st == FREQ) | Bit::from(m_st == SYNC))) | (is_idle & Bit::from(freq == self.m_freq.get()) & Bit::from(tr == self.m_tr.get())), "FREQ/SYNC: an offset above STEPT is ignored");
-            // Timing of a processed update (header "Timing"): P + 50 + poll cycles.
-            check!(Bit::from(pl <= POLL_MAX) & (!busy | Bit::from(pl >= POLL_MIN)), "the poll of an update is clamped to 4..=10");
-            check!(!busy | (muv & !nset & !Bit::from(st == PANIC)), "a computation runs in SPIK, FREQ or SYNC only");
-            check!(!in_mul1 | (Bit::from(cnt < MUL1_CYCLES) & Bit::from(cyc == cnt8 + U::<8>::from(1u8))), "MUL1 is cycles P+1..P+30");
-            check!(!in_shr | (Bit::from(cnt8 < pl8) & Bit::from(cyc == cnt8 + U::<8>::from(31u8))), "SHR is cycles P+31..P+30+poll");
-            check!(!in_mul2 | (Bit::from(cnt < MUL2_CYCLES) & Bit::from(cyc == cnt8 + pl8 + U::<8>::from(31u8))), "MUL2 is cycles P+31+poll..P+47+poll");
-            check!(!in_fin | Bit::from(cyc == pl8 + U::<8>::from(48u8)), "FIN is cycle P+48+poll");
-            check!(!in_fin2 | Bit::from(cyc == pl8 + U::<8>::from(49u8)), "FIN2 is cycle P+49+poll");
-            check!(!busy | Bit::from(cyc <= 59), "an update is processed in at most 60 cycles");
+            check!(
+                !self.m_quiet.get()
+                    | (Bit::from(st == m_st)
+                        & Bit::from(freq == self.m_freq.get())
+                        & Bit::from(tr == self.m_tr.get())
+                        & Bit::from(tl == self.m_tl.get())
+                        & Bit::from(pl == self.m_pl.get())
+                        & !(muv ^ self.m_muv.get())
+                        & !(slw ^ self.m_slw.get())
+                        & Bit::from(fc == self.m_fc.get())
+                        & Bit::from(stp == self.m_stp.get())
+                        & !se
+                        & is_idle),
+                "idle without a valid event (none, or valid = 0): nothing changes (holdover)"
+            );
+            check!(
+                !(busy & Bit::from(m_ph == IDLE)) | (m_ev & Bit::from(ph == LOAD)),
+                "a computation starts only on a valid event"
+            );
+            check!(
+                !(m_after & m_huge)
+                    | (is_idle
+                        & Bit::from(freq == self.m_freq.get())
+                        & Bit::from(tr == self.m_tr.get())),
+                "an offset above PANICT is never followed after start-up"
+            );
+            check!(
+                !(m_after & m_big & (Bit::from(m_st == FREQ) | Bit::from(m_st == SYNC)))
+                    | (is_idle
+                        & Bit::from(freq == self.m_freq.get())
+                        & Bit::from(tr == self.m_tr.get())),
+                "FREQ/SYNC: an offset above STEPT is ignored"
+            );
+            // Timing of a processed update (header "Timing"): P + 51 + poll cycles.
+            check!(
+                Bit::from(pl <= POLL_MAX) & (!busy | Bit::from(pl >= POLL_MIN)),
+                "the poll of an update is clamped to 4..=10"
+            );
+            check!(
+                !busy | (muv & !nset & !Bit::from(st == PANIC)),
+                "a computation runs in SPIK, FREQ or SYNC only"
+            );
+            check!(
+                !in_load
+                    | Bit::from(
+                        prepared_mag
+                            == mux(self.m_th.get().bit(63), -self.m_th.get(), self.m_th.get())
+                    ),
+                "LOAD uses the magnitude of the accepted event"
+            );
+            check!(
+                !in_mul1
+                    | (Bit::from(cnt < MUL1_CYCLES) & Bit::from(cyc == cnt8 + U::<8>::from(2u8))),
+                "MUL1 is cycles P+2..P+31"
+            );
+            check!(
+                !in_shr | (Bit::from(cnt8 < pl8) & Bit::from(cyc == cnt8 + U::<8>::from(32u8))),
+                "SHR is cycles P+32..P+31+poll"
+            );
+            check!(
+                !in_mul2
+                    | (Bit::from(cnt < MUL2_CYCLES)
+                        & Bit::from(cyc == cnt8 + pl8 + U::<8>::from(32u8))),
+                "MUL2 is cycles P+32+poll..P+48+poll"
+            );
+            check!(
+                !in_fin | Bit::from(cyc == pl8 + U::<8>::from(49u8)),
+                "FIN is cycle P+49+poll"
+            );
+            check!(
+                !in_fin2 | Bit::from(cyc == pl8 + U::<8>::from(50u8)),
+                "FIN2 is cycle P+50+poll"
+            );
+            check!(
+                !busy | Bit::from(cyc <= 60),
+                "an update is processed in at most 61 cycles"
+            );
             cover!(se, "a step is commanded");
             cover!(in_fin2, "an update is processed to its end");
             cover!(Bit::from(st == PANIC), "PANIC is reached");
             cover!(Bit::from(st == SPIK), "SPIK is reached");
-            cover!(m_ev & !m_big & Bit::from(m_st == NSET), "a first small offset is processed without a step");
+            cover!(
+                m_ev & !m_big & Bit::from(m_st == NSET),
+                "a first small offset is processed without a step"
+            );
 
             with!(self <= {
                 se: Bit::Zero,
+                mag_lo: mag_lo,
+                mag_hi: mag_hi,
+                mag_carry: mag_carry,
                 sx: past_poll(el, pl),
                 x8: past_8polls(el, pl),
                 ev ? st: st_n,
@@ -694,14 +916,17 @@ impl
                     pl: pn,
                     muv: Bit::One,
                     tr: freq,
-                    ph: U::<3>::from(MUL1),
-                    cnt: U::<5>::from(0u8),
-                    ma: a.zext::<80>(),
-                    mb: U::<32>::from(CQ),
-                    mp: U::<80>::from(0u32),
+                    ph: U::<3>::from(LOAD),
                     mq: mux(ien, mq, U::<17>::from(0u32)),
                     sg: sg,
                     ki3: !ki_freq,
+                },
+                in_load ? {
+                    ma: prepared_mag.zext::<80>(),
+                    mb: U::<32>::from(CQ),
+                    mp: U::<80>::from(0u32),
+                    cnt: U::<5>::from(0u8),
+                    ph: U::<3>::from(MUL1),
                 },
                 in_mul ? {
                     mp: mp_add,

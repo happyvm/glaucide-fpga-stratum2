@@ -8,7 +8,7 @@
 //! # Hierarchy (what differs from `ArtyCore`)
 //!
 //! ```text
-//! ArtyCoreClient<R, T, C, K>
+//! ArtyCoreClient<R, T, C, K, N>
 //! ├── ... rx_path, fcs, eth_rx, ipv4_rx, ipv6_rx, icmp4 as in ArtyCore
 //! ├── demux4   NtpDemux   udp4_rx NTP pair -> server v4 | merge source 0
 //! ├── demux6   NtpDemux   udp6_rx NTP pair -> server v6 | merge source 1
@@ -138,17 +138,15 @@ use crate::ipv4_tx::{IpTxReq, Ipv4Tx};
 use crate::ipv6_rx::{Ip6Meta, Ipv6Rx};
 use crate::ipv6_tx::{Ip6TxReq, Ipv6Tx};
 use crate::nbr_cache::NbrCache;
+use crate::network_transport32::{ByteNetwork, NetworkMode};
 use crate::ntp_client::NtpClient;
 use crate::ntp_demux::NtpDemux;
 use crate::ntp_reply_route::{ps_to_ntp, NtpReplyRoute, TX_LATENCY_V4, TX_LATENCY_V6};
-use crate::ntp_server::{NtpReplyMeta, NtpServer, rl_mult, RL_LEAK_Q16};
+use crate::ntp_server::{rl_mult, NtpReplyMeta, NtpServer, RL_LEAK_Q16};
 use crate::ntp_types::Sample;
-use crate::rx_path::RxPath;
 use crate::stream::{FrameByte, Meta, Ts};
-use crate::top::{ClientSync, Idle, TopCore, TxArbOf, TxPathOf};
-use crate::udp4_rx::Udp4Rx;
+use crate::top::{ClientSync, Idle, TopCore, TxArbOf};
 use crate::udp4_tx::{Udp4Tx, UdpTxReq};
-use crate::udp6_rx::Udp6Rx;
 use crate::udp6_tx::{Udp6Tx, Udp6TxReq};
 use crate::udp_arb::{MetaArb, UdpArb4, UdpArb6};
 use txhdl::comp::trace::Traceable;
@@ -185,7 +183,7 @@ pub trait ClockSource:
     Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)> + Lower + Port + Traceable + Default
 {
 }
-impl ClockSource for DisciplinedClock {}
+impl<const PIPE: bool> ClockSource for crate::clock::DisciplinedClockOf<PIPE> {}
 
 /// `(A - 1) * INCR`: what [`WarpAdd`] adds per cycle.
 pub const fn warp_step(a: u64) -> u128 {
@@ -245,18 +243,7 @@ impl<const A: u64> ClockSource for WarpClock<A> {}
 /// `out = inp + SERVER_ARB_ADJ`: the server's transmit latency, the
 /// route's family constant plus the arbiter's stage (combinational from the
 /// route's register).
-#[derive(Trace, Default)]
-pub struct LatAdj {}
-
-#[lower]
-impl Unit<In<U<64>>, Out<U<64>>> for LatAdj {
-    async fn run(&mut self, inp: In<U<64>>, out: Out<U<64>>) {
-        loop {
-            DefaultClock::rising().await;
-            out.set(inp.get() + U::<64>::new(SERVER_ARB_ADJ as u128));
-        }
-    }
-}
+pub use crate::clocked_helpers::LatAdj;
 
 // ---------------------------------------------------------------------
 // The core
@@ -267,17 +254,23 @@ impl Unit<In<U<64>>, Out<U<64>>> for LatAdj {
 /// as [`ArtyCore`](crate::top::ArtyCore). The synchronisation source is
 /// always [`ClientSync<C>`].
 #[derive(Trace)]
-pub struct ArtyCoreClient<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
-    pub rx_path: RxPath<R, DefaultClock>,
+pub struct ArtyCoreClient<
+    R: Clock,
+    T: Clock,
+    C: ConfigSet,
+    K: ClockSource,
+    N: NetworkMode<R, T> = ByteNetwork,
+> {
+    pub rx_path: N::Receive,
     pub fcs: FcsCheck,
     pub eth_rx: EthRx,
     pub arp: Arp,
     pub ipv4_rx: Ipv4Rx,
     pub icmp4: IcmpEcho,
-    pub udp4_rx: Udp4Rx,
+    pub udp4_rx: N::Udp4,
     pub ipv6_rx: Ipv6Rx,
     pub icmp6: Icmpv6,
-    pub udp6_rx: Udp6Rx,
+    pub udp6_rx: N::Udp6,
     pub demux4: NtpDemux,
     pub demux6: NtpDemux,
     pub cmerge: MetaArb,
@@ -297,7 +290,7 @@ pub struct ArtyCoreClient<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub ipv6_tx: Ipv6Tx,
     pub tx_arb: TxArbOf,
     pub eth_tx: EthTx,
-    pub tx_path: TxPathOf<T>,
+    pub tx_path: N::Transmit,
     pub cfg: Config<C>,
     pub clock: K,
     pub sync: ClientSync<C>,
@@ -306,7 +299,9 @@ pub struct ArtyCoreClient<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub drain_stamps: crate::top::Drain<Ts>,
 }
 
-impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreClient<R, T, C, K> {
+impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, N: NetworkMode<R, T>> Default
+    for ArtyCoreClient<R, T, C, K, N>
+{
     fn default() -> Self {
         ArtyCoreClient {
             rx_path: Default::default(),
@@ -349,12 +344,15 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreClien
     }
 }
 
-impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> TopCore<R, T> for ArtyCoreClient<R, T, C, K> {}
+impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, N: NetworkMode<R, T>> TopCore<R, T>
+    for ArtyCoreClient<R, T, C, K, N>
+{
+}
 
 #[lower]
-impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
+impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, N: NetworkMode<R, T>>
     Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), Tx<FrameByte, T>>
-    for ArtyCoreClient<R, T, C, K>
+    for ArtyCoreClient<R, T, C, K, N>
 {
     async fn run(
         &mut self,
@@ -671,9 +669,16 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 self.route
                                     .run((rm_rx, rp_rx), (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o)),
                                 join2(
-                                    self.lat.run(route_lat, tx_latency_o),
+                                    self.lat.run(
+                                        (route_lat, tie(U::<64>::from(N::TX_ADJ))),
+                                        tx_latency_o,
+                                    ),
                                     self.entropy.run(
-                                        (tie(U::<64>::new(C::ENTROPY_SEED as u128)), time_f, rx_stamp),
+                                        (
+                                            tie(U::<64>::new(C::ENTROPY_SEED as u128)),
+                                            time_f,
+                                            rx_stamp,
+                                        ),
                                         rnd_o,
                                     ),
                                 ),
@@ -704,8 +709,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                     local_mac_e,
                                     poll_log2_b,
                                     precision_c,
-                                    tie(U::<64>::new(CLIENT_TX_LATENCY_V4 as u128)),
-                                    tie(U::<64>::new(CLIENT_TX_LATENCY_V6 as u128)),
+                                    tie(U::<64>::new((CLIENT_TX_LATENCY_V4 + N::TX_ADJ) as u128)),
+                                    tie(U::<64>::new((CLIENT_TX_LATENCY_V6 + N::TX_ADJ) as u128)),
                                     time_e,
                                     rnd,
                                     cm_rx,

@@ -79,6 +79,8 @@ cargo test -p ntp_fpga                        # suites Rust (longues en mode deb
 python3 -m unittest discover tools/golden     # modèle de référence du protocole
 cargo run -p ntp_fpga --bin top_gen           # écrit out/top/ (serveur seul)
 cargo run -p ntp_fpga --bin top_gen -- --with-client   # variante stratum 2, même dossier
+cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 out/native32 # NTP RX/TX natif32
+cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks out/top # horodatage100 / réseau50 / discipline25 MHz
 vivado -mode batch -source tools/vivado/build.tcl      # synthèse et bitstream : jamais exécuté, voir docs/bringup.md
 ```
 
@@ -117,11 +119,12 @@ Cargo sert à simuler et à générer le Verilog. TxHDL amont utilise Bazel ; ce
 | [docs/architecture.md](docs/architecture.md) | objectif, chaîne de données, décisions (statique, sans DHCP) |
 | [docs/roadmap.md](docs/roadmap.md) | tâches par agent et leur état |
 | [docs/formal.md](docs/formal.md), [docs/formal-report.md](docs/formal-report.md) | méthode et suivi des preuves formelles |
+| [docs/reports/split32/README.md](docs/reports/split32/README.md) | mesures du cœur NTP32 et des domaines 100/50/25 MHz |
 | [docs/resources.md](docs/resources.md) | estimation des ressources (Yosys, sans Vivado) |
 | [docs/top-client-hooks.md](docs/top-client-hooks.md) | câblage du client dans le top stratum 2 |
 | [docs/references.md](docs/references.md), [docs/questions.md](docs/questions.md) | projets de référence ; questions ouvertes |
 | `docs/security.md` | revue de sécurité : à venir (T5.5) |
-| `docs/timing.md` | revue de timing Vivado et CDC : à venir (T5.3) |
+| [docs/timing.md](docs/timing.md) | analyses temporelles et placements-routages expérimentaux ; validation Vivado à compléter |
 
 ## Sécurité
 

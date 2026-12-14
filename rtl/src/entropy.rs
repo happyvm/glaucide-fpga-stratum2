@@ -16,7 +16,7 @@
 //! `ev` in every cycle). What an attacker does not know comes only from:
 //!
 //! 1. `seed`, a **per-device secret constant** (64 bits). The board build
-//!    ties it to [`crate::top_client::ENTROPY_SEED`], a public default: **the
+//!    ties it to [`super::top_client::ENTROPY_SEED`], a public default: **the
 //!    user must set a per-device value** before building a bitstream for a
 //!    public server, and keep it secret (it is in the bitstream: whoever
 //!    reads the configuration flash learns it).
@@ -86,7 +86,7 @@
 //! `init` multiplexer); each of the two 64-bit additions has its own
 //! pipeline stage. Cost: 7 × 64 + 1 = 449 flip-flops (state, `init`, the
 //! three output registers), two 64-bit adders.
-use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -175,19 +175,39 @@ impl Unit<(In<U<64>>, In<U<96>>, In<U<64>>), Out<U<64>>> for Entropy {
             let x_s0 = p0 ^ x_s3;
             let x_s2b = x_s2 ^ x_t;
             let x_s3b = (x_s3 << 45u32) | (x_s3 >> 19u32);
-            let zero = Bit::from(s0 == 0) & Bit::from(s1 == 0) & Bit::from(s2 == 0) & Bit::from(s3 == 0);
+            let zero =
+                Bit::from(s0 == 0) & Bit::from(s1 == 0) & Bit::from(s2 == 0) & Bit::from(s3 == 0);
             let q0 = self.m2_s0.get();
             let q_sum = q0 + self.m2_s3.get();
             let x_out = ((q_sum << 23u32) | (q_sum >> 41u32)) + q0;
-            check!(!ini | m_v, "the state is seeded in the first cycle after reset, not before");
+            check!(
+                !ini | m_v,
+                "the state is seeded in the first cycle after reset, not before"
+            );
             check!(!m_v | ini, "the state is seeded after the first cycle");
-            check!(!(m_v & !m_ini) | (Bit::from(s0 == (self.m_seed.get() ^ 0x9E37_79B9_7F4A_7C15u64)) & Bit::from(s1 == (self.m_seed.get() ^ 0xBF58_476D_1CE4_E5B9u64)) & Bit::from(s2 == 0x94D0_49BB_1331_11EBu64) & Bit::from(s3 == 0x2545_F491_4F6C_DD1Du64)), "seeding: s0 = seed ^ K0, s1 = seed ^ K1, s2 = K2, s3 = K3 (never all zero)");
-            check!(!(m_v & m_ini) | (Bit::from(s0 == x_s0) & Bit::from(s3 == x_s3b)), "one xoshiro256++ step per cycle: s0 and s3");
+            check!(
+                !(m_v & !m_ini)
+                    | (Bit::from(s0 == (self.m_seed.get() ^ 0x9E37_79B9_7F4A_7C15u64))
+                        & Bit::from(s1 == (self.m_seed.get() ^ 0xBF58_476D_1CE4_E5B9u64))
+                        & Bit::from(s2 == 0x94D0_49BB_1331_11EBu64)
+                        & Bit::from(s3 == 0x2545_F491_4F6C_DD1Du64)),
+                "seeding: s0 = seed ^ K0, s1 = seed ^ K1, s2 = K2, s3 = K3 (never all zero)"
+            );
+            check!(
+                !(m_v & m_ini) | (Bit::from(s0 == x_s0) & Bit::from(s3 == x_s3b)),
+                "one xoshiro256++ step per cycle: s0 and s3"
+            );
             check!(!(m_v & m_ini) | (Bit::from(s1 == (x_s1 ^ self.m_e.get())) & Bit::from(s2 == (x_s2b ^ self.m_t.get()))), "one xoshiro256++ step per cycle: s1 and s2, stirred by XOR with ev and time (the stirring cannot cancel the generator)");
             check!(!(ini & !self.m_stir.get()) | !zero, "without stirring the state is never all zero (xoshiro256++ is a bijection of the non-zero states, seeded non-zero)");
-            check!(Bit::from(self.sum.get() == p0 + p3) & Bit::from(self.s0d.get() == p0), "output stage 1: s0 + s3 and s0 of the previous cycle");
+            check!(
+                Bit::from(self.sum.get() == p0 + p3) & Bit::from(self.s0d.get() == p0),
+                "output stage 1: s0 + s3 and s0 of the previous cycle"
+            );
             check!(Bit::from(self.out.get() == x_out), "rnd = rotl(s0 + s3, 23) + s0 of the state two cycles earlier (xoshiro256++ output)");
-            cover!(ini & !zero & !Bit::from(self.out.get() == 0), "a non-zero output from a seeded state");
+            cover!(
+                ini & !zero & !Bit::from(self.out.get() == 0),
+                "a non-zero output from a seeded state"
+            );
             cover!(ini & zero, "an adversarial stirring can cancel the state (the inputs are not adversarial: see the header)");
             cover!(ini & self.m_stir.get() & !zero, "a stirred state");
 

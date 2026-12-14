@@ -1,0 +1,13 @@
+attempt,rtl_sha256,time_fmax_mhz,network_fmax_mhz,discipline_fmax_mhz,all_targets_met,native_directory
+attempt1,0e478688a88551e3113f66700b2fe08368318c8018c98585c7dd6b365d8b179b,34.65,31.86,27.59,False,/home/jc/glaucide-fpga-split32
+attempt_balanced_paired,cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c,110.52,43.2,32.74,False,/home/jc/glaucide-fpga-split32-balanced-paired
+attempt_balanced_unpaired,cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c,100.9,47.5,32.54,False,/home/jc/glaucide-fpga-split32-balanced
+attempt_carry2,0e478688a88551e3113f66700b2fe08368318c8018c98585c7dd6b365d8b179b,50.31,35.88,30.76,False,/home/jc/glaucide-fpga-split32-carry2
+attempt_final_paired,cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c,108.35,39.01,32.72,False,/home/jc/glaucide-fpga-split32-final-paired
+attempt_final_unpaired,cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c,98.04,42.13,33.85,False,/home/jc/glaucide-fpga-split32-final
+attempt_late_paired,fe6188ddcf0e106444995d47829ac2f354d3e4bf8106d8a74677625460a5d27d,73.56,49.4,32.34,False,/home/jc/glaucide-fpga-split32-late-paired
+attempt_late_unpaired,fe6188ddcf0e106444995d47829ac2f354d3e4bf8106d8a74677625460a5d27d,85.04,44.61,28.72,False,/home/jc/glaucide-fpga-split32-late
+attempt_narrow_paired,cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c,90.24,42.12,32.49,False,/home/jc/glaucide-fpga-split32-narrow-paired
+attempt_narrow_unpaired,cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c,91.63,44.39,33.61,False,/home/jc/glaucide-fpga-split32-narrow
+attempt_pipeline,11ae8cc3198e64385b9436fabc292b93c7e373fbd10239769a239b0e6f3e1053,82.69,40.21,32.28,False,/home/jc/glaucide-fpga-split32-pipeline
+attempt_pipeline_paired,11ae8cc3198e64385b9436fabc292b93c7e373fbd10239769a239b0e6f3e1053,96.2,40.86,32.66,False,/home/jc/glaucide-fpga-split32-pipeline-paired

@@ -1,0 +1,33 @@
+{
+  "rtl_sha256": "cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c",
+  "module_clocks": {
+    "arty_top_core_clock": [
+      "clk"
+    ],
+    "arty_top_core_rx_path": [
+      "clk",
+      "clk_rx"
+    ],
+    "arty_top_core_tx_path": [
+      "clk",
+      "clk_tx"
+    ],
+    "arty_top_core_client": [
+      "clk_net"
+    ],
+    "arty_top_core_server": [
+      "clk_net"
+    ],
+    "arty_top_core_sync_engine_filter": [
+      "clk_sync"
+    ],
+    "arty_top_core_sync_engine_selection": [
+      "clk_sync"
+    ],
+    "arty_top_core_sync_engine_servo": [
+      "clk_sync"
+    ]
+  },
+  "async_reg_attributes": 66,
+  "no_undeclared_Bit_valid": true
+}

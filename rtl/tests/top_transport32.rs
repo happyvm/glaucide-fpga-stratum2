@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+use ntp_fpga::network_transport32::WordNetwork32 as TransportMode;
+use ntp_fpga::top::ArtyBoardWithClient32 as BoardUnderTest;
+type CoreW<R,T,C,K> = ntp_fpga::top_client::ArtyCoreClient<R,T,C,K,TransportMode>;
+const CLIENT_TX_LATENCY_V4: u64 = ntp_fpga::top_client::CLIENT_TX_LATENCY_V4
+    + <TransportMode as ntp_fpga::network_transport32::NetworkMode<ClkRx, ClkTx>>::TX_ADJ;
+const CLIENT_TX_LATENCY_V6: u64 = ntp_fpga::top_client::CLIENT_TX_LATENCY_V6
+    + <TransportMode as ntp_fpga::network_transport32::NetworkMode<ClkRx, ClkTx>>::TX_ADJ;
+include!("support/top_client_cases.rs");

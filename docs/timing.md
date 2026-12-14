@@ -1,9 +1,402 @@
-# Analyse temporelle (estimation structurelle, tâche T5.3)
+# Analyse temporelle et placements-routages FPGA
 
 Cible : Arty A7-100T, `xc7a100tcsg324-1` (vitesse -1), `clk_sys` = 100 MHz (10 ns), horloges MII
 `clk_rx` / `clk_tx` = 25 MHz (40 ns). **Vivado n'est pas disponible ici** : ce document ne remplace
 pas le rapport de timing de Vivado (`tools/vivado/build.tcl`, rapports `report_timing_summary`), il
 repère les chemins longs par la structure de la netlist et décrit ce qui a été raccourci.
+
+## Horodatage100 / reseau50 / discipline25 (14 decembre 2026)
+
+Le candidat `top_gen --with-client --native32 --split-clocks` selectionne
+`ArtyBoardSplit32`. Le compteur discipline et la capture des SFD restent a
+100MHz ; Ethernet/IP/UDP/NTP et les controles ARP/ICMP passent a50MHz ;
+le filtre, la selection des pairs, le servo et l'etat NTP passent a25MHz.
+Les trois horloges viennent du meme MMCM, a phase zero. Les mesures,
+instantanes de temps, etats et commandes traversent des FIFO CDC explicites.
+Un saut d'heure produit une seule impulsion dans le domaine rapide.
+
+La regression de cette version passe626 tests, zero echec, un ignore.
+Les trois profils de charge logique1Gb/s passent8192 requetes chacun,
+soit24576 reponses. L'horloge de temps reste reellement a100MHz pendant
+ces essais. Les fenetres historiques T1/T3 sont conservees, sans elargissement ;
+les compensations de transport sont recalibrees pour les frontieres CDC.
+Le Verilog et l'enveloppe MMCM passent l'elaboration ; un test Verilog
+controle egalement l'application unique des sauts d'heure.
+
+Les sources communes sont instanciees avec des registres/canaux types par
+horloge (`net50`, `sync25`), sans duplication des algorithmes reseau/servo.
+Les anciennes variantes restent disponibles. Les mesures physiques de ce
+candidat sont resumees dans [le rapport archive](reports/split32/README.md) ; ne pas lui attribuer les
+frequences des anciens candidats ci-dessous.
+
+Le compteur de cette variante prepare le clamp et l'increment dans deux
+registres100MHz. Les corrections de frequence prennent effet20ns plus tard ;
+les ticks et les sauts gardent leur fonctionnement initial. Le client lit T1
+dans un registre pendant la reception, avant les soustractions de CHK.
+Le test du compteur couvre20000 cycles Rust et5000 cycles Verilog generes.
+
+Les additions du compteur utilisent des blocs32bits avec retenues precalculees.
+Le checksum
+UDP4/6 est termine en trois etapes supplementaires ; ces cycles sont inclus
+dans les compensations (IPv4 1.815us, IPv6 1.915us a50MHz). Le diviseur PHY
+prepare son compte terminal un cycle avant, sans changer la periode MDC.
+
+
+Placement-routage final du candidat :
+
+- Reseau32bits : cible50MHz, Fmax47.50MHz, FAIL, marge-1.053ns
+- Horodatage/compteur/PHY : cible100MHz, Fmax100.90MHz, PASS, marge+0.089ns
+- MII RX : cible25MHz, Fmax134.44MHz, PASS, marge+32.562ns
+- Filtre/selection/servo : cible25MHz, Fmax32.54MHz, PASS, marge+9.269ns
+- MII TX : cible25MHz, Fmax133.51MHz, PASS, marge+32.510ns
+
+Ressources : 50054LUT, 42095FF, 5BRAM36, 12DSP. Coeur seul ; modele nextpnr experimental, pas de signoff Vivado hold/IO/MMCM.
+
+## Chemin NTP natif32 complet (14 décembre 2026)
+
+`top_gen --with-client --native32` sélectionne `ArtyBoardNative32` :
+Ethernet, IPv4/IPv6, UDP et NTP client/serveur traitent des mots32 en
+réception **et** émission. Les canaux portent `data32/keep4/last/err` ;
+les métadonnées et les checksums suivent des voies distinctes.
+Les interfaces PHY MII et les branches de contrôle ARP/ICMP gardent leurs
+moteurs octet. Aucun de ces adaptateurs ne sérialise le chemin NTP.
+Les anciens modes restent disponibles ; le mode historique par défaut
+n'est pas le candidat mesuré ici.
+
+La régression passe **608 tests**, avec un test ignoré, zéro échec et zéro
+erreur de contrat (21 avertissements). Les essais de charge du cœur complet
+répondent à **512 requêtes IPv4, 256 IPv6 et 512 mixtes** offertes au débit
+logique de 1 Gbit/s, sans perte ni doublon, avec contrôle CRC/IP/UDP.
+Le PHY de substitution active cinq octets par huit ticks de5ns : ce test
+ne prouve pas la tenue physique d'un MAC125MHz.
+Le serveur traite une réponse en34cycles ; son hash conserve les mêmes
+buckets grâce à deux voies radix4 de16étapes et une attente BRAM explicite.
+La calibration MII25MHz conserve les fenêtres de tests : T1−20.0..+9.8ns,
+T3−24.9..+10.0ns, hors PHY externe. Le CRC parallèle est vérifié par
+évaluation symbolique GF(2) du RTL pour tous les mots et CRC initiaux32bits,
+sur quatre longueurs ; ce n'est pas une preuve du système entier.
+
+Synthèse : **44 422 LUT, 38 295 FF, 5 BRAM36 et 12 DSP**, soit +6206LUT
+et +5012FF face au précédent hybride. Ce changement augmente le débit
+architectural, avec un coût de surface. SYS 31.04 MHz (cible 50), RX 143.53 MHz (cible 25), TX 118.88 MHz (cible 25).
+Le DP83848 de la carte reste10/100 ; le gigabit matériel nécessite un
+MAC/PHY adapté et une nouvelle calibration des horodatages.
+Voir `../../asic/full32/RAPPORT.txt` dans l'espace de travail pour les
+journaux, identités RTL, limites et résultats physiques associés.
+
+Essais du meme RTL a frequence reduite :50MHz passe les trois profils
+NTP gigabit ;40MHz passe IPv6 mais echoue au debit IPv4/mixte ;33,3MHz
+echoue sur les trois profils. Ces essais ne valident pas l'heure absolue
+a frequence reduite. La separation reseau/temps/servo reste a implementer.
+
+Mapping route : `-nocarry -nowidelut`, 48424 LUT, 38250 FF, 5 BRAM36, 12 DSP.
+FF principales seulement ; contraintes de couplage LUT/FF relachees.
+Pas de validation Vivado/hold/CDC/IO ni de MAC gigabit physique.
+
+Le test prolonge a50MHz passe **8192requetes par profil**, soit
+**24576reponses verifiees**. Le chemin critique du meilleur routage est
+`core.sync.filter.cp[0] -> core.sync.filter.dv[74].CE` :32,2ns,
+dont5,2ns de logique et27,0ns de routage. Il appartient au filtre NTP.
+Le premier mapping route atteignait27,84MHz avec une limite dans
+le calcul de dispersion de SyncState. Viser un domaine de calcul plus
+lent est donc fonde ; cela ne valide pas encore un reseau50MHz separe.
+
+## UDP RX natif32 et pipelines de validation (14 décembre 2026, mesure suivante)
+
+`top_gen --with-client --transport32 --udp32` sélectionne les moteurs
+UDP RX IPv4/IPv6 natifs32. Le checksum reçoit un mot par cycle sur une
+branche parallèle ; trois étages élastiques finalisent la somme et seul
+le dernier mot de données attend le verdict. Métadonnées et données ont
+des canaux séparés. Les adaptateurs vers IP/NTP restent en octets, ainsi
+que UDP TX : **la conversion réseau32 complète et le gigabit ne sont pas validés**.
+Le build par défaut reste celui en octets.
+
+Le checksum IPv4 utilise une somme repliée16 et un registre de mot avant
+l'addition. Après le dernier octet d'en-tête, un cycle décide le checksum,
+puis les métadonnées sont émises. Cela ajoute un cycle SYS avant le payload
+par rapport à la variante transport32 précédente, sans réduire son débit
+du corps à un octet/cycle. La sélection calcule la distance sur trois
+étages dans ses quatre phases DIST existantes, sans cycle supplémentaire
+par événement. Une saturation anticipée33 remplace les additions67 ;
+l'équivalence exacte de la distance et de l'éligibilité est prouvée.
+
+Idées adaptées de [Forencich](https://github.com/alexforencich/verilog-ethernet/blob/master/rtl/ip_eth_rx.v),
+[Netnod](https://github.com/Netnod/nts/blob/master/src/rtl/nts_engine/nts_rx_buffer.v)
+et [Taxi/Zircon](https://github.com/fpganinja/taxi/blob/master/src/zircon/rtl/zircon_ip_rx_ingress.sv).
+Implémentation TxHDL indépendante ; aucun RTL tiers incorporé.
+
+Placement-routage final, même nextpnr/chipdb/contraintes, graine2 :
+**SYS 38.24 MHz (FAIL à100),
+RX 74.49 MHz (PASS à25),
+TX 89.34 MHz (PASS à25)**.
+Routage terminé sans surutilisation. Contrôles conservés : transport32+servo
+45,34 MHz ; IPv4 replié seul38,34 ; UDP32 intégré avant ces pipelines38,12
+(contrôles en graine1). Aucune attribution causale d'un écart à un bloc isolé.
+Ces estimations de setup ne remplacent pas une fermeture Vivado ou les
+vérifications hold/CDC/E/S sur carte.
+
+| Ressource | UDP32 intégré avant pipelines | UDP32 avec pipelines |
+|---|---:|---:|
+| LUT logiques | 37 046 | 37,068 |
+| LUT mémoire | 1 148 | 1,148 |
+| LUT totales | 38 194 | 38,216 |
+| Bascules | 33 132 | 33,283 |
+| BRAM36 | 5 | 5 |
+| DSP48 | 12 | 12 |
+
+Les deux pipelines coûtent22LUT et151bascules. La variante transport32+servo
+précédente utilisait36 203LUT et30 924bascules : les moteurs UDP et les
+adaptateurs ajoutent donc un coût net, sans économie de BRAM/DSP.
+
+Validation : **502tests réussis,0échec,1ignoré**, contrats0erreur/17avertissements.
+SAT checksum16 et distance33 PASS pour toutes les entrées ; BMC checksum/
+compacteur12cycles, IPv4 32cycles, UDP32 24cycles, sélection20cycles PASS.
+Sélection24cycles a expiré après180s ; aucune preuve non bornée du top.
+Le bloc UDP seul traite256datagrammes48octets en22cycles/paquet sans
+stalls. À50MHz,440ns seraient sous le budget fil IPv4 gigabit912ns ;
+c'est un budget logique local, pas une validation physique50MHz ni gigabit.
+Les tests intégrés de timestamps passent ; ils ne couvrent pas le PHY externe.
+
+Artefacts de cette mesure : `../../asic/native32_udp_pipeline/RAPPORT.txt`,
+`route_identity.json`, `critical_path_sys.txt`, `validation.json` et
+`source_identity.json`. Les sections suivantes décrivent les étapes antérieures.
+
+## Servo et transport 32 bits (14 décembre 2026)
+
+`top_gen --with-client --transport32` sélectionne `ArtyBoardWithClient32`.
+Le CDC RX et le tampon TX transportent des mots, avec conversions en octets
+aux interfaces des moteurs de protocole et du MII. **Ce n'est pas encore
+la conversion complète du chemin IPv4/IPv6/UDP/NTP en 32 bits.** Les débits
+gigabit et les horloges GMII à 125 MHz ne sont pas validés. Le PHY actuel
+reste limité au MII 10/100 ; le build de référence sans ce flag est conservé.
+
+Mesure finale de cette variante : **SYS 45.34 MHz (FAIL à
+100 MHz), RX 71.59 MHz (PASS à 25 MHz), TX 118.60 MHz
+(PASS à 25 MHz)**. Routage complet sans surutilisation, même outil,
+chipdb, contraintes et graine1 que la référence SYS40,24 MHz. Un seul placement ;
+ce résultat ne constitue pas une fermeture Vivado. Validation : 481 tests
+réussis, zéro échec, un ignoré ; T1 −20,0..+4,9 ns, T3 −20,3..+10,0 ns.
+Voir `../../asic/native32/RAPPORT.txt` et `final_frequency_metrics.json`.
+Le chemin critique est `core.ipv4_rx.payload_valid[0] -> core.ipv4_rx.pending_udp[0]` : 3.8 ns de logique et 18.2 ns de
+routage. Le servo n'est plus le pire chemin global de cette réalisation.
+
+Le servo échantillonne séparément la magnitude basse32, le complément haut32
+et la retenue. Un état LOAD reconstitue la magnitude et initialise les
+registres du multiplieur, en séparant leur commande de l'acceptation d'un
+événement. Les seuils STEPT/PANICT utilisent l'intervalle non signé ouvert
+`(K, -K)` au lieu de calculer la négation64 puis comparer. La porte de rejet
+des petites pointes utilise une magnitude32, uniquement lorsque l'offset
+ne dépasse pas STEPT. Les résultats numériques restent ceux du modèle de
+référence ; le calcul dure `51 + poll` cycles (55 à 61), contre `50 + poll`.
+Les événements ignorés et les pas de phase gardent leur calendrier.
+
+Les timestamps RX restent capturés par le chemin SFD indépendant des données.
+À SYS100/MII25, le transport TX ajoute 100 ns au chemin de données ; une
+correction propre à cette variante alimente les prédictions T1/T3. Le biais
+de capture SFD TX reste inchangé. Les essais balayent huit combinaisons de
+phases et les deux familles IP ; cette calibration doit être refaite si les
+horloges ou le MAC changent. Les mêmes scénarios de tests sont partagés avec
+le transport de référence, y compris les annulations et débordements.
+
+Les preuves des comparaisons de seuils portent sur toutes les entrées64.
+La vérification séquentielle du servo est bornée à huit cycles ; elle n'est
+pas une preuve complète du servo ni du top. Les artefacts de tests et de
+placement/routage figurent dans `../../asic/native32/`.
+
+## Suite de l'analyse ASIC : mémoire du limiteur
+
+Le passage de `NtpServer::rl` en BRAM utilise le registre `rlq` existant et
+ne modifie pas les cycles de traitement. La synthèse du top avec client
+économise 2 242 LUT et réduit le fanout des huit bits bas de l'index de 512
+à 4 (voir `resources.md` pour la méthode et les comptes complets).
+
+Avec le modèle structurel ci-dessous, le pire chemin local de `core.server`
+passe de 7,1 à 8,6 ns, notamment à cause du supplément de 1,5 ns attribué
+à une sortie de BRAM. Le pire chemin du domaine système passe de 12,6 à
+12,9 ns dans `core.client`. Ces chiffres utilisent le même
+`synth_xilinx -family xc7 -top arty_top -flatten` avant/après, avec Yosys
+0.71+243. Le modèle ignore la réduction réelle de fanout et le routage.
+**Aucune fermeture temporelle FPGA à 100 MHz n'est démontrée ici.**
+Un rapport Vivado après placement-routage reste nécessaire, notamment sur
+la sortie BRAM et le chemin du client. L'analyse physique Nangate45 de
+la version d'origine est une étude ASIC distincte : ses marges ne sont
+pas transférables à l'Artix-7.
+
+## Selection : coupure du chemin du signe
+
+Le signe de `th_i - th_s` est capture dans le cycle de preparation `CMBI`
+puis consomme apres `DIVW` dans `CMBM`. Les operandes et les index sont
+constants pendant cet intervalle ; une assertion verifie cette correspondance
+lors de l'usage. Les tests de selection couvrent les vecteurs de reference,
+les valeurs extremes et le nombre exact de cycles par evenement.
+
+Avec le meme modele structurel, le pire chemin vers `selection.nn` passe
+de **6,6 a 4,0 ns**. Le chemin vers le registre `cmb_neg` vaut **3,8 ns**.
+La dependance index -> soustraction du signe -> commande d'accumulateur
+est ainsi repartie sur des cycles existants.
+
+La synthese aplatie remappe aussi d'autres unites : l'indicateur global
+systeme de cette version vaut **13,3 ns**, sur `core.client.st` vers la
+memoire `m_fl`, contre 12,6 ns a l'origine. Cela interdit de deduire une
+amelioration globale de Fmax du seul gain local de selection. Le chemin
+serveur reste estime a 8,6 ns. Seul Vivado apres placement-routage permettra
+de conclure sur les 100 MHz FPGA et de prioriser la prochaine correction.
+
+## Objectif d'evolution vers le gigabit
+
+La cible actuelle reste le PHY DP83848J en MII 100 Mbit/s, avec les
+horloges reseau a 25 MHz et le coeur a 100 MHz. Pour conserver un chemin
+interne de 8 bits par cycle en gigabit, l'objectif d'evolution est
+**125 MHz avec un octet accepte par cycle**. Un chemin de 16 ou 32 bits
+abaisse le minimum brut a 62,5 ou 31,25 MHz, mais demande de revoir les
+parseurs, CRC, files et interfaces : elargir les seuls ports ne suffit pas.
+
+Le RGMII gigabit utilise 4 bits DDR a 125 MHz. Le
+[DP83848J actuel](https://www.ti.com/product/DP83848J) est limite a 10/100 :
+le passage au gigabit requiert un PHY et une interface materielle adaptes.
+
+Avant validation gigabit, il faudra verifier le debit avec de petits
+paquets NTP consecutifs, les cycles entre requetes/reponses, les files et
+le backpressure, puis les CDC et les horodatages SFD RX/TX a 125 MHz.
+La base de temps du coeur est actuellement fixee par CLK_HZ = 100000000
+dans rtl/src/clock.rs (INCR et MAXTRIM en dependent). Changer uniquement
+l'horloge physique sans revoir cette configuration fausserait l'heure.
+Cette section fixe un objectif d'architecture ; elle n'annonce pas une
+compatibilite gigabit ni une fermeture temporelle a 125 MHz.
+
+## Verification apres routage FPGA de la reference BRAM + signe
+
+Un placement-routage du coeur stratum 2 avec client a ete termine sur
+XC7A100T CSG324-1, avec nextpnr-xilinx 96bb068 et une graine de placement
+egale a 1. Le routage finit sans conflit de ressources et son controle de
+legalite est termine. Les douze DSP, quatre BRAM36 et trois BUFG sont
+conserves ; les multiplieurs ne sont pas remplaces par des LUT.
+
+| Horloge | Cible | Fmax rapportee apres routage | Verdict de ce flot |
+|---|---:|---:|---|
+| Systeme | 100 MHz | **36,59 MHz** | **Echec** |
+| MII RX | 25 MHz | 136,20 MHz | Reussi |
+| MII TX | 25 MHz | 88,45 MHz | Reussi |
+
+Le pire chemin systeme part de ARP sha[40] et arrive sur le clock enable
+de mac2[42], pour environ 27,3 ns : 1,2 ns de logique et 26,2 ns de
+routage (valeurs arrondies). Plusieurs liaisons traversent une grande
+partie du FPGA. Ce placement ne respecte donc ni 100 MHz ni l'objectif
+futur de 125 MHz. Cela pointe un probleme de placement et de distribution
+du controle d'apprentissage du cache ARP dans ce flot, pas un chiffre
+de profondeur logique.
+
+Le modele de delai nextpnr est experimental. Ce resultat concerne le
+coeur arty_top avec ses pins et BUFG ; il ne valide pas l'enveloppe MMCM,
+les BUFGCE, les delais complets d'E/S, le hold ou le fonctionnement sur
+carte. **Ce n'est pas un verdict Vivado sur la frequence atteignable.**
+
+Un contournement du [probleme DSP du routeur](https://github.com/gatecat/nextpnr-xilinx/issues/92)
+retire uniquement deux connexions CARRYCASCIN non selectionnees et deux
+MULTSIGNIN non utilises, dans une copie de la netlist d'implementation.
+Les modes CARRYINSELREG=0, CARRYINSEL=000 et OPMODEREG=0, OPMODE=0000101
+sont verifies avant suppression. Le RTL et les douze DSP sont conserves.
+Les 62 avertissements de placement concernent des sorties de cascade DSP
+sans utilisateur ; le seul avertissement de routage est l'echec a 100 MHz.
+
+La version d'origine ne passe pas directement le packing de cet outil
+(RAM256X1S non supportee). Les chiffres historiques obtenus avec les DSP
+en LUT et une emulation de cette RAM ne constituent donc pas une mesure
+avant/apres comparable a ce nouveau resultat.
+
+### Essais supplementaires sur les chemins critiques
+
+Trois variantes ont ete testees avec les memes outils, pins, graine 1 et
+objectifs 100/25/25 MHz. Chacune passe les 442 tests RTL (1 ignore).
+
+| Variante | SYS MHz | RX MHz | TX MHz | LUT totales |
+|---|---:|---:|---:|---:|
+| Reference BRAM + signe | 36,59 | 136,20 | 88,45 | 36 855 |
+| ARP : controles SHA pre-calcules | 31,17 | 107,70 | 96,81 | 36 947 |
+| ARP : prefixe d'en-tete pre-calcule | 35,12 | 119,46 | 59,56 | 36 879 |
+| Prefixe ARP + contextes client SCAN/actif distincts | 36,73 | 85,59 | 81,78 | 37 048 |
+
+Ces essais sont retires du code final : les deux premiers degradent la
+frequence globale, le dernier ne gagne que 0,38 % sur une graine pour
+193 LUT de plus. Ce faible ecart ne demontre pas une amelioration robuste.
+Le code ARP/client est restaure a la reference mesuree.
+
+Les chemins critiques se deplacent : ARP, puis etat du client vers
+`cm_chan.head[24]` via les lectures de contexte et les echeances, puis
+`v4p_chan.head[5]` vers CE `v4m_chan.head[123]` dans le dernier essai.
+Ce dernier chemin vaut 27,2 ns, dont 25,2 ns de routage. La prochaine
+correction a evaluer sous Vivado concerne la distribution du controle
+et les chaines de validation/acceptation entre parseurs et FIFO : tampon
+avec commande enregistree ou validation d'en-tete IPv4 enregistree,
+avec verification du backpressure et conservation des timestamps.
+Ces changements d'architecture ne sont pas implementes par ces essais.
+
+### Decoupage du RTL en etages enregistres
+
+La version suivante modifie quatre frontieres de commande :
+
+- `Ipv4Rx` capture la destination du verdict dans `pending_icmp/udp` a la
+  consommation du dernier octet d'en-tete. Les metadonnees sont emises au
+  cycle suivant, avec l'adresse complete et le timestamp deja stockes.
+  L'entree reste bloquee tant que les metadonnees ne sont pas envoyees.
+  Cela retire la validation checksum/adresse du clock enable de la FIFO
+  de metadonnees et de la commande d'acceptation de l'octet courant.
+- `Ipv6Rx` fait de meme apres le quarantieme octet, en capturant aussi la
+  classification solicited-node. L'adresse complete, le timestamp et cette
+  classification restent stables jusqu'a l'emission des metadonnees.
+- ARP capture un masque d'ecriture one-hot et les adresses de l'expediteur,
+  puis ecrit le cache au cycle suivant. Les lectures et resolutions attendent
+  pendant ce commit pour voir la nouvelle entree. `flush` annule une commande
+  en attente et garde sa priorite sur les bits de validite du cache.
+- Le client alterne preparation et decision en `SCAN`. Les cinq predicates
+  d'action sont enregistres avant d'arbitrer l'acceptation des metadonnees.
+  Le pointeur reste stable pendant la paire ; la priorite alterne seulement
+  sur les cycles de decision. Une scrutation sans action prend huit cycles
+  pour quatre slots, contre quatre auparavant. Le calcul de T1 reste au
+  cycle de l'octet 40 de la requete ; le timestamp RX reste celui du paquet.
+
+Sans stall, IPv4 et IPv6 ajoutent un cycle avant le premier octet utile et conservent
+un octet par cycle pendant la charge utile. Les tests ajoutent des stalls
+independants des deux sorties, des timestamps distincts et des paquets
+invalides entre paquets valides. Le test ARP balaie les fronts de flush
+autour de l'apprentissage afin de detecter une resurrection par le pipeline.
+Les canaux TxHDL ont deja un `ready` enregistre (`~tail_v`) : ces etages
+coupent les validations avant les commandes, plutot qu'une propagation
+combinatoire de `ready` entre canaux. Les **447 tests RTL passent**.
+La premiere version, sans coupure IPv6, a ete routee a 33,00 MHz systeme,
+contre 36,59 MHz pour la reference. Son chemin critique est alors devenu
+`ipv6_rx.edst[44]` vers CE `v6m_chan.head[104]`, 30,3 ns dont 28,9 ns de
+routage. Elle ne constitue pas un gain global ; la mesure de la version
+incluant IPv6 est conservee separement : **40,24 MHz systeme**, **82,08 MHz
+RX** et **75,45 MHz TX** apres routage legal. Le systeme gagne **9,98 %**
+sur la reference avec cette graine, mais manque toujours les 100 MHz. Le
+modele reste experimental ; aucune robustesse sur plusieurs graines ni
+validation Vivado/carte n'est annoncee.
+Le nouveau chemin critique part de `servo.sel_valid` vers CE `servo.ma[61]`,
+24,9 ns dont 4,1 ns de logique et 20,7 ns de routage. La prochaine coupure
+doit donc traiter cette arithmetique/commande du servo. Les verdicts reseau
+enregistres ne suffisent pas a fermer le top complet.
+Les mesures de frequence de cette version doivent etre distinguees de la
+reference BRAM + signe et des trois essais combinatoires ci-dessus.
+
+### Architectures publiques a comparer pour la suite
+
+- [NetTimeLogic NtpServer, sections 4.2.4 et 4.4.1](https://www.nettimelogic.com/resources/Ntp_Server_ReferenceManual.pdf) :
+  adaptation PHY vers AXI32bits, coeur50MHz par defaut et horloges PHY
+  distinctes. Exemple documente pour l'option d'elargissement du datapath.
+- [Zircon RX ingress](https://github.com/fpganinja/taxi/blob/master/src/zircon/rtl/zircon_ip_rx_ingress.sv)
+  et [parser](https://github.com/fpganinja/taxi/blob/master/src/zircon/rtl/zircon_ip_rx_parse.sv) :
+  chemins parseur/checksum distincts, metadata en RAM emises par mots64bits.
+  Piste pour reduire les bus de metadata IPv6 tres larges.
+- [Forencich ip_eth_rx](https://github.com/alexforencich/verilog-ethernet/blob/master/rtl/ip_eth_rx.v) :
+  en-tete stocke, valid enregistre, checksum16bits et sortie tamponnee.
+- [Netnod RX buffer](https://github.com/Netnod/nts/blob/master/src/rtl/nts_engine/nts_rx_buffer.v)
+  et [timestamp](https://github.com/Netnod/nts/blob/master/src/rtl/nts_engine/nts_timestamp.v) :
+  BRAM64bits, checksum en plusieurs etages et construction NTP par blocs.
+
+L'elargissement32bits, les descripteurs de metadata etroits et les changements
+d'interface PHY restent a implementer et mesurer. Ces references n'etablissent
+pas le debit gigabit ou la frequence atteignable par notre code actuel.
 
 ## 1. Méthode
 

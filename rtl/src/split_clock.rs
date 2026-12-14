@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Explicit FIFO boundaries between the 100MHz time, 50MHz network and
+//! 25MHz discipline domains. A step is an event, never a stretched level.
+use crate::clocks::{ClkNet50 as N, ClkSync25 as S};
+use crate::config::ConfigSet;
+use crate::ntp_types::Sample;
+use txhdl::comp::{
+    chan, join2, mux, signal, tie, Clock, DefaultClock as F, In, Out, Reg, Rx, Tx, Unit,
+};
+use txhdl::types::{Bit, U};
+use txhdl::{check, lower, with, Trace, Transaction, Value};
+use txhdl_parts::cdc::ChanCdc;
+
+pub type Cross<T, W, R> = ChanCdc![
+    Data = T,
+    ADDR = 4,
+    DEPTH = 16,
+    PTRS = 5,
+    WriteClock = W,
+    ReadClock = R
+];
+
+#[derive(Transaction, Value, Clone, Copy, Default, Debug)]
+pub struct ClockCommand {
+    pub trim: U<32>,
+    pub step: U<96>,
+    pub pulse: Bit,
+}
+#[derive(Transaction, Value, Clone, Copy, Default, Debug)]
+pub struct SyncStatus {
+    pub synced: Bit,
+    pub stratum: U<8>,
+    pub rid: U<32>,
+    pub rid6: U<32>,
+    pub rts: U<64>,
+    pub rdl: U<32>,
+    pub rds: U<32>,
+}
+
+/// The destination requests one snapshot per cycle. Publication is phase
+/// locked to that request, rather than to an arbitrary reset parity of F.
+/// The 100MHz sampler sees every toggle (50/25MHz destination clocks).
+#[derive(Trace)]
+pub struct TimeSend<D: Clock, const DIV: u8> {
+    pub request: Reg<Bit, D>,
+    #[async_reg]
+    pub req1: Reg<Bit, F>,
+    #[async_reg]
+    pub req2: Reg<Bit, F>,
+    pub previous: Reg<Bit, F>,
+    pub warm: Reg<U<7>, F>,
+}
+impl<D: Clock, const DIV: u8> Default for TimeSend<D, DIV> {
+    fn default() -> Self {
+        Self {
+            request: Reg::default(),
+            req1: Reg::default(),
+            req2: Reg::default(),
+            previous: Reg::default(),
+            warm: Reg::default(),
+        }
+    }
+}
+#[lower]
+impl<D: Clock, const DIV: u8> Unit<In<U<96>, F>, Tx<U<96>, F>> for TimeSend<D, DIV> {
+    async fn run(&mut self, time: In<U<96>, F>, out: Tx<U<96>, F>) {
+        join2(
+  async {loop{D::rising().await;self.request.set(!self.request.get());}},
+  async {loop{F::rising().await;let fresh=self.req2.get() ^ self.previous.get();
+   check!(out.ready() | !fresh | Bit::from(self.warm.get()<64u8),"periodic time snapshot must not stall after warmup");
+   if (fresh & out.ready()).to_bool(){out.send(time.get());}
+   with!(self<={req1:self.request.get(),req2:self.req1.get(),previous:self.req2.get(),warm:if_warm(self.warm.get())});
+  }}
+ ).await;
+    }
+}
+#[lower]
+fn if_warm(w: U<7>) -> U<7> {
+    mux(w < 64u8, w + 1u8, w)
+}
+#[derive(Trace)]
+pub struct TimeReceive<D: Clock> {
+    pub value: Reg<U<96>, D>,
+}
+impl<D: Clock> Default for TimeReceive<D> {
+    fn default() -> Self {
+        Self {
+            value: Reg::default(),
+        }
+    }
+}
+#[lower]
+impl<D: Clock> Unit<Rx<U<96>, D>, Out<U<96>, D>> for TimeReceive<D> {
+    async fn run(&mut self, inp: Rx<U<96>, D>, out: Out<U<96>, D>) {
+        loop {
+            D::rising().await;
+            let v = inp.head();
+            let pop = Bit::from(inp.peek().is_some());
+            let _ = inp.recv_if(pop);
+            with!(self<={pop ? value:v});
+            out.set(self.value.get());
+        }
+    }
+}
+#[derive(Trace)]
+pub struct TimeFeed<D: Clock, const DIV: u8> {
+    pub send: TimeSend<D, DIV>,
+    pub cdc: Cross<U<96>, F, D>,
+    pub receive: TimeReceive<D>,
+}
+impl<D: Clock, const DIV: u8> Default for TimeFeed<D, DIV> {
+    fn default() -> Self {
+        Self {
+            send: Default::default(),
+            cdc: Default::default(),
+            receive: Default::default(),
+        }
+    }
+}
+#[lower]
+impl<D: Clock, const DIV: u8> Unit<In<U<96>, F>, Out<U<96>, D>> for TimeFeed<D, DIV> {
+    async fn run(&mut self, time: In<U<96>, F>, out: Out<U<96>, D>) {
+        let (a, b) = chan::<U<96>, F>();
+        let (c, d) = chan::<U<96>, D>();
+        join2(
+            self.send.run(time, a),
+            join2(self.cdc.run(b, c), self.receive.run(d, out)),
+        )
+        .await;
+    }
+}
+
+#[derive(Trace, Default)]
+pub struct StatusSend {}
+#[lower]
+impl
+    Unit<
+        (
+            In<Bit, S>,
+            In<U<8>, S>,
+            In<U<32>, S>,
+            In<U<32>, S>,
+            In<U<64>, S>,
+            In<U<32>, S>,
+            In<U<32>, S>,
+        ),
+        Tx<SyncStatus, S>,
+    > for StatusSend
+{
+    async fn run(
+        &mut self,
+        (sy, st, id, id6, ts, dl, ds): (
+            In<Bit, S>,
+            In<U<8>, S>,
+            In<U<32>, S>,
+            In<U<32>, S>,
+            In<U<64>, S>,
+            In<U<32>, S>,
+            In<U<32>, S>,
+        ),
+        out: Tx<SyncStatus, S>,
+    ) {
+        loop {
+            S::rising().await;
+            if out.ready().to_bool() {
+                out.send(SyncStatus {
+                    synced: sy.get(),
+                    stratum: st.get(),
+                    rid: id.get(),
+                    rid6: id6.get(),
+                    rts: ts.get(),
+                    rdl: dl.get(),
+                    rds: ds.get(),
+                });
+            }
+        }
+    }
+}
+#[derive(Trace, Default)]
+pub struct StatusReceive {
+    pub sy: Reg<Bit, N>,
+    pub st: Reg<U<8>, N>,
+    pub id: Reg<U<32>, N>,
+    pub id6: Reg<U<32>, N>,
+    pub ts: Reg<U<64>, N>,
+    pub dl: Reg<U<32>, N>,
+    pub ds: Reg<U<32>, N>,
+}
+#[lower]
+impl
+    Unit<
+        Rx<SyncStatus, N>,
+        (
+            Out<Bit, N>,
+            Out<U<8>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+            Out<U<64>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+        ),
+    > for StatusReceive
+{
+    async fn run(
+        &mut self,
+        inp: Rx<SyncStatus, N>,
+        (out_sy, out_st, out_id, out_id6, out_ts, out_dl, out_ds): (
+            Out<Bit, N>,
+            Out<U<8>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+            Out<U<64>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+        ),
+    ) {
+        loop {
+            N::rising().await;
+            let v = inp.head();
+            let pop = Bit::from(inp.peek().is_some());
+            let _ = inp.recv_if(pop);
+            with!(self<={pop ? {sy:v.synced,st:v.stratum,id:v.rid,id6:v.rid6,ts:v.rts,dl:v.rdl,ds:v.rds}});
+            out_sy.set(self.sy.get());
+            out_st.set(self.st.get());
+            out_id.set(self.id.get());
+            out_id6.set(self.id6.get());
+            out_ts.set(self.ts.get());
+            out_dl.set(self.dl.get());
+            out_ds.set(self.ds.get());
+        }
+    }
+}
+#[derive(Trace, Default)]
+pub struct CommandSend {}
+#[lower]
+impl Unit<(In<U<32>, S>, In<U<96>, S>, In<Bit, S>), Tx<ClockCommand, S>> for CommandSend {
+    async fn run(
+        &mut self,
+        (trim, step, pulse): (In<U<32>, S>, In<U<96>, S>, In<Bit, S>),
+        out: Tx<ClockCommand, S>,
+    ) {
+        loop {
+            S::rising().await;
+            check!(
+                out.ready() | !pulse.get(),
+                "a clock step must never be dropped at the domain boundary"
+            );
+            if out.ready().to_bool() {
+                out.send(ClockCommand {
+                    trim: trim.get(),
+                    step: step.get(),
+                    pulse: pulse.get(),
+                });
+            }
+        }
+    }
+}
+#[derive(Trace, Default)]
+pub struct CommandReceive {
+    pub trim: Reg<U<32>, F>,
+    pub step: Reg<U<96>, F>,
+    pub pulse: Reg<Bit, F>,
+    pub applied: Reg<U<32>, F>,
+}
+#[lower]
+impl Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>, F>, Out<Bit, F>)> for CommandReceive {
+    async fn run(
+        &mut self,
+        inp: Rx<ClockCommand, F>,
+        (out_trim, out_step, out_pulse): (Out<U<32>, F>, Out<U<96>, F>, Out<Bit, F>),
+    ) {
+        loop {
+            F::rising().await;
+            let v = inp.head();
+            let pop = Bit::from(inp.peek().is_some());
+            let _ = inp.recv_if(pop);
+            let fire = pop & v.pulse;
+            with!(self<={pulse:fire,pop ? trim:v.trim,fire ? {step:v.step,applied:self.applied.get()+1u8}});
+            out_trim.set(self.trim.get());
+            out_step.set(self.step.get());
+            out_pulse.set(self.pulse.get());
+        }
+    }
+}
+
+#[derive(Trace)]
+pub struct SlowDiscipline<C: ConfigSet> {
+    pub engine: crate::sync25::client_sync::ClientSync<C>,
+    pub samples: Cross<Sample, N, S>,
+    pub misses: Cross<U<2>, N, S>,
+    pub status_send: StatusSend,
+    pub status_cross: Cross<SyncStatus, S, N>,
+    pub status_receive: StatusReceive,
+    pub command_send: CommandSend,
+}
+impl<C: ConfigSet> Default for SlowDiscipline<C> {
+    fn default() -> Self {
+        Self {
+            engine: Default::default(),
+            samples: Default::default(),
+            misses: Default::default(),
+            status_send: Default::default(),
+            status_cross: Default::default(),
+            status_receive: Default::default(),
+            command_send: Default::default(),
+        }
+    }
+}
+#[lower]
+impl<C: ConfigSet>
+    Unit<
+        (In<U<96>, S>, Rx<Sample, N>, Rx<U<2>, N>),
+        (
+            Out<Bit, N>,
+            Out<U<8>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+            Out<U<64>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+            Tx<ClockCommand, S>,
+        ),
+    > for SlowDiscipline<C>
+{
+    async fn run(
+        &mut self,
+        (time, samples, miss): (In<U<96>, S>, Rx<Sample, N>, Rx<U<2>, N>),
+        (sy, st, id, id6, ts, dl, ds, commands): (
+            Out<Bit, N>,
+            Out<U<8>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+            Out<U<64>, N>,
+            Out<U<32>, N>,
+            Out<U<32>, N>,
+            Tx<ClockCommand, S>,
+        ),
+    ) {
+        let (a, b) = chan::<Sample, S>();
+        let (c, d) = chan::<U<2>, S>();
+        let (e, f) = chan::<SyncStatus, S>();
+        let (g, h) = chan::<SyncStatus, N>();
+        let (so, si) = signal::<Bit, S>();
+        let (slow_st_o, slow_st_i) = signal::<U<8>, S>();
+        let (io, ii) = signal::<U<32>, S>();
+        let (i6o, i6i) = signal::<U<32>, S>();
+        let (to, ti) = signal::<U<64>, S>();
+        let (slow_dl_o, slow_dl_i) = signal::<U<32>, S>();
+        let (slow_ds_o, slow_ds_i) = signal::<U<32>, S>();
+        let (trmo, trmi) = signal::<U<32>, S>();
+        let (steo, stei) = signal::<U<96>, S>();
+        let (eno, eni) = signal::<Bit, S>();
+        join2(
+            join2(self.samples.run(samples, a), self.misses.run(miss, c)),
+            join2(
+                self.engine.run(
+                    (
+                        time,
+                        tie(U::<8>::new(C::PRECISION_LOG2 as u8 as u128)),
+                        tie(U::<8>::new(C::POLL_LOG2 as u128)),
+                        b,
+                        d,
+                    ),
+                    (
+                        so, slow_st_o, io, i6o, to, slow_dl_o, slow_ds_o, trmo, steo, eno,
+                    ),
+                ),
+                join2(
+                    join2(
+                        self.status_send
+                            .run((si, slow_st_i, ii, i6i, ti, slow_dl_i, slow_ds_i), e),
+                        self.status_cross.run(f, g),
+                    ),
+                    join2(
+                        self.status_receive.run(h, (sy, st, id, id6, ts, dl, ds)),
+                        self.command_send.run((trmi, stei, eni), commands),
+                    ),
+                ),
+            ),
+        )
+        .await;
+    }
+}

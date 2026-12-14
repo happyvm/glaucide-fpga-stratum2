@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Native32 transmit engine; metadata types are shared with the byte reference.
+use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use super::csum::{csum_add, pseudo_v4, udp_csum_final};
+use super::fcs32::mask_word;
+use super::ipv4_tx::IpTxReq;
+use super::stream32::{word_bytes, word_keep, FrameWord32};
+use txhdl::types::{Bit, U};
+use txhdl::{lower, with, Trace};
+
+/// Largest payload buffered, in bytes.
+pub const MAX_PAYLOAD: usize = 128;
+/// IP protocol number of UDP.
+pub const PROTO_UDP: u8 = 17;
+
+/// One datagram to send, supplied once per datagram, before its payload.
+pub use super::udp4_tx::UdpTxReq;
+
+const IDLE: u8 = 0;
+const COLLECT: u8 = 1;
+const REQ: u8 = 2;
+const OUT: u8 = 3;
+const SUM: u8 = 4;
+const FOLD: u8 = 5;
+const FIX: u8 = 6;
+
+#[derive(Trace, Default)]
+pub struct Udp4Tx32 {
+    /// Payload buffer.
+    #[distributed]
+    pub mem: Mem<U<32>, 32, DefaultClock>,
+    pub st: Reg<U<3>>,
+    /// Split final accumulation, end-around carry, and zero-check handling.
+    pub finish: Reg<U<32>>,
+    pub folded: Reg<U<17>>,
+    pub checksum: Reg<U<16>>,
+    /// Payload bytes buffered (0..=128).
+    pub n: Reg<U<8>>,
+    pub len: Reg<U<16>>,
+    pub dmac: Reg<U<48>>,
+    pub dip: Reg<U<32>>,
+    pub sport: Reg<U<16>>,
+    pub dport: Reg<U<16>>,
+    /// Running sum (not folded): pseudo-header and ports first, then payload.
+    pub acc: Reg<U<32>>,
+    pub hi: Reg<U<8>>,
+    /// The datagram ends with `err`.
+    pub abort: Reg<Bit>,
+    /// Header image sport, dport, length, checksum; byte 0 in bits 63:56,
+    /// shifted left by 8 after each output byte.
+    pub hd: Reg<U<64>>,
+    /// Output bytes sent so far (0..=135).
+    pub oc: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit<(Rx<UdpTxReq>, Rx<FrameWord32>, In<U<32>>), (Tx<IpTxReq>, Tx<FrameWord32>)> for Udp4Tx32 {
+    async fn run(
+        &mut self,
+        (req, payload, local_ip): (Rx<UdpTxReq>, Rx<FrameWord32>, In<U<32>>),
+        (ip_req, ip_payload): (Tx<IpTxReq>, Tx<FrameWord32>),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let st = self.st.get();
+            let n = self.n.get();
+            let acc = self.acc.get();
+            let oc = self.oc.get();
+            let is_idle = Bit::from(st == IDLE);
+            let is_coll = Bit::from(st == COLLECT);
+            let is_req = Bit::from(st == REQ);
+            let is_out = Bit::from(st == OUT);
+
+            // Idle: take a request, seed the sum.
+            let r = req.head();
+            let take_r = is_idle & Bit::from(req.peek().is_some());
+            let _ = req.recv_if(take_r);
+            // Two balanced halves (task T5.3): the same integer as the chain
+            // pseudo-header + sport + dport, no partial sum wraps.
+            let seed = pseudo_v4(
+                local_ip.get(),
+                r.dst_ip,
+                U::<8>::from(PROTO_UDP),
+                U::<16>::from(16u16),
+            ) + csum_add(r.sport.zext::<32>(), r.dport);
+
+            // Collect: take every byte, buffer up to 128.
+            let pv = Bit::from(payload.peek().is_some());
+            let b = payload.head();
+            let take_p = is_coll & pv;
+            let _ = payload.recv_if(take_p);
+            let full = Bit::from(n == U::<8>::from(128u8));
+            let wr = take_p & !full;
+            let count = word_bytes(b.keep).zext::<8>();
+            let masked = mask_word(b.data, b.keep);
+            let next =
+                acc + masked.slice::<16, 16>().zext::<32>() + masked.slice::<0, 16>().zext::<32>();
+            let mism = Bit::from(self.len.get() != n.zext::<16>() + count.zext::<16>());
+
+            // Request: the checksum is final after one more addition (the
+            // length appears twice, 2 * n; the seed holds 16 for it).
+            let tot = n.zext::<16>() + U::<16>::from(8u16);
+            let cks = csum_add(acc, n.zext::<16>() << 1u32);
+            let f = self.finish.get();
+            let fold = f.slice::<0, 16>().zext::<17>() + f.slice::<16, 16>().zext::<17>();
+            let folded = self.folded.get();
+            let ck = udp_csum_final(!(folded.slice::<0, 16>() + folded.bit(16).zext::<16>()));
+            let send_q = is_req & ip_req.ready();
+            if send_q.to_bool() {
+                ip_req.send(IpTxReq {
+                    dst_mac: self.dmac.get(),
+                    dst_ip: self.dip.get(),
+                    proto: U::<8>::from(PROTO_UDP),
+                    len: tot,
+                });
+            }
+
+            // Output: 8 header bytes, then the buffer.
+            let send_o = is_out & ip_payload.ready();
+            let in_hdr = Bit::from(oc < U::<8>::from(8u8));
+            let pb = self.mem.read((oc - U::<8>::from(8u8)).slice::<2, 5>());
+            let o_last = !in_hdr & Bit::from(oc + 4u8 >= n + 8u8);
+            let remaining = (n + 8u8 - oc).slice::<0, 3>();
+            if send_o.to_bool() {
+                ip_payload.send(FrameWord32 {
+                    data: mux(in_hdr, self.hd.get().slice::<32, 32>(), pb),
+                    keep: mux(o_last, word_keep(remaining), U::<4>::from(15u8)),
+                    last: o_last,
+                    err: o_last & self.abort.get(),
+                });
+            }
+
+            with!(self <= {
+                take_r ? {
+                    st: U::<3>::from(COLLECT),
+                    n: U::<8>::from(0u8),
+                    len: r.len,
+                    dmac: r.dst_mac,
+                    dip: r.dst_ip,
+                    sport: r.sport,
+                    dport: r.dport,
+                    acc: seed,
+                    abort: Bit::Zero,
+                },
+                take_p ? hi: b.data.slice::<24,8>(),
+                wr ? {
+                    mem.at(n.slice::<2, 5>()): masked,
+                    n: n + count,
+                    acc: next,
+                },
+                take_p & full ? abort: Bit::One,
+                take_p & b.last ? {
+                    st: U::<3>::from(SUM),
+                    abort: self.abort.get() | full | b.err | mism,
+                },
+                Bit::from(st == SUM) ? { finish: cks, st: U::<3>::from(FOLD) },
+                Bit::from(st == FOLD) ? { folded: fold, st: U::<3>::from(FIX) },
+                Bit::from(st == FIX) ? { checksum: ck, st: U::<3>::from(REQ) },
+                send_q ? {
+                    st: U::<3>::from(OUT),
+                    oc: U::<8>::from(0u8),
+                    hd: (self.sport.get().zext::<64>() << 48u32)
+                        | (self.dport.get().zext::<64>() << 32u32)
+                        | (tot.zext::<64>() << 16u32)
+                        | self.checksum.get().zext::<64>(),
+                },
+                send_o ? {
+                    oc: oc + U::<8>::from(4u8),
+                    hd: self.hd.get() << 32u32,
+                },
+                send_o & o_last ? st: U::<3>::from(IDLE),
+            });
+        }
+    }
+}

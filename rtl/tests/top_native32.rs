@@ -1,0 +1,6 @@
+use ntp_fpga::top::ArtyBoardNative32 as BoardUnderTest;
+type CoreW<R, T, C, K> = ntp_fpga::top_native32::ArtyCoreClientNative32<R, T, C, K>;
+const CLIENT_TX_LATENCY_V4: u64 = ntp_fpga::top_native32::CLIENT_TX_LATENCY_V4;
+const CLIENT_TX_LATENCY_V6: u64 = ntp_fpga::top_native32::CLIENT_TX_LATENCY_V6;
+include!("support/top_client_cases.rs");
+include!("support/native_gigabit_cases.rs");
