@@ -1,8 +1,8 @@
 # Réduction des mémoires sur le cœur 100/50/25 MHz
 
-La référence compacte est le commit `fdc8d58`, Arty A7-100T,
-`xc7a100tcsg324-1`. Le profil `--with-client --native32 --split-clocks`
-utilise les mêmes contraintes de fréquence que la référence.
+Les mesures ciblent l'Arty A7-100T et son `xc7a100tcsg324-1`.
+Le profil `--with-client --native32 --split-clocks` reprend les
+contraintes de fréquence de la version compacte du commit `fdc8d58`.
 
 ## FIFO RX en mémoire bloc
 
@@ -35,3 +35,26 @@ deux horloges indépendantes et vérifie l'ordre et l'intégrité de
 tours de pointeur. Les trois profils IPv4, IPv6 et mixte traitent
 chacun 8 192 requêtes en simulation à 1 Gbit/s. En MII, les plages
 T1 et T3 restent respectivement −24,9 à +10,0 ns et −24,9 à +10,2 ns.
+
+## Comparaison des routages
+
+| Variante | Placement / routage | Temps (MHz) | Réseau (MHz) | Discipline (MHz) | Cibles tenues |
+|---|---:|---:|---:|---:|---|
+| Référence compacte | 2 / 2 | 103,25 | 53,09 | 33,73 | Oui |
+| [FIFO RX en BRAM](rx-bram.json) | 2 / 2 | 99,36 | 46,86 | 32,39 | Non |
+| [FIFO RX en BRAM](rx-bram.json) | 3 / 3 | 114,56 | 52,99 | 33,88 | Oui |
+| [Ports de lecture du filtre partagés](filter-ports.json) | 2 / 2 | 98,70 | 47,52 | 34,87 | Non |
+| [FIFO RX et ports partagés](combined.json) | 2 / 2 | 98,30 | 49,57 | 32,66 | Non |
+| [FIFO RX et ports partagés](combined.json) | 2 / 4 | 104,94 | 47,91 | 32,17 | Non |
+| [FIFO RX et ports partagés](combined.json) | 2 / 5 | 98,08 | 47,31 | 31,58 | Non |
+| [FIFO RX et ports partagés](combined.json) | 3 / 3 | 98,16 | 44,93 | 35,04 | Non |
+
+Le filtre partage la lecture des horodatages des échantillons entre
+le vieillissement et le choix du meilleur échantillon. Le nombre de
+RAM32M de cette table passe de 22 à 11. Le partage de la lecture du
+registre de disponibilité conserve ses deux RAM32M. La latence en
+cycles du filtre reste identique. Le filtre seul passe la régression
+et les trois profils de charge, avec 46 177 LUT et 38 266 bascules.
+La combinaison synthétise à 45 679 LUT et 38 267 bascules.
+Elle passe les tests fonctionnels. Les fréquences issues des quatre
+routages justifient de conserver la FIFO en BRAM seule sur la branche.
