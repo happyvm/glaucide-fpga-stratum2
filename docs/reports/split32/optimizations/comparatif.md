@@ -12,3 +12,6 @@
 | [Somme IPv4 RX et fusion des files IP → UDP](r1.json) | 2 / 2 | 92,82 | 38,07 | 30,01 | 48 532 | 40 903 | Non |
 | [Fusion IP → UDP et destination locale reconstruite](r12.json) | 2 / 2 | 121,98 | 44,06 | 31,45 | 46 366 | 38 269 | Non |
 | [Fusion IP → UDP et destination locale reconstruite](r12.json) | 3 / 3 | 112,25 | 46,03 | 34,34 | 46 366 | 38 269 | Non |
+| [Métadonnées réduites et additionneur T3 scindé](r126.json) | 3 / 3 | 70,99 | 47,62 | 32,43 | 46 417 | 38 269 | Non |
+| [Métadonnées réduites, incrément et saut préparé](r12timing.json) | 2 / 2 | 103,25 | 53,09 | 33,73 | 46 246 | 38 266 | Oui |
+| [Métadonnées réduites et checksum IPv4 TX étalé](r1210.json) | 2 / 2 | 107,04 | 48,95 | 33,79 | 46 366 | 38 355 | Non |

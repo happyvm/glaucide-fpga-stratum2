@@ -9,7 +9,56 @@ fréquence et le même flot que la référence. Les deux graines de placement
 utilisent la même netlist synthétisée. Les valeurs sont des estimations
 du cœur isolé après routage. La validation Vivado sur carte reste à faire.
 
-## Réalisation retenue pour le timing
+## Version compacte retenue
+
+Le profil 100/50/25 MHz conserve la préparation du saut. Il supprime une
+file de descripteurs sur chacune des voies IP → UDP. Une seule conversion
+alimente le récepteur UDP. En réception UDP, la destination est
+reconstruite depuis l'adresse locale choisie à l'admission. La validation
+IPv4 et IPv6 compare toujours l'adresse reçue. Le chemin ICMP conserve
+l'adresse reçue, y compris pour le multicast. Les wrappers qui utilisent
+les types IP historiques conservent leurs interfaces.
+
+| Domaine | Cible | Fmax du cœur routé | Marge estimée |
+|---|---:|---:|---:|
+| Horodatage | 100 MHz | 103,25 MHz | +0,315 ns |
+| Réseau | 50 MHz | 53,09 MHz | +1,164 ns |
+| Discipline | 25 MHz | 33,73 MHz | +10,353 ns |
+| MII RX | 25 MHz | 141,80 MHz | +32,948 ns |
+| MII TX | 25 MHz | 119,62 MHz | +31,640 ns |
+
+Ces cinq valeurs proviennent du même [placement-routage](r12timing.json),
+avec la graine 2 pour le placement et le routage. Les six estimations
+entre horloges internes respectent leurs budgets. Le Verilog routé porte
+l'empreinte SHA-256
+`14c902e2f9dbdc8067d78c0053eeebbe8421ca1ebbaab6822c36567ed9fdf9cb`.
+
+| Ressource de synthèse | Référence | Version compacte | Économie |
+|---|---:|---:|---:|
+| LUT, mémoire distribuée incluse | 50 054 | 46 246 | 3 808 |
+| Bascules | 42 095 | 38 266 | 3 829 |
+| BRAM36 | 5 | 5 | 0 |
+| DSP | 12 | 12 | 0 |
+
+La régression Rust passe 628 tests, avec un test ignoré. Les profils de
+charge IPv4, IPv6 et mixte traitent chacun 8 192 requêtes en simulation à
+1 Gbit/s. La preuve du candidat de métadonnées confirme l'égalité des
+descripteurs UDP émis par les classifieurs IPv4 et IPv6. Les fenêtres
+d'horodatage MII restent celles couvertes par la régression.
+
+Les essais intermédiaires sont dans le [comparatif](comparatif.md). La
+fusion des files seule et la reconstruction des destinations sans la
+préparation du saut ont réduit les ressources, avec des routages sous
+50 MHz. Le résultat retenu combine ces changements avec les
+optimisations du compteur qui avaient permis de tenir les fréquences.
+
+Le placement-routage de la version compacte a été relancé en mémoire
+après le passage du volume Linux en lecture seule. La netlist synthétisée
+et l'entrée du placement ont été vérifiées par empreinte. Les résultats
+portent sur le cœur avec nextpnr-xilinx. La validation Vivado du hold,
+du MMCM et des entrées/sorties de la carte reste à faire.
+
+## Réalisation avant la réduction des métadonnées
 
 Le profil conserve ses trois horloges. L'incrément préparé est stocké
 sur 38 bits puis étendu par des zéros. Le récepteur de commandes enregistre

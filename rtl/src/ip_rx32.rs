@@ -95,8 +95,8 @@ impl<const V6: bool>
                 & src4
                 & Bit::from(dst.slice::<0, 32>() == ip.get())
                 & csum_ok(h.sum);
-            let own = (Bit::from(dst == ll.get()) | (gv.get() & Bit::from(dst == gua.get())))
-                & !e.dst.bit(40);
+            let own_ll = Bit::from(dst == ll.get());
+            let own = (own_ll | (gv.get() & Bit::from(dst == gua.get()))) & !e.dst.bit(40);
             let snaddr =
                 U::<128>::from(0xff0200000000000000000001ff000000u128) | sn.get().zext::<128>();
             let snmac = U::<48>::from(0x3333ff000000u64) | sn.get().zext::<48>();
@@ -140,7 +140,20 @@ impl<const V6: bool>
                 im.send(desc);
             }
             if (take_h & to_u).to_bool() {
-                um.send(desc);
+                // Admission proved dst is one of the local addresses. Build the
+                // same value from configuration so constant bits do not fill
+                // every UDP metadata queue. Keep the received dst for ICMP.
+                let local_dst = mux(v6, mux(own_ll, ll.get(), gua.get()), ip.get().zext::<128>());
+                um.send(IpDesc32 {
+                    src,
+                    dst: local_dst,
+                    proto,
+                    len,
+                    hop,
+                    eth_src: e.src,
+                    multicast: v6 & solicited,
+                    rx_ts: e.ts,
+                });
             }
             let w = words.head();
             let count = word_bytes(w.keep).zext::<16>();

@@ -29,8 +29,9 @@ use crate::net50::ntp_reply_route32::{
 };
 use crate::net50::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
 use crate::net50::ntp_server32::NtpServer32 as NtpServer;
+use crate::net50::ip_rx32::IpDesc32;
 use crate::net50::rx_layers32::{
-    Ipv4Rx32 as Ipv4Rx, Ipv6Rx32 as Ipv6Rx, Udp4Native32, Udp6Native32,
+    Ipv4Datagrams32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, UdpDatagrams32,
 };
 use crate::net50::tx_arb32::TxArb32 as TxArbOf;
 use crate::net50::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
@@ -64,10 +65,10 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub arp: Arp,
     pub ipv4_rx: Ipv4Rx,
     pub icmp4: IcmpEcho,
-    pub udp4_rx: Udp4Native32,
+    pub udp4_rx: UdpDatagrams32<false>,
     pub ipv6_rx: Ipv6Rx,
     pub icmp6: Icmpv6,
-    pub udp6_rx: Udp6Native32,
+    pub udp6_rx: UdpDatagrams32<true>,
     pub demux4: NtpDemux,
     pub demux6: NtpDemux,
     pub cmerge: MetaArb,
@@ -250,11 +251,11 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (v6p_tx, v6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (i4m_tx, i4m_rx) = chan::<IpMeta, DefaultClock>();
         let (i4p_tx, i4p_rx) = chan::<FrameWord32, DefaultClock>();
-        let (u4m_tx, u4m_rx) = chan::<IpMeta, DefaultClock>();
+        let (u4m_tx, u4m_rx) = chan::<IpDesc32, DefaultClock>();
         let (u4p_tx, u4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (i6m_tx, i6m_rx) = chan::<Ip6Meta, DefaultClock>();
         let (i6p_tx, i6p_rx) = chan::<FrameWord32, DefaultClock>();
-        let (u6m_tx, u6m_rx) = chan::<Ip6Meta, DefaultClock>();
+        let (u6m_tx, u6m_rx) = chan::<IpDesc32, DefaultClock>();
         let (u6p_tx, u6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n4m_tx, n4m_rx) = chan::<Meta, DefaultClock>();
         let (n4p_tx, n4p_rx) = chan::<FrameWord32, DefaultClock>();

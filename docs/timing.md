@@ -5,7 +5,7 @@ par priorité et détaille les preuves, les synthèses isolées et les chemins
 critiques de 14 placements.
 
 Le [profil 100/50/25 MHz optimisé](reports/split32/optimizations/README.md)
-atteint les trois cibles sur le cœur avec deux graines de routage.
+atteint les trois cibles sur le cœur et réduit les ressources de synthèse.
 Les sections suivantes conservent les résultats historiques.
 
 Cible : Arty A7-100T, `xc7a100tcsg324-1` (vitesse -1), `clk_sys` = 100 MHz (10 ns), horloges MII
