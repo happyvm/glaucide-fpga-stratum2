@@ -1,5 +1,8 @@
 # Essais d'optimisation du profil 100/50/25 MHz
 
+La [réduction des mémoires](memory.md) prolonge la version compacte
+avec une FIFO RX en mémoire bloc.
+
 La référence est le [cœur routé archivé](../physical_metrics.json), à
 100,90 MHz pour le temps, 47,50 MHz pour le réseau et 32,54 MHz pour
 la discipline. Le profil de génération est `top_gen --with-client

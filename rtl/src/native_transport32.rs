@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PHY-byte / native-system-word boundaries; timestamp events stay independent.
-use crate::network_transport32::DataCdc32;
+use crate::rx_word_fifo::RxWordFifo;
 use crate::rx_path::{
     CreditCdc, EventCdc, RxIngress, EV_COMMIT, EV_SFD, RX_STAMP_BIAS, STAMP_DEPTH,
 };
@@ -175,7 +175,7 @@ impl<S: Clock>
 pub struct RxNative32<R: Clock, S: Clock> {
     pub ingress: RxIngress<R>,
     pub pack: Pack32<R>,
-    pub data: DataCdc32<R, S>,
+    pub data: RxWordFifo<R, S>,
     pub ev: EventCdc<R, S>,
     pub cred: CreditCdc<S, R>,
     pub egress: RxEgress32<S>,

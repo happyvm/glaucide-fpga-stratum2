@@ -35,6 +35,7 @@ pub mod ipv6_tx32;
 pub mod mii_rx;
 pub mod mii_tx;
 pub mod native_transport32;
+pub mod rx_word_fifo;
 pub mod nbr_cache;
 pub mod network_transport32;
 pub mod ntp_client;

@@ -1,0 +1,295 @@
+{
+  "synthesis": {
+    "types": {
+      "LUT4": 5630,
+      "LUT5": 7937,
+      "LUT3": 13508,
+      "LUT2": 11108,
+      "LUT6": 6164,
+      "INV": 248,
+      "CARRY4": 757,
+      "BUFG": 5,
+      "FDRE": 38218,
+      "FDSE": 49,
+      "DSP48E1": 12,
+      "IBUF": 13,
+      "OBUF": 12,
+      "$scopeinfo": 232,
+      "RAM32M": 348,
+      "RAMB36E1": 6
+    },
+    "clocks_mhz": {
+      "core.clk": 100,
+      "core.a4p_chan.clk": 50,
+      "core.clk_sync": 25,
+      "core.clk_rx": 25,
+      "core.clk_tx": 25
+    },
+    "critical_carry_audit": {
+      "core.clock.acc": {
+        "carry4_count_in_D_cone": 42,
+        "required_minimum": 24
+      },
+      "core.server.hacc": {
+        "carry4_count_in_D_cone": 16,
+        "required_minimum": 16
+      },
+      "core.server.hi_acc": {
+        "carry4_count_in_D_cone": 8,
+        "required_minimum": 8
+      },
+      "core.client.rd1": {
+        "carry4_count_in_D_cone": 16,
+        "required_minimum": 16
+      }
+    },
+    "unused_carry_pins_removed": [
+      "$flatten\\core.\\client.$split32.v:14842$mul$23354.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.sliceA[0].mul",
+      "$flatten\\core.\\client.$split32.v:14843$mul$23355.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.sliceA[0].mul"
+    ],
+    "rtl_sha256": "3d5a59370e37172b542bcc848a74b0a50952090be16235344eb23aa5fd2debda",
+    "synthesis_sha256": "465e55be34a3411adb0209cce623cb9911b3f46810b063db833626472ef52ac4"
+  },
+  "tests": {
+    "regression": {
+      "passed": 629,
+      "failed": 0,
+      "ignored": 1
+    },
+    "gigabit": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0,
+      "details": [
+        "Native complete path: 8192 replies, 933888 wire octets offered at1Gb/s, elapsed7470190ns between output SFDs",
+        "Native complete path: 8192 replies, 1015808 wire octets offered at1Gb/s, elapsed8125650ns between output SFDs",
+        "Native complete path: 8192 replies, 1097728 wire octets offered at1Gb/s, elapsed8780755ns between output SFDs"
+      ]
+    },
+    "mii_timestamps": {
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "details": [
+        "25 MHz MII, client wired: server T3 error -24.9..+10.2 ns",
+        "25 MHz MII: client T1 error -24.9..+10.0 ns"
+      ]
+    }
+  },
+  "routes": {
+    "seed-3": {
+      "timing": {
+        "scope": "routed core only; experimental nextpnr-xilinx timing; no Vivado hold/IO/MMCM signoff",
+        "routing_complete": true,
+        "clocks": {
+          "core.a4p_chan.clk": {
+            "fmax_mhz": 52.99,
+            "target_mhz": 50.0,
+            "status": "PASS",
+            "margin_ns_approx": 1.1285148141158707
+          },
+          "core.clk": {
+            "fmax_mhz": 114.56,
+            "target_mhz": 100.0,
+            "status": "PASS",
+            "margin_ns_approx": 1.2709497206703908
+          },
+          "core.clk_rx": {
+            "fmax_mhz": 155.16,
+            "target_mhz": 25.0,
+            "status": "PASS",
+            "margin_ns_approx": 33.55503995875225
+          },
+          "core.clk_sync": {
+            "fmax_mhz": 33.88,
+            "target_mhz": 25.0,
+            "status": "PASS",
+            "margin_ns_approx": 10.484061393152306
+          },
+          "core.clk_tx": {
+            "fmax_mhz": 133.4,
+            "target_mhz": 25.0,
+            "status": "PASS",
+            "margin_ns_approx": 32.50374812593703
+          }
+        },
+        "related_cross_clock_setup_estimates": [
+          {
+            "from": "core.a4p_chan.clk",
+            "to": "core.clk",
+            "delay_ns": 1.13,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.a4p_chan.clk",
+            "to": "core.clk_sync",
+            "delay_ns": 1.12,
+            "edge_budget_ns": 20,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk",
+            "to": "core.a4p_chan.clk",
+            "delay_ns": 1.44,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk",
+            "to": "core.clk_sync",
+            "delay_ns": 1.26,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk_sync",
+            "to": "core.a4p_chan.clk",
+            "delay_ns": 1.25,
+            "edge_budget_ns": 20,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk_sync",
+            "to": "core.clk",
+            "delay_ns": 1.11,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          }
+        ],
+        "all_requested_frequencies_met": true,
+        "last_route_iteration": [
+          "37",
+          "1547315",
+          "0",
+          "0",
+          "0"
+        ],
+        "resources_packed": {
+          "PAD": 25,
+          "SLICE_LUTX": 51819,
+          "RAMB36E1_RAMB36E1": 6,
+          "CARRY4": 775,
+          "IOB33_OUTBUF": 12,
+          "IOB33_INBUF_EN": 13,
+          "DSP48E1_DSP48E1": 12,
+          "SLICE_FFX": 38267,
+          "BUFGCTRL": 5,
+          "PSEUDO_GND": 1,
+          "PSEUDO_VCC": 1
+        },
+        "primary_ff_count": 38267,
+        "mixed_control_slices": 0,
+        "seed": 3,
+        "rtl_sha256": "3d5a59370e37172b542bcc848a74b0a50952090be16235344eb23aa5fd2debda",
+        "routed_sha256": "90ef084f709c3f7af0d569854025487829e201bd78f2aead3b59f19247f7b109"
+      },
+      "critical_registers": [
+        {
+          "clock": "core.a4p_chan.clk",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$94281",
+              "port": "Q",
+              "fields": [
+                "core.client.st[3]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$93670",
+              "port": "D",
+              "fields": [
+                "core.client.sc_dl[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$100150",
+              "port": "Q",
+              "fields": [
+                "core.clock.acc[35]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$109881",
+              "port": "D",
+              "fields": [
+                "core.rx_path.egress.latest[63]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk_rx",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$109701",
+              "port": "Q",
+              "fields": [
+                "core.rx_path.data.wbin[0]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$109700",
+              "port": "D",
+              "fields": [
+                "core.rx_path.data.wbin[9]",
+                "core.rx_path.data.wgray[9]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk_sync",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$88382",
+              "port": "Q",
+              "fields": [
+                "core.sync.engine.selection.st[1]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$90846",
+              "port": "D",
+              "fields": [
+                "core.sync.engine.selection.e_ek[63]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk_tx",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$83161",
+              "port": "Q",
+              "fields": [
+                "mii_tx.len[6]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$83186",
+              "port": "CE",
+              "fields": [
+                "mii_tx.state[0]"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resources": {
+    "lut_logic_and_memory": 45739,
+    "ff": 38267,
+    "RAMB36E1": 6,
+    "RAM64M": 0,
+    "RAM32M": 348,
+    "DSP48E1": 12
+  }
+}
