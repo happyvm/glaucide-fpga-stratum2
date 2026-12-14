@@ -255,15 +255,21 @@ impl Unit<(In<U<32>, S>, In<U<96>, S>, In<Bit, S>), Tx<ClockCommand, S>> for Com
         }
     }
 }
+pub type CommandReceive = CommandReceiver<false>;
+/// Drive a registered zero step when no command requests a step.
+pub type MaskedCommandReceive = CommandReceiver<true>;
+
 #[derive(Trace, Default)]
-pub struct CommandReceive {
+pub struct CommandReceiver<const MASK_STEP: bool> {
     pub trim: Reg<U<32>, F>,
     pub step: Reg<U<96>, F>,
     pub pulse: Reg<Bit, F>,
     pub applied: Reg<U<32>, F>,
 }
 #[lower]
-impl Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>, F>, Out<Bit, F>)> for CommandReceive {
+impl<const MASK_STEP: bool> Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>, F>, Out<Bit, F>)>
+    for CommandReceiver<MASK_STEP>
+{
     async fn run(
         &mut self,
         inp: Rx<ClockCommand, F>,
@@ -275,7 +281,13 @@ impl Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>, F>, Out<Bit, F>)> for 
             let pop = Bit::from(inp.peek().is_some());
             let _ = inp.recv_if(pop);
             let fire = pop & v.pulse;
-            with!(self<={pulse:fire,pop ? trim:v.trim,fire ? {step:v.step,applied:self.applied.get()+1u8}});
+            let clear = Bit::from_bool(MASK_STEP) & !fire;
+            with!(self <= {
+                pulse:fire,
+                pop ? trim:v.trim,
+                fire ? {step:v.step,applied:self.applied.get()+1u8},
+                clear ? step:U::<96>::from(0u8),
+            });
             out_trim.set(self.trim.get());
             out_step.set(self.step.get());
             out_pulse.set(self.pulse.get());

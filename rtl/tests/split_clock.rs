@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-use ntp_fpga::clock::{DisciplinedClock, INCR};
+use ntp_fpga::clock::{DisciplinedClock, DisciplinedClockOf, INCR};
 use ntp_fpga::clocks::{ClkNet50 as N, ClkSync25 as S};
 use ntp_fpga::split_clock::{
-    ClockCommand, CommandReceive, CommandSend, Cross, StatusReceive, StatusSend, TimeFeed,
+    ClockCommand, CommandReceiver, CommandSend, Cross, StatusReceive, StatusSend, TimeFeed,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -75,10 +75,19 @@ fn fast_time_to_discipline_has_fixed_age() {
 
 #[test]
 fn steps_cross_once_and_keep_all_96_bits() {
+    exercise_step_crossing::<false>();
+}
+
+#[test]
+fn masked_steps_cross_once_and_are_zero_between_pulses() {
+    exercise_step_crossing::<true>();
+}
+
+fn exercise_step_crossing<const MASKED: bool>() {
     let mut sender = CommandSend::default();
     let mut cdc = Cross::<ClockCommand, S, F>::default();
-    let mut receive = CommandReceive::default();
-    let mut clock = DisciplinedClock::default();
+    let mut receive = CommandReceiver::<MASKED>::default();
+    let mut clock = DisciplinedClockOf::<MASKED, MASKED>::default();
     let mut baseline = DisciplinedClock::default();
     let a = clock.acc;
     let b = baseline.acc;
@@ -100,7 +109,7 @@ fn steps_cross_once_and_keep_all_96_bits() {
         join2(
             receive.run(br, (tro, sto, eo)),
             join2(
-                clock.run((tri, sti, ei), (timeo, marko)),
+                clock.run((tri, sti.clone(), ei.clone()), (timeo, marko)),
                 baseline.run(
                     (
                         tie(U::<32>::from(0u8)),
@@ -132,6 +141,9 @@ fn steps_cross_once_and_keep_all_96_bits() {
             expected = expected.wrapping_add(delta) & mask;
         }
         sim.step();
+        if MASKED && !ei.get().to_bool() {
+            assert_eq!(sti.get().raw(), 0, "inactive step bus must stay zero");
+        }
     }
     assert_eq!(applied.get().raw(), events);
     assert_eq!(a.get().raw().wrapping_sub(b.get().raw()) & mask, expected);

@@ -183,7 +183,7 @@ pub trait ClockSource:
     Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)> + Lower + Port + Traceable + Default
 {
 }
-impl<const PIPE: bool> ClockSource for crate::clock::DisciplinedClockOf<PIPE> {}
+impl<const PIPE: bool, const MASKED: bool> ClockSource for crate::clock::DisciplinedClockOf<PIPE, MASKED> {}
 
 /// `(A - 1) * INCR`: what [`WarpAdd`] adds per cycle.
 pub const fn warp_step(a: u64) -> u128 {

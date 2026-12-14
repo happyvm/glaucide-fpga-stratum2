@@ -1059,6 +1059,6 @@ pub type ArtyBoardSplit32 = ArtyTopOf<
         ClkRx,
         ClkTx,
         crate::config::Board,
-        crate::clock::PipelinedDisciplinedClock,
+        crate::clock::MaskedPipelinedClock,
     >,
 >;

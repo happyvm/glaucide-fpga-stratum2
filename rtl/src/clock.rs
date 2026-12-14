@@ -106,7 +106,7 @@
 //!   2^96 / (INCR + MAXTRIM) cycles.
 use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{check, cover, lower, when, with, Trace};
+use txhdl::{assume, check, cover, lower, when, with, Trace};
 
 pub const CLK_HZ: u128 = 100_000_000;
 /// 2^64 / CLK_HZ: the per-cycle increment of the accumulator.
@@ -180,11 +180,13 @@ pub type DisciplinedClock = DisciplinedClockOf<false>;
 /// Trim changes take effect two100MHz cycles later (at most20ps phase difference
 /// for a full -500ppm to +500ppm command change).
 pub type PipelinedDisciplinedClock = DisciplinedClockOf<true>;
+/// The split-clock receiver supplies a zero step on each cycle without a pulse.
+pub type MaskedPipelinedClock = DisciplinedClockOf<true, true>;
 
 #[derive(Trace)]
-pub struct DisciplinedClockOf<const PIPE: bool> {
+pub struct DisciplinedClockOf<const PIPE: bool, const MASKED: bool = false> {
     pub p_trim: Reg<U<32>>,
-    pub p_inc: Reg<U<96>>,
+    pub p_inc: Reg<U<38>>,
     /// The accumulator, 32.64.
     pub acc: Reg<U<96>>,
     /// A step was applied by the last edge.
@@ -205,7 +207,7 @@ pub struct DisciplinedClockOf<const PIPE: bool> {
     pub g_hi: Reg<U<97>>,
 }
 
-impl<const PIPE: bool> Default for DisciplinedClockOf<PIPE> {
+impl<const PIPE: bool, const MASKED: bool> Default for DisciplinedClockOf<PIPE, MASKED> {
     fn default() -> Self {
         Self {
             p_trim: Reg::default(),
@@ -223,8 +225,8 @@ impl<const PIPE: bool> Default for DisciplinedClockOf<PIPE> {
 }
 
 #[lower]
-impl<const PIPE: bool> Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)>
-    for DisciplinedClockOf<PIPE>
+impl<const PIPE: bool, const MASKED: bool> Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)>
+    for DisciplinedClockOf<PIPE, MASKED>
 {
     async fn run(
         &mut self,
@@ -248,9 +250,13 @@ impl<const PIPE: bool> Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bi
                 mux(under, U::<32>::from(TRIM_LO), t),
             );
             let raw_inc = tc.sext::<96>() + INCR;
-            let inc = mux(Bit::from_bool(PIPE), self.p_inc.get(), raw_inc);
-            let prepared = self.p_trim.get().sext::<96>() + INCR;
-            let sadd = mux(se, s, U::<96>::from(0u32));
+            let inc = mux(Bit::from_bool(PIPE), self.p_inc.get().zext::<96>(), raw_inc);
+            // Even INCR plus the full signed 32-bit range fits in 38 bits.
+            // Perform the signed adjustment before cutting the zero upper bits.
+            let prepared = (self.p_trim.get().sext::<96>() + INCR).slice::<0, 38>();
+            let masked = Bit::from_bool(MASKED);
+            assume!(!masked | se | Bit::from(s == 0u8), "prepared steps are zero between pulses");
+            let sadd = mux(masked | se, s, U::<96>::from(0u32));
             let plain_next = acc + inc + sadd;
             let sum = acc ^ inc ^ sadd;
             let carry = ((acc & inc) | (acc & sadd) | (inc & sadd)) << 1u32;

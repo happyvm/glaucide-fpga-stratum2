@@ -37,7 +37,7 @@ use crate::net50::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
 use crate::net50::udp6_tx32::{Udp6Tx32 as Udp6Tx, Udp6TxReq};
 use crate::net50::udp_arb32::{MetaArb32 as MetaArb, UdpArb432 as UdpArb4, UdpArb632 as UdpArb6};
 use crate::ntp_types::Sample;
-use crate::split_clock::{ClockCommand, CommandReceive, Cross, SlowDiscipline, TimeFeed};
+use crate::split_clock::{ClockCommand, Cross, MaskedCommandReceive, SlowDiscipline, TimeFeed};
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
 use crate::top::Drain as FastDrain;
@@ -55,7 +55,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub stamp_rx_cross: Cross<Ts, Fast, DefaultClock>,
     pub word_tx_cross: Cross<FrameWord32, DefaultClock, Fast>,
     pub command_cross: Cross<ClockCommand, Slow, Fast>,
-    pub command_receive: CommandReceive,
+    pub command_receive: MaskedCommandReceive,
     pub time_network: TimeFeed<DefaultClock, 2>,
     pub time_sync: TimeFeed<Slow, 4>,
     pub rx_path: RxNative32<R, Fast>,
