@@ -5,6 +5,15 @@ Cible : Arty A7-100T, `xc7a100tcsg324-1` (vitesse -1), `clk_sys` = 100 MHz (10 n
 pas le rapport de timing de Vivado (`tools/vivado/build.tcl`, rapports `report_timing_summary`), il
 repère les chemins longs par la structure de la netlist et décrit ce qui a été raccourci.
 
+## Étude Forencich / Netnod / Taxi : essai non retenu
+
+[Analyse et pistes suivantes](research-network.md), [mesures comparatives](reports/prefix-lanes/RAPPORT.md).
+L'accumulation parallèle de checksum a atteint49.70MHz côté réseau mais
+seulement90.09MHz pour l'horodatage sur le même placement. L'essai est retiré ;
+son patch reste archivé. Le code actif conserve le RTL de référence `cef19dca`
+et ses fréquences100.90/47.50/32.54MHz. Le réseau50MHz reste à atteindre.
+Les nouveaux tests de checksum et de somme d'en-tête sont conservés.
+
 ## Horodatage100 / reseau50 / discipline25 (14 decembre 2026)
 
 Le candidat `top_gen --with-client --native32 --split-clocks` selectionne

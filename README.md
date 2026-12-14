@@ -119,6 +119,7 @@ Cargo sert à simuler et à générer le Verilog. TxHDL amont utilise Bazel ; ce
 | [docs/architecture.md](docs/architecture.md) | objectif, chaîne de données, décisions (statique, sans DHCP) |
 | [docs/roadmap.md](docs/roadmap.md) | tâches par agent et leur état |
 | [docs/formal.md](docs/formal.md), [docs/formal-report.md](docs/formal-report.md) | méthode et suivi des preuves formelles |
+| [docs/research-network.md](docs/research-network.md) | idées adaptées de Forencich, Netnod et Taxi, et pistes de réduction des métadonnées |
 | [docs/reports/split32/README.md](docs/reports/split32/README.md) | mesures du cœur NTP32 et des domaines 100/50/25 MHz |
 | [docs/resources.md](docs/resources.md) | estimation des ressources (Yosys, sans Vivado) |
 | [docs/top-client-hooks.md](docs/top-client-hooks.md) | câblage du client dans le top stratum 2 |

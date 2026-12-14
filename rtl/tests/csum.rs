@@ -324,3 +324,20 @@ fn pseudo_v6_seed_matches_python() {
     let got = run(&[(seg, seed.raw() as u32)], None, true);
     assert_eq!(got[0].sum.raw(), 0xE36B, "UDP over IPv6 checksum");
 }
+
+/// Regression for representations with multiple end-around carries, including
+/// 0x2fffd (reported in verilog-ethernet#264). Test every nonzero multiple of
+/// 65535 representable by the 32-bit accumulator, and both adjacent values.
+#[test]
+fn receiver_checksum_accepts_every_negative_zero_representation() {
+    use ntp_fpga::csum::csum_ok;
+    assert!(!csum_ok(U::from(0u32)).to_bool());
+    for k in 1u32..=65537 {
+        let sum = k * 65535;
+        assert!(csum_ok(U::from(sum)).to_bool(), "sum={sum:#x}");
+        for near in [sum - 1, sum.wrapping_add(1)] {
+            let expected = ones_add((near >> 16) as u16, near as u16) == 65535;
+            assert_eq!(csum_ok(U::from(near)).to_bool(), expected, "sum={near:#x}");
+        }
+    }
+}

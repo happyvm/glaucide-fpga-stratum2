@@ -1,0 +1,107 @@
+{
+  "scope": "routed core only; experimental nextpnr-xilinx timing; no Vivado hold/IO/MMCM signoff",
+  "routing_complete": true,
+  "clocks": {
+    "core.a4p_chan.clk": {
+      "fmax_mhz": 49.7,
+      "target_mhz": 50.0,
+      "status": "FAIL",
+      "margin_ns_approx": -0.12072434607645732
+    },
+    "core.clk": {
+      "fmax_mhz": 90.09,
+      "target_mhz": 100.0,
+      "status": "FAIL",
+      "margin_ns_approx": -1.1000111000111001
+    },
+    "core.clk_rx": {
+      "fmax_mhz": 126.39,
+      "target_mhz": 25.0,
+      "status": "PASS",
+      "margin_ns_approx": 32.08798164411741
+    },
+    "core.clk_sync": {
+      "fmax_mhz": 30.77,
+      "target_mhz": 25.0,
+      "status": "PASS",
+      "margin_ns_approx": 7.500812479688008
+    },
+    "core.clk_tx": {
+      "fmax_mhz": 131.73,
+      "target_mhz": 25.0,
+      "status": "PASS",
+      "margin_ns_approx": 32.408714795414866
+    }
+  },
+  "related_cross_clock_setup_estimates": [
+    {
+      "from": "core.a4p_chan.clk",
+      "to": "core.clk",
+      "delay_ns": 1.53,
+      "edge_budget_ns": 10,
+      "meets_setup_estimate": true
+    },
+    {
+      "from": "core.a4p_chan.clk",
+      "to": "core.clk_sync",
+      "delay_ns": 1.68,
+      "edge_budget_ns": 20,
+      "meets_setup_estimate": true
+    },
+    {
+      "from": "core.clk",
+      "to": "core.a4p_chan.clk",
+      "delay_ns": 2.29,
+      "edge_budget_ns": 10,
+      "meets_setup_estimate": true
+    },
+    {
+      "from": "core.clk",
+      "to": "core.clk_sync",
+      "delay_ns": 1.54,
+      "edge_budget_ns": 10,
+      "meets_setup_estimate": true
+    },
+    {
+      "from": "core.clk_sync",
+      "to": "core.a4p_chan.clk",
+      "delay_ns": 1.42,
+      "edge_budget_ns": 20,
+      "meets_setup_estimate": true
+    },
+    {
+      "from": "core.clk_sync",
+      "to": "core.clk",
+      "delay_ns": 1.13,
+      "edge_budget_ns": 10,
+      "meets_setup_estimate": true
+    }
+  ],
+  "all_requested_frequencies_met": false,
+  "last_route_iteration": [
+    "39",
+    "1730038",
+    "0",
+    "0",
+    "0"
+  ],
+  "resources_packed": {
+    "PAD": 25,
+    "SLICE_LUTX": 56351,
+    "RAMB36E1_RAMB36E1": 5,
+    "CARRY4": 840,
+    "IOB33_OUTBUF": 12,
+    "IOB33_INBUF_EN": 13,
+    "DSP48E1_DSP48E1": 12,
+    "SLICE_FFX": 42127,
+    "PSEUDO_GND": 1,
+    "BUFGCTRL": 5,
+    "PSEUDO_VCC": 1
+  },
+  "primary_ff_count": 42127,
+  "mixed_control_slices": 0,
+  "native_directory": "/home/jc/glaucide-fpga-prefix-lanes",
+  "seed": 2,
+  "rtl_sha256": "09551c989bfebb6bd30a3fcd0bad48ab2350d41d38a624f1106e343fd0b6b206",
+  "routed_sha256": "1b9068cf4708797ebdfd865a4e50447eb24dfdeba72be62e7941ed801ab3ad88"
+}

@@ -10,6 +10,7 @@ fn exercise<const L: usize>() {
     let mut input = Vec::new();
     let mut expected = Vec::new();
     let mut expected_heads = Vec::new();
+    let mut expected_sums = Vec::new();
     for (id, &len) in lengths.iter().enumerate() {
         let bytes: Vec<u8> = (0..len).map(|p| (p * 71 + id * 13) as u8).collect();
         let error = id % 3 == 0;
@@ -28,6 +29,14 @@ fn exercise<const L: usize>() {
             });
         }
         expected_heads.push((len >= L, len > L));
+        if len >= L {
+            expected_sums.push(
+                bytes[..L]
+                    .chunks(2)
+                    .map(|p| ((p[0] as u32) << 8) | p.get(1).copied().unwrap_or(0) as u32)
+                    .sum::<u32>(),
+            );
+        }
         if len > L {
             expected.push((bytes[L..].to_vec(), error));
         }
@@ -39,6 +48,7 @@ fn exercise<const L: usize>() {
     let mut sim = Running::new(dut.run(ir, (ht, ot)));
     let mut sent = 0;
     let mut heads = Vec::new();
+    let mut sums = Vec::new();
     let mut got = Vec::new();
     let mut open = Vec::new();
     for t in 0..100_000 {
@@ -49,6 +59,9 @@ fn exercise<const L: usize>() {
         if t % 11 > 3 {
             if let Some(h) = hr.recv() {
                 heads.push((h.complete.to_bool(), h.payload.to_bool()));
+                if h.complete.to_bool() {
+                    sums.push(h.sum.raw() as u32);
+                }
             }
         }
         if t % 13 > 4 {
@@ -71,6 +84,7 @@ fn exercise<const L: usize>() {
     }
     assert_eq!(sent, input.len());
     assert_eq!(heads, expected_heads);
+    assert_eq!(sums, expected_sums);
     assert_eq!(got, expected);
 }
 #[test]

@@ -3,6 +3,15 @@
 Cible : XC7A100T = **63 400 LUT**, 126 800 bascules, 135 BRAM36, 240 DSP.
 Mesure : Yosys natif `synth_xilinx -family xc7` (sans Vivado), **estimation à ±15 %**, sans analyse de timing. Mesure historique au commit `0cc611f` (limiteur de débit, KoD, client complet, filtre, sélection, servo inclus).
 
+## Étude Forencich / Netnod / Taxi : essai non retenu
+
+[Analyse et pistes suivantes](research-network.md), [mesures comparatives](reports/prefix-lanes/RAPPORT.md).
+L'accumulation parallèle de checksum a atteint49.70MHz côté réseau mais
+seulement90.09MHz pour l'horodatage sur le même placement. L'essai est retiré ;
+son patch reste archivé. Le code actif conserve le RTL de référence `cef19dca`
+et ses fréquences100.90/47.50/32.54MHz. Le réseau50MHz reste à atteindre.
+Les nouveaux tests de checksum et de somme d'en-tête sont conservés.
+
 ## Horodatage100 / reseau50 / discipline25 (14 decembre 2026)
 
 Le candidat `top_gen --with-client --native32 --split-clocks` selectionne
