@@ -15,7 +15,8 @@ use txhdl::{lower, Trace};
 
 #[derive(Trace, Default)]
 pub struct Ipv4Rx32 {
-    pub prefix: PrefixStrip32<20>,
+    // Ten 16-bit words sum to at most 655350, which fits in 20 bits.
+    pub prefix: PrefixStrip32<20, 20>,
     pub core: IpClass32<false>,
     pub mi: Desc4,
     pub mu: Desc4,

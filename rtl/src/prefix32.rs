@@ -16,12 +16,14 @@ pub struct PrefixHead32 {
     pub payload: Bit,
 }
 
+/// `SUM_BITS` must hold the sum of all 16-bit words in the prefix.
+/// A non-final input word always has all four lanes valid.
 #[derive(Trace, Default)]
-pub struct PrefixStrip32<const L: usize> {
+pub struct PrefixStrip32<const L: usize, const SUM_BITS: usize = 32> {
     pub st: Reg<U<2>>,
     pub count: Reg<U<16>>,
     pub data: Reg<U<384, 3>>,
-    pub sum: Reg<U<32>>,
+    pub sum: Reg<U<SUM_BITS>>,
     pub complete: Reg<Bit>,
     pub payload: Reg<Bit>,
     pub tail: Reg<U<16>>,
@@ -30,8 +32,8 @@ pub struct PrefixStrip32<const L: usize> {
     pub error: Reg<Bit>,
 }
 #[lower]
-impl<const L: usize> Unit<Rx<FrameWord32>, (Tx<PrefixHead32>, Tx<FrameWord32>)>
-    for PrefixStrip32<L>
+impl<const L: usize, const SUM_BITS: usize> Unit<Rx<FrameWord32>, (Tx<PrefixHead32>, Tx<FrameWord32>)>
+    for PrefixStrip32<L, SUM_BITS>
 {
     async fn run(
         &mut self,
@@ -61,12 +63,13 @@ impl<const L: usize> Unit<Rx<FrameWord32>, (Tx<PrefixHead32>, Tx<FrameWord32>)>
                 U::<16>::from(0u8),
                 w.data.slice::<0, 16>(),
             );
-            let sum = self.sum.get() + w.data.slice::<16, 16>().zext::<32>() + low.zext::<32>();
+            let sum =
+                self.sum.get() + w.data.slice::<16, 16>().zext::<SUM_BITS>() + low.zext::<SUM_BITS>();
             let send_h = Bit::from(st == 1u8) & head.ready();
             if send_h.to_bool() {
                 head.send(PrefixHead32 {
                     data: self.data.get(),
-                    sum: self.sum.get(),
+                    sum: self.sum.get().zext::<32>(),
                     complete: self.complete.get(),
                     payload: self.payload.get(),
                 });
@@ -112,7 +115,7 @@ impl<const L: usize> Unit<Rx<FrameWord32>, (Tx<PrefixHead32>, Tx<FrameWord32>)>
                 send_h ? st:mux(self.payload.get(),mux(!aligned&self.ended.get(),U::<2>::from(3u8),U::<2>::from(2u8)),U::<2>::from(0u8)),
                 send_b& !aligned ? {tail:w.data.slice::<0,16>(),tail_n:n-2u8,error:w.err},
                 send_b& !aligned&w.last& !small ? st:U::<2>::from(3u8),
-                reset ? {st:U::<2>::from(0u8),count:U::<16>::from(0u8),data:U::<384,3>::from(0u8),sum:U::<32>::from(0u8)},
+                reset ? {st:U::<2>::from(0u8),count:U::<16>::from(0u8),data:U::<384,3>::from(0u8),sum:U::<SUM_BITS>::from(0u8)},
             });
         }
     }

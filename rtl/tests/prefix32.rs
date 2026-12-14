@@ -3,16 +3,20 @@ use ntp_fpga::stream32::FrameWord32;
 use txhdl::comp::{chan, DefaultClock, Running, Unit};
 use txhdl::types::{Bit, U};
 
-fn exercise<const L: usize>() {
+fn exercise<const L: usize, const SUM_BITS: usize>() {
     let lengths: Vec<usize> = (1..=L + 17)
-        .chain([47, 48, 49, 60, 61, 62, 63, 64, 1517, 1518])
+        .chain([47, 48, 49, 60, 61, 62, 63, 64, 1517, 1518, L])
         .collect();
     let mut input = Vec::new();
     let mut expected = Vec::new();
     let mut expected_heads = Vec::new();
     let mut expected_sums = Vec::new();
     for (id, &len) in lengths.iter().enumerate() {
-        let bytes: Vec<u8> = (0..len).map(|p| (p * 71 + id * 13) as u8).collect();
+        let bytes: Vec<u8> = if id + 1 == lengths.len() {
+            vec![0xff; len]
+        } else {
+            (0..len).map(|p| (p * 71 + id * 13) as u8).collect()
+        };
         let error = id % 3 == 0;
         for at in (0..len).step_by(4) {
             let n = (len - at).min(4);
@@ -44,7 +48,7 @@ fn exercise<const L: usize>() {
     let (it, ir) = chan::<FrameWord32, DefaultClock>();
     let (ht, hr) = chan::<PrefixHead32, DefaultClock>();
     let (ot, or) = chan::<FrameWord32, DefaultClock>();
-    let mut dut = PrefixStrip32::<L>::default();
+    let mut dut = PrefixStrip32::<L, SUM_BITS>::default();
     let mut sim = Running::new(dut.run(ir, (ht, ot)));
     let mut sent = 0;
     let mut heads = Vec::new();
@@ -89,19 +93,19 @@ fn exercise<const L: usize>() {
 }
 #[test]
 fn ethernet_unaligned_every_tail_and_stalls() {
-    exercise::<14>();
+    exercise::<14, 32>();
 }
 #[test]
 fn ipv4_aligned_every_tail_and_stalls() {
-    exercise::<20>();
+    exercise::<20, 20>();
 }
 #[test]
 fn ipv6_aligned_every_tail_and_stalls() {
-    exercise::<40>();
+    exercise::<40, 32>();
 }
 #[test]
 fn udp_aligned_every_tail_and_stalls() {
-    exercise::<8>();
+    exercise::<8, 32>();
 }
 #[test]
 fn lowers_native_word_alignment() {

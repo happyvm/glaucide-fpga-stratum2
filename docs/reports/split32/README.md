@@ -1,5 +1,8 @@
 # Cœur NTP 32 bits et domaines 100/50/25 MHz
 
+Les [essais d'optimisation du profil](optimizations/README.md) comparent
+les variantes suivantes sur des placements-routages distincts.
+
 Le [rapport](RAPPORT.txt) et les [mesures après routage](physical_metrics.json)
 identifient une seule netlist et un seul placement. Un résultat `FAIL` signifie
 que la fréquence demandée reste à atteindre ; les mesures de placements
