@@ -15,3 +15,12 @@
 | [Métadonnées réduites et additionneur T3 scindé](r126.json) | 3 / 3 | 70,99 | 47,62 | 32,43 | 46 417 | 38 269 | Non |
 | [Métadonnées réduites, incrément et saut préparé](r12timing.json) | 2 / 2 | 103,25 | 53,09 | 33,73 | 46 246 | 38 266 | Oui |
 | [Métadonnées réduites et checksum IPv4 TX étalé](r1210.json) | 2 / 2 | 107,04 | 48,95 | 33,79 | 46 366 | 38 355 | Non |
+| Métadonnées réduites et checksum IPv4 TX étalé | 2 / 5 | 106,53 | 47,40 | 33,02 | 46 366 | 38 355 | Non |
+| [Somme IPv4 RX, incrément, saut et checksum IPv4 TX](f12310.json) | 2 / 2 | 89,69 | 43,66 | 30,83 | 49 612 | 42 142 | Non |
+
+Les deux dernières lignes reprennent les fréquences lues après routage.
+Leurs fichiers détaillés étaient encore en mémoire lors de l'arrêt de
+WSL. Le fichier `f12310.json` conserve les résultats des tests et de la
+synthèse. La version compacte retenue dispose de son rapport complet
+pour le placement 2 et le routage 2. Le résultat d'un second routage de
+cette version, avec la graine 5, n'a pas pu être récupéré.
