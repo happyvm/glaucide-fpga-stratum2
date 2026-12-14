@@ -1,5 +1,9 @@
 # Analyse temporelle et placements-routages FPGA
 
+L'[audit du cœur 32 bits à trois horloges](audit-fpga.md) classe les pistes
+par priorité et détaille les preuves, les synthèses isolées et les chemins
+critiques de 14 placements.
+
 Cible : Arty A7-100T, `xc7a100tcsg324-1` (vitesse -1), `clk_sys` = 100 MHz (10 ns), horloges MII
 `clk_rx` / `clk_tx` = 25 MHz (40 ns). **Vivado n'est pas disponible ici** : ce document ne remplace
 pas le rapport de timing de Vivado (`tools/vivado/build.tcl`, rapports `report_timing_summary`), il
