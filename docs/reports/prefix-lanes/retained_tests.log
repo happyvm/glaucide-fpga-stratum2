@@ -83,4 +83,3 @@ test server_t3_error_with_client_wired ... ok
 test client_t1_error_at_mii_granularity ... ok
 
 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.78s
-

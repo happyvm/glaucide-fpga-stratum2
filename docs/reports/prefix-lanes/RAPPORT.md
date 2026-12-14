@@ -46,3 +46,6 @@ timestamp associé. Elle n'est pas encore implémentée.
 nextpnr-xilinx expérimental, cœur seul xc7a100tcsg324-1, seed2 ; pas de signoff
 Vivado hold/IO/MMCM. Les tests gigabit sont logiques ; le DP83848 reste10/100.
 Aucun RTL tiers incorporé ; adaptation indépendante en TxHDL.
+
+Les journaux versionnés ont leurs blancs de fin de ligne normalisés. Les
+sorties brutes sont conservées dans les archives locales de cet essai.
