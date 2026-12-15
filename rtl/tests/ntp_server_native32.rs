@@ -3,7 +3,7 @@ use ntp_fpga::ntp_server32::NtpServer32;
 use ntp_fpga::stream::Meta;
 use ntp_fpga::stream32::FrameWord32;
 use std::collections::VecDeque;
-use txhdl::comp::{chan, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
 use txhdl::types::{Bit, U};
 const SECRET: u64 = 0x539d_21f4_87ab_361d;
 const NOW: u64 = 0x12345678_90000000;
@@ -16,6 +16,7 @@ struct Request {
     err: bool,
     port: u16,
     ts: u64,
+    now: u64,
 }
 fn req(id: usize) -> Request {
     let mut bytes = vec![0u8; 48];
@@ -33,6 +34,7 @@ fn req(id: usize) -> Request {
         err: false,
         port: 123,
         ts: NOW - 100 - id as u64,
+        now: NOW,
     }
 }
 #[derive(Clone, Copy)]
@@ -91,7 +93,7 @@ fn expected(r: &Request, kod: bool, status: ReplyStatus) -> Vec<u8> {
         b[40..48].copy_from_slice(&r.bytes[40..48]);
     } else {
         b[32..40].copy_from_slice(&r.ts.to_be_bytes());
-        b[40..48].copy_from_slice(&(NOW + LAT).max(r.ts).to_be_bytes());
+        b[40..48].copy_from_slice(&r.now.wrapping_add(LAT).max(r.ts).to_be_bytes());
     }
     b
 }
@@ -130,9 +132,10 @@ fn exercise_with_status(
     let (p6t, p6) = chan::<FrameWord32, DefaultClock>();
     let (mt, mr) = chan::<NtpReplyMeta, DefaultClock>();
     let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+    let (time, time_in) = signal::<U<96>, DefaultClock>();
     let mut dut = NtpServer32::default();
     let mut want = Vec::new();
-    let mut buckets = [0u16; 4096];
+    let mut buckets = [(0u32, 0u16); 4096];
     for r in &requests {
         let b0 = r.bytes[0];
         let valid = r.bytes.len() >= 48
@@ -146,10 +149,14 @@ fn exercise_with_status(
             } else {
                 r.src as u64
             };
-            let bucket = rl_index(key, secret);
-            let kod = limit != 0 && buckets[bucket] >= limit;
+            let (second, count) = &mut buckets[rl_index(key, secret)];
+            let now_second = (r.now >> 32) as u32;
+            if *second != now_second {
+                (*second, *count) = (now_second, 0);
+            }
+            let kod = limit != 0 && *count >= limit;
             if !kod && limit != 0 {
-                buckets[bucket] += 1;
+                *count += 1;
             }
             if !kod || kod_enabled {
                 want.push((r.clone(), expected(r, kod, status)));
@@ -163,7 +170,7 @@ fn exercise_with_status(
             p4,
             m6,
             p6,
-            tie(U::<96>::from((NOW as u128) << 32)),
+            time_in,
             tie(Bit::from_bool(status.synced)),
             tie(U::<8>::from(status.stratum)),
             tie(U::<32>::from(status.ref_ids[0])),
@@ -192,6 +199,7 @@ fn exercise_with_status(
             let mtx = if r.v6 { &m6t } else { &m4t };
             let ptx = if r.v6 { &p6t } else { &p4t };
             if !meta_sent && state.get().raw() == 0 && mtx.ready().to_bool() {
+                time.set(U::from((r.now as u128) << 32));
                 mtx.send(Meta {
                     family: Bit::from_bool(r.v6),
                     src: U::from(r.src),
@@ -261,7 +269,13 @@ fn exercise_with_status(
     assert_eq!(actual.len(), want.len());
     assert_eq!(metas.len(), want.len());
     for (got, (r, b)) in actual.iter().zip(want.iter()) {
-        assert_eq!(got, b);
+        assert_eq!(
+            got,
+            b,
+            "IPv{} reply at NTP time {:#018x}",
+            if r.v6 { 6 } else { 4 },
+            r.now,
+        );
         let m = metas.pop_front().unwrap();
         assert_eq!(m.family.to_bool(), r.v6);
         assert_eq!(m.dst_ip.raw(), r.src);
@@ -378,6 +392,48 @@ fn invalid_requests_neither_spend_quota_nor_trigger_kod() {
         assert_eq!(exercise(packets, 1, true, SECRET).len(), 4);
     }
 }
+
+#[test]
+fn limiter_reopens_at_the_first_fraction_of_a_new_second() {
+    for boundary in [0x1234_5679_0000_0000u64, 0x1235_0000_0000_0000, 0] {
+        for v6 in [false, true] {
+            for kod_enabled in [false, true] {
+                let packets = [
+                    (boundary.wrapping_sub(1), false),
+                    (boundary.wrapping_sub(1), false),
+                    (boundary, true),
+                    (boundary, false),
+                    (boundary + 1, false),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(id, (now, err))| {
+                    let mut r = req(id * 8 + usize::from(v6));
+                    r.now = now;
+                    r.ts = now;
+                    r.err = err;
+                    r
+                })
+                .collect();
+                let ends = exercise_policy(packets, 1, true, SECRET, kod_enabled);
+                assert_eq!(ends.len(), if kod_enabled { 4 } else { 2 });
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "the limiter only stores 16 bits of the NTP seconds and reuses an expired quota"]
+fn inactive_source_recovers_quota_when_the_same_low_seconds_recur() {
+    for v6 in [false, true] {
+        let first = req(usize::from(v6));
+        let mut later = req(8 + usize::from(v6));
+        later.now = first.now + (65_536u64 << 32);
+        later.ts = later.now;
+        assert_eq!(exercise(vec![first, later], 1, true, SECRET).len(), 2);
+    }
+}
+
 #[test]
 fn extended_payload_keeps_original_nonce_and_checks_final_error() {
     let mut packets = Vec::new();

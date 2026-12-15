@@ -724,8 +724,7 @@ fn vectors_replay() {
 
 /// The request bytes against `build_request` (the `request` lines), and the
 /// request's addressing for both families.
-#[test]
-fn request_bytes() {
+fn check_request_bytes<const WIDE: bool>() {
     let mut n = 0;
     for line in vector_lines() {
         let Some(rest) = line.strip_prefix("request ") else {
@@ -740,7 +739,7 @@ fn request_bytes() {
             num(f[3]) as u64,
         );
         for v6 in [false, true] {
-            let mut b = bench();
+            let mut b = bench_with_width::<WIDE>();
             if v6 {
                 b.slot(2, PEER6, true, true);
             } else {
@@ -767,6 +766,16 @@ fn request_bytes() {
         }
     }
     assert!(n >= 40);
+}
+
+#[test]
+fn request_bytes() {
+    check_request_bytes::<false>();
+}
+
+#[test]
+fn native_request_bytes() {
+    check_request_bytes::<true>();
 }
 
 /// T1 = (time >> 32) + tx_latency of the cycle before byte 40 is sent:
@@ -1074,18 +1083,23 @@ fn deadline_miss_once() {
 // ------------------------------------------------------------ bad replies
 
 fn one_request(v6: bool) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
+    one_request_with_width::<false>(v6)
+}
+
+fn one_request_with_width<const WIDE: bool>(
+    v6: bool,
+) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
-    let mut b = bench();
+    let mut b = bench_with_width::<WIDE>();
     b.slot(0, peer, v6, true);
     b.until_reqs(1, 300);
     let q = b.reqs[0].clone();
     (b, q, peer)
 }
 
-#[test]
-fn spoofed_replies_dropped() {
+fn check_invalid_replies<const WIDE: bool>() {
     for v6 in [false, true] {
-        let (mut b, q, peer) = one_request(v6);
+        let (mut b, q, peer) = one_request_with_width::<WIDE>(v6);
         let t1 = q.t1();
         let g = good_reply(&q, peer, 0);
         let mut bad = vec![];
@@ -1129,6 +1143,16 @@ fn spoofed_replies_dropped() {
     }
 }
 
+#[test]
+fn spoofed_replies_dropped() {
+    check_invalid_replies::<false>();
+}
+
+#[test]
+fn native_spoofed_replies_dropped() {
+    check_invalid_replies::<true>();
+}
+
 /// Authentic but unusable replies (KoD, stratum 16, leap 3): no sample, one
 /// miss at once, the request is closed.
 #[test]
@@ -1148,13 +1172,12 @@ fn unusable_replies_are_misses() {
     }
 }
 
-#[test]
-fn v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
+fn classify_leap_and_stratum<const WIDE: bool>() {
     for v6 in [false, true] {
         for version in [3, 4] {
             for leap in 0..=3 {
                 for stratum in [0, 1, 2, 14, 15, 16, 17, u8::MAX] {
-                    let (mut b, poll, peer) = one_request(v6);
+                    let (mut b, poll, peer) = one_request_with_width::<WIDE>(v6);
                     let mut reply = good_reply(&poll, peer, SEC / 3);
                     reply.pay[0] = (leap << 6) | (version << 3) | 4;
                     reply.pay[1] = stratum;
@@ -1175,9 +1198,18 @@ fn v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
 }
 
 #[test]
-fn precision_and_root_fields_keep_their_full_wire_ranges() {
+fn v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
+    classify_leap_and_stratum::<false>();
+}
+
+#[test]
+fn native_v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
+    classify_leap_and_stratum::<true>();
+}
+
+fn check_precision_and_root_fields<const WIDE: bool>() {
     for peer_precision in 0..=u8::MAX {
-        let (mut b, poll, peer) = one_request(peer_precision % 2 != 0);
+        let (mut b, poll, peer) = one_request_with_width::<WIDE>(peer_precision % 2 != 0);
         let local_precision = peer_precision.wrapping_mul(73).wrapping_add(29);
         b.prec.set(U::from(local_precision));
         let mut reply = good_reply(&poll, peer, 0);
@@ -1195,10 +1227,19 @@ fn precision_and_root_fields_keep_their_full_wire_ranges() {
 }
 
 #[test]
-fn extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
+fn precision_and_root_fields_keep_their_full_wire_ranges() {
+    check_precision_and_root_fields::<false>();
+}
+
+#[test]
+fn native_precision_and_root_fields_keep_their_full_wire_ranges() {
+    check_precision_and_root_fields::<true>();
+}
+
+fn check_extension_tails<const WIDE: bool>() {
     for v6 in [false, true] {
         for extra in [0, 1, 2, 3, 4, 5, 6, 7, 127, 1404] {
-            let (mut b, poll, peer) = one_request(v6);
+            let (mut b, poll, peer) = one_request_with_width::<WIDE>(v6);
             let mut good = good_reply(&poll, peer, SEC / 8);
             good.pay[0] = 0x5c; // LI=1, VN=3, mode=4
             good.pay.extend(std::iter::repeat_n(0xbc, extra));
@@ -1215,7 +1256,16 @@ fn extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
 }
 
 #[test]
-fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+fn extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
+    check_extension_tails::<false>();
+}
+
+#[test]
+fn native_extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
+    check_extension_tails::<true>();
+}
+
+fn check_fractional_offset_and_delay<const WIDE: bool>() {
     // a = T2-T1, b = T3-T4. Expected offset=floor((a+b)/2),
     // delay=max(0,a-b). All values are units of 2^-32 seconds.
     let cases: [(i64, i64, i64, u64); 6] = [
@@ -1228,7 +1278,7 @@ fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
     ];
     for start in [T0, u64::MAX - 4] {
         for (a, b, offset, delay) in cases {
-            let mut bench = bench();
+            let mut bench = bench_with_width::<WIDE>();
             bench.set_ntp(start);
             bench.slot(0, PEER6, true, true);
             bench.until_reqs(1, 300);
@@ -1247,6 +1297,16 @@ fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
             assert_eq!(sample.t4.raw() as u64, t4);
         }
     }
+}
+
+#[test]
+fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+    check_fractional_offset_and_delay::<false>();
+}
+
+#[test]
+fn native_fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+    check_fractional_offset_and_delay::<true>();
 }
 
 #[test]
@@ -1448,6 +1508,42 @@ fn origin_is_the_nonce() {
     }
 }
 
+#[test]
+fn native_reply_uses_wire_nonce_but_measures_from_hardware_t1() {
+    let entropy = 0x1357_9bdf_2468_ace0;
+    for (peer, v6, latency) in [(PEER4 as u128, false, 8032u64), (PEER6, true, 8891)] {
+        let mut b = bench_with_width::<true>();
+        b.set_ntp(T0 + SEC / 3);
+        b.rnd.set(U::from(entropy));
+        if v6 {
+            b.lat6.set(U::from(latency));
+        } else {
+            b.lat4.set(U::from(latency));
+        }
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let q = b.reqs[0].clone();
+        let t1 = T0 + SEC / 3 + latency;
+        let sent = nonce(t1, entropy);
+        assert_eq!(q.t1(), sent);
+        assert_ne!(t1, sent);
+
+        let local = with_t1(&q, t1);
+        let mut reply = good_reply(&local, peer, 5 * SEC);
+        b.feed(reply.clone());
+        for bit in [0, 13, 31, 32, 63] {
+            reply.pay[24..32].copy_from_slice(&(sent ^ (1u64 << bit)).to_be_bytes());
+            b.feed(reply.clone());
+        }
+        assert!(b.samples_got.is_empty() && b.misses.is_empty());
+
+        reply.pay[24..32].copy_from_slice(&sent.to_be_bytes());
+        b.feed(reply.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &local, &reply, 0);
+    }
+}
+
 /// Successive requests draw fresh entropy: the nonces of four slots differ
 /// and their seconds stay T1's.
 #[test]
@@ -1612,10 +1708,9 @@ fn kod_needs_the_origin_and_is_cleared_by_disable() {
     b.until_reqs(2, 600);
 }
 
-#[test]
-fn expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
+fn check_expired_kod_across_era_rollover<const WIDE: bool>() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
-        let mut b = bench();
+        let mut b = bench_with_width::<WIDE>();
         b.set_ntp(u64::MAX - SEC / 2);
         b.slot(0, peer, v6, true);
         b.until_reqs(1, 300);
@@ -1646,10 +1741,19 @@ fn expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
 }
 
 #[test]
-fn last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
+fn expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
+    check_expired_kod_across_era_rollover::<false>();
+}
+
+#[test]
+fn native_expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
+    check_expired_kod_across_era_rollover::<true>();
+}
+
+fn check_reply_at_deadline<const WIDE: bool>() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for expired in [false, true] {
-            let mut b = bench();
+            let mut b = bench_with_width::<WIDE>();
             b.set_ntp(T0 + SEC / 2);
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -1679,6 +1783,16 @@ fn last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
             }
         }
     }
+}
+
+#[test]
+fn last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
+    check_reply_at_deadline::<false>();
+}
+
+#[test]
+fn native_last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
+    check_reply_at_deadline::<true>();
 }
 
 #[test]
@@ -1818,11 +1932,10 @@ fn native_duplicate_rate_without_backpressure_recovers_after_one_interval() {
     }
 }
 
-#[test]
-fn kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
+fn check_kod_state_after_reenabling_slot<const WIDE: bool>() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for code in [b"RATE", b"DENY", b"RSTR"] {
-            let mut b = bench();
+            let mut b = bench_with_width::<WIDE>();
             b.poll.set(U::from(4u8));
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -1854,9 +1967,18 @@ fn kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
 }
 
 #[test]
-fn corrupt_and_short_kisses_do_not_close_a_poll() {
+fn kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
+    check_kod_state_after_reenabling_slot::<false>();
+}
+
+#[test]
+fn native_kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
+    check_kod_state_after_reenabling_slot::<true>();
+}
+
+fn check_corrupt_and_short_kisses<const WIDE: bool>() {
     for v6 in [false, true] {
-        let (mut b, request, peer) = one_request(v6);
+        let (mut b, request, peer) = one_request_with_width::<WIDE>(v6);
         for code in [b"RATE", b"DENY", b"RSTR"] {
             let mut corrupt = kod_reply(&request, peer, code);
             corrupt.pay.extend_from_slice(&[0x5a; 9]);
@@ -1877,6 +1999,16 @@ fn corrupt_and_short_kisses_do_not_close_a_poll() {
         assert_eq!(b.reqs[1].sec - request.sec, 2);
         assert!(b.misses.is_empty());
     }
+}
+
+#[test]
+fn corrupt_and_short_kisses_do_not_close_a_poll() {
+    check_corrupt_and_short_kisses::<false>();
+}
+
+#[test]
+fn native_corrupt_and_short_kisses_do_not_close_a_poll() {
+    check_corrupt_and_short_kisses::<true>();
 }
 
 fn next_poll_after_stalled_miss<const WIDE: bool>(code: &[u8; 4]) -> u32 {
