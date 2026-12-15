@@ -613,6 +613,87 @@ fn rx_registered_verdict_holds_multicast_and_timestamp_through_stalls() {
     assert!(out.meta[1].iter().all(|m| !m.multicast && m.dst == LL));
 }
 
+#[test]
+fn rx_dispatches_only_supported_next_headers_without_leaking_metadata() {
+    let packets: Vec<_> = (0..=u8::MAX)
+        .map(|next| {
+            let mut p = Pk::new(next, 9 + usize::from(next % 4));
+            p.data[0] = next;
+            p.hop = next.max(1);
+            p
+        })
+        .collect();
+    let frames: Vec<_> = packets.iter().map(Pk::frame).collect();
+    let out = run_rx_split(
+        &frames,
+        0,
+        true,
+        true,
+        |t, channel| t % 7 == channel,
+        |t, channel| t % 5 != channel,
+    );
+    for (channel, next) in [(0, 58usize), (1, 17)] {
+        let p = &packets[next];
+        assert_eq!(clean(&out, channel), vec![p.data.clone()]);
+        assert_eq!(
+            out.meta[channel],
+            [M {
+                src: p.src,
+                dst: p.dst,
+                next: p.next,
+                len: p.data.len() as u16,
+                hop: p.hop,
+                eth_src: p.src_mac,
+                multicast: false,
+                rx_ts: 0x2345_6789_0000_0000 | next as u64,
+            }]
+        );
+    }
+}
+
+#[test]
+fn rx_compares_every_destination_octet_for_unicast_and_solicited_node() {
+    let unicast = Pk::new(17, 7).to(GUA, MAC);
+    let multicast = Pk::new(58, 11).to(sn_of(SN_LOW), sn_mac(SN_LOW));
+    let mut frames = Vec::new();
+    for octet in 0..16 {
+        let flip = 1u128 << (8 * octet);
+        frames.push(unicast.clone().to(unicast.dst ^ flip, MAC).frame());
+        frames.push(
+            multicast
+                .clone()
+                .to(multicast.dst ^ flip, multicast.dst_mac)
+                .frame(),
+        );
+    }
+    for octet in 0..6 {
+        frames.push(
+            multicast
+                .clone()
+                .to(multicast.dst, multicast.dst_mac ^ (1u64 << (8 * octet)))
+                .frame(),
+        );
+    }
+    let first_valid = frames.len() as u64;
+    frames.extend([unicast.frame(), multicast.frame()]);
+    let out = run_rx_split(
+        &frames,
+        0,
+        true,
+        true,
+        |t, _| t % 11 == 0,
+        |t, _| t % 3 != 0,
+    );
+    for (channel, p, index) in [(0, multicast, first_valid + 1), (1, unicast, first_valid)] {
+        assert_eq!(clean(&out, channel), vec![p.data]);
+        assert_eq!(out.meta[channel].len(), 1);
+        let meta = out.meta[channel][0];
+        assert_eq!(meta.dst, p.dst);
+        assert_eq!(meta.multicast, channel == 0);
+        assert_eq!(meta.rx_ts, 0x2345_6789_0000_0000 | index);
+    }
+}
+
 /// Independent statement of rules G1-G8 (no use of the RTL's `sn_low`: the
 /// multicast MAC is derived from the destination as the model does).
 /// Returns (channel, payload) or None. Packets whose payload length exceeds

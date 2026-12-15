@@ -568,6 +568,37 @@ fn na_back_to_back_learning() {
     assert_eq!(got, vec![(PEER + 32, AA_MAC + 2)]);
 }
 
+#[test]
+fn neighbours_sharing_multicast_group_keep_distinct_pending_targets_and_cache_entries() {
+    let other = PEER ^ (1u128 << 80);
+    assert_eq!(sn_of(PEER), sn_of(other));
+    let b = Bench {
+        resolves: vec![(0, PEER), (700, other)],
+        frames: vec![
+            (200, na_frame(other, &opt(2, PEER_MAC), GUA)),
+            (400, na_frame(PEER, &opt(2, AA_MAC), GUA)),
+            (900, na_frame(PEER, &opt(2, PEER_MAC), GUA)),
+            (1100, na_frame(other, &opt(2, PEER_MAC), GUA)),
+        ],
+        lookups: vec![(350, other), (650, PEER), (1400, PEER), (1420, other)],
+        cycles: 1600,
+        ..Default::default()
+    };
+    let o = run(&b);
+    check_frames(
+        "shared solicited-node group",
+        &o.sent,
+        &[exp_ns(PEER, GUA), exp_ns(other, GUA)],
+    );
+    let learned: Vec<_> = o.learns.iter().map(|&(_, ip, mac)| (ip, mac)).collect();
+    assert_eq!(learned, [(PEER, AA_MAC), (other, PEER_MAC)]);
+    let lookups: Vec<_> = o.rsp.iter().map(|&(_, found, mac)| (found, mac)).collect();
+    assert_eq!(
+        lookups,
+        [(false, 0), (true, AA_MAC), (true, AA_MAC), (true, PEER_MAC)]
+    );
+}
+
 // ------------------------------------------------------------ NS never teaches (F5)
 
 fn ns_frame(src: u128, dst: u128, target: u128, opts: &[u8], hop: u8) -> Vec<u8> {

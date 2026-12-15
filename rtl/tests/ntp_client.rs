@@ -935,8 +935,12 @@ fn poll_interval_clamped() {
 
 // ------------------------------------------------------------ addressing
 
-fn first_request(slot_addr: u128, v6: bool, gua_valid: bool) -> (Vec<(bool, u128, usize)>, ReqOut) {
-    let mut b = bench();
+fn first_request<const WIDE: bool>(
+    slot_addr: u128,
+    v6: bool,
+    gua_valid: bool,
+) -> (Vec<(bool, u128, usize)>, ReqOut) {
+    let mut b = bench_with_width::<WIDE>();
     b.gua_valid.set(Bit::from_bool(gua_valid));
     b.slot(3, slot_addr, v6, true);
     b.wait_reqs(1);
@@ -945,7 +949,7 @@ fn first_request(slot_addr: u128, v6: bool, gua_valid: bool) -> (Vec<(bool, u128
 
 #[test]
 fn next_hop_ipv4() {
-    let (l, q) = first_request(PEER4 as u128, false, true);
+    let (l, q) = first_request::<false>(PEER4 as u128, false, true);
     assert_eq!(
         l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
         vec![(false, PEER4 as u128)]
@@ -954,7 +958,7 @@ fn next_hop_ipv4() {
         (q.dst_ip, q.dst_mac),
         (PEER4 as u128, mac_of(PEER4 as u128))
     );
-    let (l, q) = first_request(PEER4_OFF as u128, false, true);
+    let (l, q) = first_request::<false>(PEER4_OFF as u128, false, true);
     assert_eq!(
         l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
         vec![(false, GW4 as u128)]
@@ -965,18 +969,25 @@ fn next_hop_ipv4() {
     );
 }
 
-#[test]
-fn next_hop_ipv6() {
+fn check_next_hop_ipv6<const WIDE: bool>() {
+    let same64 = (GUA & (u128::MAX << 64)) | u64::MAX as u128;
+    let adjacent64 = GUA ^ (1u128 << 64);
+    let ll_last = 0xfebf_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
     // (peer, gua_valid, expected next hop, expected source)
     let cases = [
         (PEER6_LL, true, PEER6_LL, LL),
         (PEER6_LL, false, PEER6_LL, LL),
+        (ll_last, true, ll_last, LL),
+        (0xfe7f_ffff_ffff_ffff_ffff_ffff_ffff_ffff, true, GW6, GUA),
+        (0xfec0_0000_0000_0000_0000_0000_0000_0000, true, GW6, GUA),
         (PEER6, true, PEER6, GUA),
         (PEER6, false, GW6, LL),
+        (same64, true, same64, GUA),
+        (adjacent64, true, GW6, GUA),
         (PEER6_OFF, true, GW6, GUA),
     ];
     for (peer, gv, nh, src) in cases {
-        let (l, q) = first_request(peer, true, gv);
+        let (l, q) = first_request::<WIDE>(peer, true, gv);
         assert_eq!(
             l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
             vec![(true, nh)]
@@ -986,6 +997,53 @@ fn next_hop_ipv6() {
             (true, peer, src, mac_of(nh))
         );
     }
+}
+
+#[test]
+fn next_hop_ipv6() {
+    check_next_hop_ipv6::<false>();
+}
+
+#[test]
+fn native_next_hop_ipv6() {
+    check_next_hop_ipv6::<true>();
+}
+
+#[test]
+fn native_ipv6_routed_poll_resolves_gateway_but_checks_remote_source() {
+    let gateway_mac = 0x0200_0000_0042;
+    let mut b = bench_with_width::<true>();
+    b.all_found = false;
+    b.tab6.insert(PEER6_OFF, mac_of(PEER6_OFF));
+    b.slot(0, PEER6_OFF, true, true);
+    b.run(200);
+    assert!(b.reqs.is_empty());
+    assert_eq!(
+        b.resolves.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+        [(true, GW6)]
+    );
+
+    b.tab6.insert(GW6, gateway_mac);
+    b.advance(SEC / 64, 1, 200);
+    assert!(b.reqs.is_empty(), "retried before the neighbour retry timer");
+    b.advance(SEC / 64, 1, 200);
+    assert_eq!(b.reqs.len(), 1);
+    assert_eq!(
+        b.lookups.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+        [(true, GW6), (true, GW6)]
+    );
+    let poll = b.reqs[0].clone();
+    assert_eq!(
+        (poll.src_ip, poll.dst_ip, poll.dst_mac),
+        (GUA, PEER6_OFF, gateway_mac)
+    );
+    b.feed(good_reply(&poll, GW6, 0));
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+    let reply = good_reply(&poll, PEER6_OFF, SEC / 8);
+    b.feed(reply.clone());
+    assert_eq!(b.samples_got.len(), 1);
+    check_good(&b.samples_got[0].0, &poll, &reply, 0);
+    assert!(b.misses.is_empty());
 }
 
 // ------------------------------------------------------------ resolution

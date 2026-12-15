@@ -1198,6 +1198,38 @@ fn chain_ntp6_basic() {
 }
 
 #[test]
+fn chain_udp_checksum_binds_link_local_and_global_destinations() {
+    let (rx, tx) = ntp6();
+    let mut frames = Vec::new();
+    let mut replies = Vec::new();
+    for (i, dst) in [GUA, LL].into_iter().enumerate() {
+        let mut wrong_destination = rx[i].clone();
+        let other_dst = if dst == GUA { LL } else { GUA };
+        // Keep the UDP datagram byte for byte while changing the destination
+        // in the IPv6 header. Both destinations are accepted by the IP layer.
+        wrong_destination[38..54].copy_from_slice(&other_dst.to_be_bytes());
+        frames.extend([wrong_destination, rx[i].clone()]);
+        replies.push(tx[i][62..].to_vec());
+    }
+
+    let out = chain(&frames, &replies, 0, |t| t % 7 == 0);
+    assert_eq!(out.seen.len(), frames.len());
+    assert_eq!(out.frames.len(), tx.len());
+    for (i, (meta, payload, err)) in out.seen.iter().enumerate() {
+        assert_eq!(
+            meta.dst.raw(),
+            u128::from_be_bytes(frames[i][38..54].try_into().unwrap())
+        );
+        assert_eq!(meta.rx_ts.raw() as u64, chain_stamp(i));
+        assert_eq!(*err, i % 2 == 0, "UDP checksum verdict for frame {i}");
+        assert_eq!(payload.as_slice(), &frames[i][62..110]);
+    }
+    for (got, want) in out.frames.iter().zip(&tx) {
+        check_frame(got, want, "reply after a destination checksum mismatch");
+    }
+}
+
+#[test]
 fn chain_negative_vectors() {
     let (_, tx) = ntp6();
     let reply = tx[0][14 + 48..].to_vec();
