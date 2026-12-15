@@ -35,26 +35,56 @@ fn req(id: usize) -> Request {
         ts: NOW - 100 - id as u64,
     }
 }
-fn expected(r: &Request, kod: bool) -> Vec<u8> {
+#[derive(Clone, Copy)]
+struct ReplyStatus {
+    synced: bool,
+    stratum: u8,
+    ref_ids: [u32; 2],
+    ref_time: u64,
+    root_delay: u32,
+    root_disp: u32,
+    precision: u8,
+}
+
+impl Default for ReplyStatus {
+    fn default() -> Self {
+        Self {
+            synced: true,
+            stratum: 2,
+            ref_ids: [0x4750_5300, 0x1122_3344],
+            ref_time: 0x1020_3040_5060_7080,
+            root_delay: 0x0102_0304,
+            root_disp: 0x0506_0708,
+            precision: 0xe8,
+        }
+    }
+}
+
+fn expected(r: &Request, kod: bool, status: ReplyStatus) -> Vec<u8> {
     let mut b = vec![0u8; 48];
     let vn = (r.bytes[0] >> 3) & 7;
-    b[0] = (if kod { 0xc0 } else { 0 }) | (vn << 3) | 4;
-    b[1] = if kod { 0 } else { 2 };
+    let advertised = status.synced && (1..=15).contains(&status.stratum);
+    b[0] = (if advertised && !kod { 0 } else { 0xc0 }) | (vn << 3) | 4;
+    b[1] = if kod {
+        0
+    } else if advertised {
+        status.stratum
+    } else {
+        16
+    };
     b[2] = r.bytes[2];
-    b[3] = 0xe8;
-    b[4..8].copy_from_slice(&0x01020304u32.to_be_bytes());
-    b[8..12].copy_from_slice(&0x05060708u32.to_be_bytes());
+    b[3] = status.precision;
+    b[4..8].copy_from_slice(&status.root_delay.to_be_bytes());
+    b[8..12].copy_from_slice(&status.root_disp.to_be_bytes());
     b[12..16].copy_from_slice(
         &(if kod {
             0x52415445u32
-        } else if r.v6 {
-            0x11223344
         } else {
-            0x47505300
+            status.ref_ids[usize::from(r.v6)]
         })
         .to_be_bytes(),
     );
-    b[16..24].copy_from_slice(&(if kod { 0 } else { 0x1020304050607080u64 }).to_be_bytes());
+    b[16..24].copy_from_slice(&(if kod { 0 } else { status.ref_time }).to_be_bytes());
     b[24..32].copy_from_slice(&r.bytes[40..48]);
     if kod {
         b[32..40].copy_from_slice(&r.bytes[40..48]);
@@ -75,6 +105,24 @@ fn exercise_policy(
     stalls: bool,
     secret: u64,
     kod_enabled: bool,
+) -> Vec<usize> {
+    exercise_with_status(
+        requests,
+        limit,
+        stalls,
+        secret,
+        kod_enabled,
+        ReplyStatus::default(),
+    )
+}
+
+fn exercise_with_status(
+    requests: Vec<Request>,
+    limit: u16,
+    stalls: bool,
+    secret: u64,
+    kod_enabled: bool,
+    status: ReplyStatus,
 ) -> Vec<usize> {
     let (m4t, m4) = chan::<Meta, DefaultClock>();
     let (p4t, p4) = chan::<FrameWord32, DefaultClock>();
@@ -104,7 +152,7 @@ fn exercise_policy(
                 buckets[bucket] += 1;
             }
             if !kod || kod_enabled {
-                want.push((r.clone(), expected(r, kod)));
+                want.push((r.clone(), expected(r, kod, status)));
             }
         }
     }
@@ -116,14 +164,14 @@ fn exercise_policy(
             m6,
             p6,
             tie(U::<96>::from((NOW as u128) << 32)),
-            tie(Bit::One),
-            tie(U::<8>::from(2u8)),
-            tie(U::<32>::from(0x47505300u32)),
-            tie(U::<32>::from(0x11223344u32)),
-            tie(U::<64>::from(0x1020304050607080u64)),
-            tie(U::<32>::from(0x01020304u32)),
-            tie(U::<32>::from(0x05060708u32)),
-            tie(U::<8>::from(0xe8u8)),
+            tie(Bit::from_bool(status.synced)),
+            tie(U::<8>::from(status.stratum)),
+            tie(U::<32>::from(status.ref_ids[0])),
+            tie(U::<32>::from(status.ref_ids[1])),
+            tie(U::<64>::from(status.ref_time)),
+            tie(U::<32>::from(status.root_delay)),
+            tie(U::<32>::from(status.root_disp)),
+            tie(U::<8>::from(status.precision)),
             tie(U::<64>::from(LAT)),
             tie(U::<16>::from(limit)),
             tie(Bit::from_bool(kod_enabled)),
@@ -217,10 +265,75 @@ fn exercise_policy(
         let m = metas.pop_front().unwrap();
         assert_eq!(m.family.to_bool(), r.v6);
         assert_eq!(m.dst_ip.raw(), r.src);
+        assert_eq!(
+            m.src_ip.raw(),
+            if r.v6 {
+                0x20010db8000100020000000000000001
+            } else {
+                0xc0000201
+            }
+        );
+        assert_eq!(m.dst_mac.raw(), 0x020000000002);
+        assert_eq!(m.sport.raw(), 123);
         assert_eq!(m.dport.raw(), r.port as u128);
         assert_eq!(m.len.raw(), 48);
     }
     ends
+}
+
+#[test]
+fn advertised_leap_and_stratum_follow_synchronisation_state() {
+    for synced in [false, true] {
+        for stratum in [0, 1, 2, 14, 15, 16, 17, u8::MAX] {
+            let status = ReplyStatus {
+                synced,
+                stratum,
+                ref_ids: [u32::MAX, 1],
+                ref_time: 0xffff_ffff_0123_4567,
+                root_delay: 0x8000_0001,
+                root_disp: u32::MAX,
+                precision: if synced { 0x80 } else { 0x7f },
+            };
+            let packets = (0..8)
+                .map(|id| {
+                    let mut r = req(id);
+                    r.bytes[0] = if id % 4 < 2 { 0x1b } else { 0x23 };
+                    r
+                })
+                .collect();
+            assert_eq!(
+                exercise_with_status(packets, 0, true, SECRET, true, status).len(),
+                8
+            );
+        }
+    }
+}
+
+#[test]
+fn origin_and_poll_bytes_survive_normal_and_rate_replies() {
+    let origins: [u64; 6] = [
+        0,
+        1,
+        0x0000_0000_ffff_ffff,
+        0x8000_0000_0000_0000,
+        0xffff_ffff_0000_0000,
+        0xffff_ffff_ffff_ffff,
+    ];
+    for limit in [0, 1] {
+        let packets = (0..512)
+            .map(|id| {
+                // One source per family so limit 1 exercises RATE.
+                let mut r = req(id % 2);
+                r.bytes[0] = if id % 4 < 2 { 0x1b } else { 0x23 };
+                r.bytes[2] = (id / 2) as u8;
+                let client_tx = origins[(id / 2) % origins.len()];
+                r.bytes[40..48].copy_from_slice(&client_tx.to_be_bytes());
+                r.bytes[8..40].fill(0xa6); // Request roots and other stamps are not echoed.
+                r
+            })
+            .collect();
+        assert_eq!(exercise(packets, limit, true, SECRET).len(), 512);
+    }
 }
 
 #[test]

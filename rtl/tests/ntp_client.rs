@@ -546,9 +546,14 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64, pp: u8, po: u8) -> (u64, u64, u64) 
 }
 
 fn check_good(s: &Sample, q: &ReqOut, r: &Reply, peer: u8) {
+    check_sample(s, q, r, peer, PREC);
+}
+
+fn check_sample(s: &Sample, q: &ReqOut, r: &Reply, peer: u8, local_precision: u8) {
     let p = &r.pay;
     let rd = |o: usize| u64::from_be_bytes(p[o..o + 8].try_into().unwrap());
-    let (off, dly, disp) = arith(q.t1(), rd(32), rd(40), r.rx_ts, p[3], PREC);
+    let word = |o: usize| u32::from_be_bytes(p[o..o + 4].try_into().unwrap()) as u128;
+    let (off, dly, disp) = arith(q.t1(), rd(32), rd(40), r.rx_ts, p[3], local_precision);
     assert_eq!(s.peer.raw() as u8, peer);
     assert_eq!(s.offset.raw() as u64, off, "offset");
     assert_eq!(s.delay.raw() as u64, dly, "delay");
@@ -556,9 +561,9 @@ fn check_good(s: &Sample, q: &ReqOut, r: &Reply, peer: u8) {
     assert_eq!(s.t4.raw() as u64, r.rx_ts);
     assert_eq!(s.stratum.raw(), p[1] as u128);
     assert_eq!(s.leap.raw(), (p[0] >> 6) as u128);
-    assert_eq!(s.ref_id.raw(), 0x4750_5300);
-    assert_eq!(s.root_delay.raw(), 0x10);
-    assert_eq!(s.root_disp.raw(), 0x20);
+    assert_eq!(s.ref_id.raw(), word(12));
+    assert_eq!(s.root_delay.raw(), word(4));
+    assert_eq!(s.root_disp.raw(), word(8));
 }
 
 // ------------------------------------------------------------ vectors
@@ -1094,6 +1099,107 @@ fn unusable_replies_are_misses() {
         assert!(b.samples_got.is_empty(), "request closed");
         b.advance(SEC + SEC / 2, 3, 50);
         assert_eq!(b.misses.len(), 1, "no deadline miss after it");
+    }
+}
+
+#[test]
+fn v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
+    for v6 in [false, true] {
+        for version in [3, 4] {
+            for leap in 0..=3 {
+                for stratum in [0, 1, 2, 14, 15, 16, 17, u8::MAX] {
+                    let (mut b, poll, peer) = one_request(v6);
+                    let mut reply = good_reply(&poll, peer, SEC / 3);
+                    reply.pay[0] = (leap << 6) | (version << 3) | 4;
+                    reply.pay[1] = stratum;
+                    b.feed(reply.clone());
+                    let usable = (1..=15).contains(&stratum) && leap != 3;
+                    assert_eq!(b.samples_got.len(), usize::from(usable));
+                    assert_eq!(b.misses.len(), usize::from(!usable));
+                    if usable {
+                        check_good(&b.samples_got[0].0, &poll, &reply, 0);
+                    }
+                    b.feed(good_reply(&poll, peer, 0));
+                    assert_eq!(b.samples_got.len(), usize::from(usable));
+                    assert_eq!(b.misses.len(), usize::from(!usable));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn precision_and_root_fields_keep_their_full_wire_ranges() {
+    for peer_precision in 0..=u8::MAX {
+        let (mut b, poll, peer) = one_request(peer_precision % 2 != 0);
+        let local_precision = peer_precision.wrapping_mul(73).wrapping_add(29);
+        b.prec.set(U::from(local_precision));
+        let mut reply = good_reply(&poll, peer, 0);
+        reply.pay[2] = 0xff; // Poll from the peer does not enter sample arithmetic.
+        reply.pay[3] = peer_precision;
+        reply.pay[4..8].copy_from_slice(&0x8000_0001u32.to_be_bytes());
+        reply.pay[8..12].copy_from_slice(&0xffff_fffeu32.to_be_bytes());
+        let reference = 0xa531_8000 | u32::from(peer_precision);
+        reply.pay[12..16].copy_from_slice(&reference.to_be_bytes());
+        b.feed(reply.clone());
+        assert!(b.misses.is_empty());
+        assert_eq!(b.samples_got.len(), 1);
+        check_sample(&b.samples_got[0].0, &poll, &reply, 0, local_precision);
+    }
+}
+
+#[test]
+fn extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
+    for v6 in [false, true] {
+        for extra in [0, 1, 2, 3, 4, 5, 6, 7, 127, 1404] {
+            let (mut b, poll, peer) = one_request(v6);
+            let mut good = good_reply(&poll, peer, SEC / 8);
+            good.pay[0] = 0x5c; // LI=1, VN=3, mode=4
+            good.pay.extend(std::iter::repeat_n(0xbc, extra));
+            let mut corrupt = good.clone();
+            corrupt.err = true;
+            b.feed(corrupt);
+            assert!(b.misses.is_empty() && b.samples_got.is_empty());
+            b.feed(good.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &poll, &good, 0);
+            assert!(b.misses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+    // a = T2-T1, b = T3-T4. Expected offset=floor((a+b)/2),
+    // delay=max(0,a-b). All values are units of 2^-32 seconds.
+    let cases: [(i64, i64, i64, u64); 6] = [
+        (-4, 1, -2, 0),
+        (4, -1, 1, 5),
+        (-4, -1, -3, 0),
+        (-1, -4, -3, 3),
+        (3, 3, 3, 0),
+        (0, 0, 0, 0),
+    ];
+    for start in [T0, u64::MAX - 4] {
+        for (a, b, offset, delay) in cases {
+            let mut bench = bench();
+            bench.set_ntp(start);
+            bench.slot(0, PEER6, true, true);
+            bench.until_reqs(1, 300);
+            let poll = bench.reqs[0].clone();
+            let t1 = poll.t1();
+            let t4 = t1.wrapping_add(16);
+            let mut reply = good_reply(&poll, PEER6, 0);
+            reply.rx_ts = t4;
+            reply.pay[32..40].copy_from_slice(&t1.wrapping_add_signed(a).to_be_bytes());
+            reply.pay[40..48].copy_from_slice(&t4.wrapping_add_signed(b).to_be_bytes());
+            bench.feed(reply);
+            assert_eq!(bench.samples_got.len(), 1);
+            let sample = &bench.samples_got[0].0;
+            assert_eq!(sample.offset.raw() as u64 as i64, offset);
+            assert_eq!(sample.delay.raw() as u64, delay);
+            assert_eq!(sample.t4.raw() as u64, t4);
+        }
     }
 }
 

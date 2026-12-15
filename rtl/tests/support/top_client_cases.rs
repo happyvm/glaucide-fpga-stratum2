@@ -579,10 +579,12 @@ struct Probes {
     m_fl: txhdl::comp::Mem<U<11>, 4>,
     m_t1: txhdl::comp::Mem<U<64>, 4>,
     rid0: Reg<U<32>>,
+    rid1: Reg<U<32>>,
     str0: Reg<U<8>>,
     off0: Reg<U<64>>,
     dly0: Reg<U<64>>,
     t40: Reg<U<64>>,
+    t41: Reg<U<64>>,
     servo_stp: Reg<U<96>>,
     servo_st: Reg<U<3>>,
     ua_st: Reg<U<1>>,
@@ -622,10 +624,12 @@ fn probes<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(c: &CoreW<R, T, C, K>)
         m_fl: c.client.m_fl.clone(),
         m_t1: c.client.m_t1.clone(),
         rid0: c.sync.selection.rid0.clone(),
+        rid1: c.sync.selection.rid1.clone(),
         str0: c.sync.selection.str0.clone(),
         off0: c.sync.selection.off0.clone(),
         dly0: c.sync.selection.dly0.clone(),
         t40: c.sync.selection.t40.clone(),
+        t41: c.sync.selection.t41.clone(),
         servo_stp: c.sync.servo.stp.clone(),
         servo_st: c.sync.servo.st.clone(),
         ua_st: c.uarb4.st.clone(),
@@ -999,6 +1003,8 @@ fn reply_reaches_the_filter_and_spoof_does_not() {
         "reference id of the reply"
     );
     assert_eq!(b.p.str0.get().raw(), 2, "stratum of the reply");
+    assert_eq!(b.p.rid1.get().raw(), 0, "IPv4 reply did not update peer 1");
+    assert_eq!(b.p.t41.get().raw(), 0, "IPv4 reply did not stamp peer 1");
     let t4 = b.p.t40.get().raw() as u64;
     let (off, dly) = arith(t1, t2, t3, t4);
     assert_eq!(b.p.off0.get().raw() as u64, off, "offset");
