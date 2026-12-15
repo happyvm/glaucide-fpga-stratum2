@@ -416,6 +416,60 @@ fn four_peers_interleaved_are_independent() {
 }
 
 #[test]
+fn better_sample_expires_at_exact_dispersion_limit() {
+    // At one NTP second of age a sample gains exactly 64_425 Q32 units.
+    // Use independent runs because an accepted timestamp stays latched.
+    for (disp, expires) in [(MAXDISP - 64_426, false), (MAXDISP - 64_425, true)] {
+        let best = Smp::new(0, -5 * MS as i64, MS, disp, T0);
+        let backup = Smp::new(0, 3 * MS as i64, 4 * MS, 0, T0 + SEC);
+        let events = [Ev::S(best.clone()), Ev::S(backup.clone())];
+        let actual = run(&events, false, |cycle| cycle > 900);
+        assert_eq!(actual[0].stat.t4, best.t4);
+        assert_eq!(actual[1].stat.reach, 3);
+        assert!(actual[1].stat.valid);
+        if expires {
+            assert_eq!(actual[1].stat.t4, backup.t4);
+            assert_eq!(actual[1].stat.offset, backup.offset);
+            assert_eq!(actual[1].stat.delay, backup.delay);
+            assert_eq!(actual[1].stat.disp, tail(1));
+            assert_eq!(actual[1].stat.jitter, 0);
+        } else {
+            assert_eq!(
+                actual[1].stat,
+                Stat {
+                    reach: 3,
+                    ..actual[0].stat.clone()
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn filter_accepts_new_era_and_rejects_delayed_old_era_sample() {
+    let before = Smp::new(2, 4 * MS as i64, 6 * MS, 0, u64::MAX - SEC / 2);
+    let after = Smp::new(2, 2 * MS as i64, 4 * MS, 0, SEC / 2 - 1);
+    let stale = Smp::new(2, -3 * MS as i64, MS, 0, before.t4 + SEC / 4);
+    let events = [Ev::S(before), Ev::S(after.clone()), Ev::S(stale)];
+    let actual = run(&events, false, |cycle| cycle % 61 > 42);
+    let accepted = &actual[1].stat;
+    assert!(accepted.valid);
+    assert_eq!(
+        (accepted.t4, accepted.offset, accepted.delay),
+        (after.t4, after.offset, after.delay)
+    );
+    assert_eq!(accepted.jitter, 2 * MS);
+    assert_eq!(accepted.disp, (64_425 >> 2) + tail(2));
+    assert_eq!(
+        actual[2].stat,
+        Stat {
+            reach: 7,
+            ..accepted.clone()
+        }
+    );
+}
+
+#[test]
 fn worst_case_cycles_are_within_the_bound() {
     // 8 usable samples, each newer one better (accepted at every update), offsets
     // spread over hundreds of seconds so every squared difference is saturated and
