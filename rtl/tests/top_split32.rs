@@ -233,6 +233,104 @@ fn server_cmac_latency_at_mii_100mbit() {
     }
 }
 
+fn t3_during_icmp_burst<R: Clock, T: Clock>() -> [Vec<(f64, bool)>; 4] {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const MODES: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
+    const ROUNDS: usize = 4;
+    const PAIRS: usize = ROUNDS * MODES.len();
+    const FIRST_ORIGIN: u64 = 0x0102_0304_0506_0700;
+    const IFG: usize = 24; // Ninety-six bit times on the four-bit MII.
+    let mut inputs = Vec::new();
+    let mut expected_echoes = Vec::new();
+    for id in 0..PAIRS {
+        let (v6, signed) = MODES[id % MODES.len()];
+        let (echo, expected) = giga_echo_pair(v6, if v6 { 1452 } else { 1472 }, id as u16);
+        expected_echoes.push(expected);
+        let header = build_request(6, 0xec, FIRST_ORIGIN + id as u64);
+        let packet = if signed { signed_request(&header, 1, CMAC_KEY) } else { header };
+        inputs.push((echo, IFG));
+        inputs.push((cmac_request_frame(v6, &packet), IFG));
+    }
+
+    let mut echoes = [None; PAIRS];
+    let mut replies = [None; PAIRS];
+    let received = clocks_with_keys::<R, T, Mixed, DisciplinedClock>(
+        &inputs,
+        500_000,
+        &[U::from(CMAC_KEY)],
+        |frame, sfd, _, _| {
+            let payload = body(frame, frame.len() - 4, "ICMP burst reply");
+            if let Kind::Reply(v6, stratum, _, _) = kind(frame) {
+                let offset = if v6 { 62 } else { 42 };
+                let ntp = &payload[offset..];
+                let id = be64(&ntp[24..32])
+                    .checked_sub(FIRST_ORIGIN)
+                    .filter(|&id| id < PAIRS as u64)
+                    .expect("NTP Origin must match a probe") as usize;
+                let (expected_v6, signed) = MODES[id % MODES.len()];
+                assert_eq!(v6, expected_v6);
+                assert_eq!(stratum, 16);
+                assert_eq!(ntp.len(), if signed { 68 } else { 48 });
+                if signed {
+                    assert_eq!(&ntp[48..52], &1u32.to_be_bytes());
+                    assert_eq!(&ntp[52..], &cmac48(&ntp[..48]));
+                }
+                assert!(replies[id].replace((sfd, be64(&ntp[40..48]))).is_none());
+            } else {
+                let id = expected_echoes.iter().position(|echo| echo == &payload)
+                    .expect("unexpected control frame during ICMP burst");
+                assert!(echoes[id].replace(sfd).is_none(), "duplicate echo {id}");
+            }
+            (vec![], false)
+        },
+    );
+    assert_eq!(received.len(), inputs.len());
+
+    let echo_intervals: Vec<_> = echoes.into_iter().zip(&expected_echoes)
+        .map(|(sfd, frame)| {
+            let start = sfd.expect("missing echo response");
+            let end = start + 2 * (frame.len() as u64 + 4) * T::PERIOD;
+            start..end
+        }).collect();
+    let mut samples = std::array::from_fn(|_| Vec::new());
+    for (id, reply) in replies.into_iter().enumerate() {
+        let (reply_sfd, t3) = reply.expect("missing NTP response");
+        let rx_sfd = received[2 * id + 1];
+        let rx_end = rx_sfd + (2 * (inputs[2 * id + 1].0.len() as u64 + 4) + 1) * R::PERIOD;
+        // Check wire occupancy independently of T3 so future timestamp
+        // improvements can reduce the measured error without breaking the bench.
+        // Arbitration can delay an echo past the next request, so match the
+        // interval actually occupied on TX instead of assuming paired order.
+        let active_echo = echo_intervals.iter().find(|echo| echo.contains(&rx_end));
+        if let Some(echo) = active_echo {
+            assert!(echo.end < reply_sfd, "probe {id} replied before the echo left TX");
+        }
+        samples[id % MODES.len()].push((diff_ns(t3, ntp_at(reply_sfd)), active_echo.is_some()));
+    }
+    samples
+}
+
+#[test]
+fn server_t3_error_during_mixed_icmp_burst_at_mii_100mbit() {
+    let phase_a = t3_during_icmp_burst::<Rx40a, Tx40a>();
+    let phase_b = t3_during_icmp_burst::<Rx40b, Tx40b>();
+    for ((label, a), b) in ["IPv4 plain", "IPv4 CMAC", "IPv6 plain", "IPv6 CMAC"]
+        .into_iter().zip(phase_a).zip(phase_b)
+    {
+        assert!(a.iter().any(|&(_, overlap)| overlap) && b.iter().any(|&(_, overlap)| overlap),
+            "{label} never overlapped an echo on both MII phases");
+        let samples: Vec<_> = a.into_iter().chain(b).collect();
+        let summarize = |errors: Vec<f64>| {
+            let min = errors.iter().copied().reduce(f64::min).unwrap();
+            let max = errors.iter().copied().reduce(f64::max).unwrap();
+            format!("[{min:+.1}, {max:+.1}] ns ({} samples)", errors.len())
+        };
+        let burst = summarize(samples.iter().map(|&(error, _)| error).collect());
+        let overlap = summarize(samples.iter().filter_map(|&(error, overlap)| overlap.then_some(error)).collect());
+        println!("{label}: T3 - TX SFD for whole burst {burst}; echo active at RX end {overlap}");
+    }
+}
+
 #[test]
 fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {
     let clients: usize = std::env::var("NTP_LOAD_CLIENTS")
