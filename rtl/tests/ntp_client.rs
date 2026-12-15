@@ -1494,6 +1494,79 @@ fn expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
 }
 
 #[test]
+fn last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for expired in [false, true] {
+            let mut b = bench();
+            b.set_ntp(T0 + SEC / 2);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let first = b.reqs[0].clone();
+            let deadline = (u64::from(first.sec) + u64::from(DEADLINE_S)) << 32;
+            b.set_ntp(deadline - u64::from(!expired));
+            b.run(80); // Let the scheduler check the deadline before the reply.
+            let mut reply = good_reply(&first, peer, 0);
+            reply.rx_ts = b.ntp();
+            b.feed(reply.clone());
+            if expired {
+                assert!(b.samples_got.is_empty());
+                assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [0]);
+                b.feed(kod_reply(&first, peer, b"DENY"));
+                assert_eq!(b.misses.len(), 1);
+                b.set_ntp(T0 + 2 * SEC + SEC / 2);
+                b.until_reqs(2, 300);
+                let retry = b.reqs[1].clone();
+                let good = good_reply(&retry, peer, 0);
+                b.feed(good.clone());
+                assert_eq!(b.samples_got.len(), 1);
+                check_good(&b.samples_got[0].0, &retry, &good, 0);
+            } else {
+                assert!(b.misses.is_empty());
+                assert_eq!(b.samples_got.len(), 1);
+                check_good(&b.samples_got[0].0, &first, &reply, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn duplicate_ipv6_rate_only_backs_off_its_own_slot_once() {
+    let mut b = bench();
+    b.poll.set(U::from(4u8));
+    b.slot(0, PEER4 as u128, false, true);
+    b.slot(1, PEER6, true, true);
+    b.wait_reqs(2);
+    let start = b.reqs[0].sec;
+    let mut polls = [Vec::new(), Vec::new()];
+    let mut processed = 0;
+    for _ in 0..(68 * 4) {
+        while processed < b.reqs.len() {
+            let request = b.reqs[processed].clone();
+            processed += 1;
+            let family = usize::from(request.v6);
+            polls[family].push(request.sec - start);
+            if request.v6 && polls[1].len() == 1 {
+                let rate = kod_reply(&request, PEER6, b"RATE");
+                b.feed(rate.clone());
+                b.feed(rate);
+                assert_eq!(b.misses.len(), 1);
+            } else {
+                let peer = if request.v6 { PEER6 } else { PEER4 as u128 };
+                let reply = good_reply(&request, peer, 0);
+                let samples = b.samples_got.len();
+                b.feed(reply.clone());
+                assert_eq!(b.samples_got.len(), samples + 1);
+                check_good(&b.samples_got[samples].0, &request, &reply, family as u8);
+            }
+        }
+        b.advance(SEC / 4, 1, 130);
+    }
+    assert_eq!(polls[0], [0, 2, 4, 6, 22, 38, 54], "IPv4 keeps its schedule");
+    assert_eq!(polls[1], [0, 32, 64], "IPv6 doubles its interval once");
+    assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
 fn reconfigured_slot_rejects_replies_from_its_previous_upstream() {
     let (mut b, old, peer) = one_request(false);
     b.slot(0, peer, false, false);
