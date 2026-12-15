@@ -15,12 +15,13 @@
 //! the server and the NTP client wired, task T1.14,
 //! `docs/top-client-hooks.md`), with the same file names (one module tree
 //! `arty_top.v` plus the same wrapper).
+//! `--fr-upstream` selects four fixed French IPv4 sources on the prototype LAN.
 //! `--aconet-upstream` selects the fixed ACOnet IPv4 source for the split-clock build.
 //! `--cmac-server-keys=<file>` enables mixed plain and AES128-authenticated serving.
-use ntp_fpga::config::{Board, BoardAconet, BoardChrony, ConfigSet, ServerCmac};
+use ntp_fpga::config::{Board, BoardAconet, BoardChrony, BoardFrance, ConfigSet, ServerCmac};
 use ntp_fpga::ntp_server32::CMAC_CLIENTS;
 use ntp_fpga::top::{
-    fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32, ArtyBoardSplit32Of,
+    fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32Of,
     ArtyBoardWithClient, ArtyBoardWithClient32, ArtyBoardWithClientUdp32,
 };
 use std::path::PathBuf;
@@ -116,6 +117,14 @@ fn authenticated_top<C: ConfigSet>(keys: &[u128; CMAC_CLIENTS]) -> String {
     verilog
 }
 
+fn split_top<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>) -> String {
+    let v = match keys {
+        Some(table) => authenticated_top::<C>(table),
+        None => ArtyBoardSplit32Of::<C>::verilog("arty_top"),
+    };
+    fix_rst_clash(&v)
+}
+
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -124,14 +133,16 @@ fn main() {
     let udp32 = args.iter().any(|a| a == "--udp32");
     let split = args.iter().any(|a| a == "--split-clocks");
     let native32 = args.iter().any(|a| a == "--native32");
+    let france = args.iter().any(|a| a == "--fr-upstream");
     let aconet = args.iter().any(|a| a == "--aconet-upstream");
     let cmac = args.iter().any(|a| a == "--cmac-upstream");
     let key_file = args.iter().find_map(|arg| arg.strip_prefix("--cmac-server-keys="));
     assert!(key_file.is_none() || split, "--cmac-server-keys requires --split-clocks");
-    assert!(!cmac || (split && !aconet), "select only one split-clock upstream profile");
+    let upstream_count = [france, aconet, cmac].into_iter().filter(|&on| on).count();
+    assert!(upstream_count <= 1, "select only one split-clock upstream profile");
+    assert!(upstream_count == 0 || split, "upstream profiles require --split-clocks");
     assert!(!cmac || (BoardChrony::CMAC_KEY_ID != 0 && BoardChrony::CMAC_KEY != 0),
         "set a non-zero GLAUCIDE_CMAC_KEY and GLAUCIDE_CMAC_ID for the CMAC build");
-    assert!(!aconet || split, "--aconet-upstream requires --split-clocks");
     assert!(
         !split || (native32 && with_client),
         "--split-clocks requires --with-client --native32"
@@ -154,23 +165,20 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("out").join("top"));
     std::fs::create_dir_all(&out).expect("create the output directory");
-    let v = if let Some(key_file) = key_file {
-        let contents = std::fs::read_to_string(key_file).expect("read the client key file");
-        let keys = client_keys(&contents).unwrap_or_else(|err| panic!("{err}"));
-        let v = if cmac {
-            authenticated_top::<BoardChrony>(&keys)
+    let v = if split {
+        let keys = key_file.map(|file| {
+            let contents = std::fs::read_to_string(file).expect("read the client key file");
+            client_keys(&contents).unwrap_or_else(|err| panic!("{err}"))
+        });
+        if france {
+            split_top::<BoardFrance>(keys.as_ref())
+        } else if cmac {
+            split_top::<BoardChrony>(keys.as_ref())
         } else if aconet {
-            authenticated_top::<BoardAconet>(&keys)
+            split_top::<BoardAconet>(keys.as_ref())
         } else {
-            authenticated_top::<Board>(&keys)
-        };
-        fix_rst_clash(&v)
-    } else if cmac {
-        fix_rst_clash(&ArtyBoardSplit32Of::<BoardChrony>::verilog("arty_top"))
-    } else if aconet {
-        fix_rst_clash(&ArtyBoardSplit32Of::<BoardAconet>::verilog("arty_top"))
-    } else if split {
-        fix_rst_clash(&ArtyBoardSplit32::verilog("arty_top"))
+            split_top::<Board>(keys.as_ref())
+        }
     } else if native32 {
         fix_rst_clash(&ArtyBoardNative32::verilog("arty_top"))
     } else if udp32 {

@@ -8,6 +8,10 @@ Serveur NTP **stratum 2**, **IPv4 + IPv6**, entièrement en logique FPGA, sur **
 Le FPGA est client NTP de serveurs de stratum 1 (jusqu'à 4, configurés à la synthèse) et sert ses
 propres clients en UDP/123, avec des horodatages pris au niveau MAC (au SFD, sur le MII).
 
+Sur l'Arty du banc, le profil [`--fr-upstream`](docs/bringup-debug.md#quatre-sources-françaises-de-stratum-1)
+câble quatre sources françaises de stratum 1 et fixe l'adresse de la carte à `192.168.0.250/24`.
+Il nécessite trois sources concordantes au démarrage.
+
 ## État : simulé de bout en bout, jamais exécuté sur la carte
 
 | Élément | État |

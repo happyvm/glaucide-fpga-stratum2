@@ -14,7 +14,7 @@ Le fichier de clés suit la syntaxe chrony. Chaque identifiant de 1 à 1 024 c
 
 ```sh
 cargo run --release -p ntp_fpga --bin top_gen -- out/cmac-server \
-  --with-client --native32 --split-clocks --aconet-upstream \
+  --with-client --native32 --split-clocks --fr-upstream \
   --cmac-server-keys=/chemin/prive/client.keys
 ```
 

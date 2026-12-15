@@ -93,6 +93,54 @@ Démarrez l'amont avant de programmer ou redémarrer la carte. Observez les
 salve initiale et la discipline, une requête `ntpdate -qu 192.0.2.10` doit
 recevoir une réponse avec stratum 2, LI 0 et RefID `192.0.2.1`.
 
+## Quatre sources françaises de stratum 1
+
+L'option `--fr-upstream` sélectionne le profil `BoardFrance` pour l'Arty du
+banc. La carte conserve `192.168.0.250/24` et la passerelle `192.168.0.1`.
+Les quatre adresses IPv4 sont câblées à la synthèse dans
+[`rtl/src/config.rs`](../rtl/src/config.rs). Le FPGA ne résout aucun nom DNS.
+
+| Serveur | IPv4 câblée | RefID reçu | Réseau |
+|---|---|---|---|
+| `ntp-0-hq.rdem-systems.com` | `82.65.124.136` | GNSS | AS12322 |
+| `ntp.maison.bitschine.fr` | `176.137.36.37` | GPS | AS5410 |
+| `time1.fwwhub.fr` | `109.190.177.203` | PPS | AS35540 |
+| `time.kuro-home.net` | `82.64.171.216` | GPS | AS12322 |
+
+Le 15 décembre 2026, les quatre serveurs du
+[relevé français](https://ntp.rdem-systems.com/serveur-ntp-france.php)
+ont répondu au PC du banc en stratum 1 avec LI 0. Une panne du réseau
+AS12322 peut affecter deux sources à la fois. Ce profil est destiné au
+prototype individuel. Revérifier les enregistrements DNS et les conditions
+d'accès avant réutilisation. Si une adresse change, il faut régénérer le
+bitstream.
+
+Le client échelonne les départs de 250 ms, envoie quatre requêtes espacées
+de deux secondes à chaque source, puis interroge chaque source toutes les
+64 secondes en régime normal. Les échanges amont utilisent NTP sans
+authentification. L'option de clés ci-dessous active le service mixte
+pour les clients du FPGA. Voir le [format des clés](server-cmac.md).
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- out/fr4/rtl \
+  --with-client --native32 --split-clocks --fr-upstream \
+  --cmac-server-keys=/chemin/prive/client.keys
+vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/fr4/rtl out/vivado_fr4_load --load-test
+```
+
+Au démarrage, trois sources sur quatre doivent concorder. Après la première
+sélection, la majorité se calcule sur les sources encore éligibles.
+Une fois l'horloge synchronisée, `ntpdate -qu 192.168.0.250` doit indiquer
+stratum 2 et LI 0, avec l'IPv4 du serveur retenu comme RefID.
+Les simulations couvrent les quatre sources actives avec le serveur mixte,
+une source muette, une avance erronée de 30 secondes et un démarrage avec
+deux sources sur quatre.
+Elles utilisent des serveurs simulés derrière une passerelle MII.
+
+```sh
+cargo test --release -p ntp_fpga --test top_split32 cold_france
+```
+
 ## Utiliser le serveur stratum 1 public d'ACOnet
 
 L'option `--aconet-upstream` compile un seul amont IPv4, `193.171.23.163`
@@ -146,15 +194,15 @@ cargo test --release -p ntp_fpga --test top_split32 cold_aconet_upstream_through
 
 ## Banc de charge IPv4 à 16 384 clients
 
-Le bitstream `arty_ntp_load.bit` reprend le profil ACOnet à
-`192.168.0.250/24`, avec le limiteur et ses réponses `RATE`. Les
+Le bitstream `arty_ntp_load.bit` ci-dessous utilise les quatre sources françaises.
+L'Arty conserve `192.168.0.250/24`, le limiteur et ses réponses `RATE`. Les
 réponses IPv4 du serveur reprennent la MAC source de la requête comme
 MAC de destination. Les IP synthétiques peuvent donc être hors du
 sous-réseau de la carte. Le générateur reçoit les réponses directement
 sur son interface Ethernet.
 
 ```sh
-cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --aconet-upstream out/load16k_rtl
+cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --fr-upstream out/load16k_rtl
 vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/load16k_rtl out/vivado_load16k --load-test
 ```
 
@@ -260,7 +308,7 @@ Sur un palier, comparez le nombre de trames envoyées par le générateur
 aux débuts MII RX, puis aux fins RX et aux requêtes remises au serveur.
 Comparez les réponses NTP utiles, `RATE` et stratum 16 aux trames remises
 au TX et à celles capturées en retour. Les compteurs MII englobent les
-autres protocoles, y compris les échanges avec ACOnet. Pour attribuer une
+autres protocoles, y compris les échanges avec les serveurs amont. Pour attribuer une
 perte à un étage précis, relevez les compteurs avant le palier puis
 après le drainage des files et filtrez la capture sur les requêtes du banc.
 

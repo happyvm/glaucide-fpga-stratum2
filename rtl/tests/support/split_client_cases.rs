@@ -37,7 +37,7 @@
 // filter), the servo's step register and the clock's accumulator.
 use ntp_fpga::clock::{PipelinedDisciplinedClock as DisciplinedClock, INCR};
 use ntp_fpga::clocks::{ClkRx, ClkTx};
-use ntp_fpga::config::{eui64_link_local, BoardAconet, ConfigSet, Test};
+use ntp_fpga::config::{eui64_link_local, BoardAconet, BoardFrance, ConfigSet, Test};
 use ntp_fpga::phy_init;
 use ntp_fpga::refid::refid_ipv4;
 use ntp_fpga::stream::FrameByte;
@@ -1300,12 +1300,42 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
 
 #[test]
 fn cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step() {
+    cold_gateway::<BoardAconet>(&[0xc1ab_17a3], &[], None);
+}
+
+#[test]
+fn cold_france_four_sources_sync_the_mixed_server() {
+    type Mixed = ntp_fpga::config::ServerCmac<BoardFrance>;
+    cold_gateway::<Mixed>(&french_peers(), &[], None);
+}
+
+#[test]
+fn cold_france_uses_three_sources_when_the_first_is_silent() {
+    cold_gateway::<BoardFrance>(&french_peers(), &[0], None);
+}
+
+#[test]
+fn cold_france_rejects_a_source_thirty_seconds_fast() {
+    cold_gateway::<BoardFrance>(&french_peers(), &[], Some(0));
+}
+
+#[test]
+fn cold_france_never_steps_on_two_sources_alone() {
+    cold_gateway::<BoardFrance>(&french_peers(), &[2, 3], None);
+}
+
+fn french_peers() -> [u32; 4] {
+    BoardFrance::UPSTREAM.map(|(_, ip, _)| ip as u32)
+}
+
+/// Cold start on the complete split-clock MII model. The remote endpoints
+/// are synthetic, so no test traffic ever reaches the public servers.
+fn cold_gateway<C: ConfigSet + 'static>(peers: &[u32], silent: &[usize], fast: Option<usize>) {
     const GATEWAY_MAC: u64 = 0x0200_0000_00fe;
-    const UPSTREAM: u32 = u32::from_be_bytes([193, 171, 23, 163]);
     const AFTER_STEP: u32 = 4_006_330_756;
     let gateway = u32::from_be_bytes([192, 168, 0, 1]);
     let local_ip = u32::from_be_bytes([192, 168, 0, 250]);
-    let local_mac = BoardAconet::LOCAL_MAC;
+    let local_mac = C::LOCAL_MAC;
     let gateway_reply = eth(
         local_mac,
         GATEWAY_MAC,
@@ -1321,16 +1351,23 @@ fn cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step() {
         123,
         &build_request(POLL, PREC, 100 << 32),
     );
-    let mut board = pins_with_clock::<BoardAconet, WarpClock<50_000>>(|_| {});
-    let mut replies = 0;
-    let mut post_step_replies = 0;
+    let majority = peers.len() / 2 + 1;
+    let enough = peers.len() - silent.len() >= majority;
+    let mut board = pins_with_clock::<C, WarpClock<50_000>>(|_| {});
+    let mut polls = [0u64; 4];
+    let mut post_step = [0u64; 4];
     let mut saw_gateway = false;
-    let mut next_probe = 0;
+    let mut unsynced = false;
+    let mut next_probe = 30_000;
     let offset = ((AFTER_STEP as u64) << 32).wrapping_sub((CLOCK_START >> 32) as u64);
-    for cycle in 0..850_000 {
+    for cycle in 0..if enough { 850_000 } else { 50_000 } {
         let frame = board.cycle();
         board.times.0.clear();
-        if post_step_replies >= 4 && cycle >= next_probe && board.queue.is_empty() {
+        if !enough {
+            assert_eq!(board.p.servo_stp.get().raw(), 0, "insufficient start-up majority");
+        }
+        let ready = post_step.iter().filter(|&&count| count >= 4).count() >= majority;
+        if (!enough || ready) && cycle >= next_probe && board.queue.is_empty() {
             board.send(&probe, 12);
             next_probe = cycle + 10_000;
         }
@@ -1343,37 +1380,44 @@ fn cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step() {
             }
             Kind::Req(false, origin) => {
                 assert!(saw_gateway);
+                assert_eq!(frame.bytes.len(), 42 + 48 + 4, "plain NTP upstream");
                 assert_eq!(&frame.bytes[..6], &mac6(GATEWAY_MAC));
                 assert_eq!(be32(&frame.bytes[26..30]), local_ip);
-                assert_eq!(be32(&frame.bytes[30..34]), UPSTREAM);
+                let ip = be32(&frame.bytes[30..34]);
+                let slot = peers.iter().position(|&addr| addr == ip).expect("configured upstream");
+                polls[slot] += 1;
+                if silent.contains(&slot) { continue; }
                 let origin_seconds = (origin >> 32) as u32;
                 if origin_seconds >= AFTER_STEP - 1 {
-                    post_step_replies += 1;
+                    post_step[slot] += 1;
                 }
-                let processing = replies * ((1u64 << 32) / 1000);
-                let rx = board
-                    .up_time(frame.sfd_tick, offset)
-                    .wrapping_sub(processing / 2);
+                let processing = (polls[slot] - 1) * ((1u64 << 32) / 1000);
+                let delta = if fast == Some(slot) { offset.wrapping_add(30 << 32) } else { offset };
+                let rx = board.up_time(frame.sfd_tick, delta).wrapping_sub(processing / 2);
                 let sfd = 2 * (board.n + board.queue.len() as u64 + 12 + 15);
-                let tx = board.up_time(sfd, offset).wrapping_add(processing / 2);
-                let payload = build_reply(1, u32::from_be_bytes(*b"MRS\0"), origin, rx, tx);
-                let reply = udp4_frame(local_mac, GATEWAY_MAC, UPSTREAM, local_ip, 123, 123, &payload);
+                let tx = board.up_time(sfd, delta).wrapping_add(processing / 2);
+                let payload = build_reply(1, u32::from_be_bytes(*b"GPS\0"), origin, rx, tx);
+                let reply = udp4_frame(local_mac, GATEWAY_MAC, ip, local_ip, 123, 123, &payload);
                 assert_eq!(board.send(&reply, 12), sfd);
-                replies += 1;
             }
             Kind::Reply(false, 2, 0, ref_id) => {
-                assert_eq!(ref_id, UPSTREAM);
-                assert!(post_step_replies >= 4);
-                assert!(replies > post_step_replies);
-                let seconds = be32(&frame.bytes[42 + 40..42 + 44]);
-                assert!((AFTER_STEP..AFTER_STEP + 600).contains(&seconds));
+                assert!(enough);
+                let slot = peers.iter().position(|&ip| ip == ref_id).expect("system peer");
+                assert!(!silent.contains(&slot) && fast != Some(slot));
+                assert!(polls[..peers.len()].iter().all(|&n| n >= 4));
+                assert!(ready && polls[slot] > post_step[slot]);
+                let t3 = be64(&frame.bytes[42 + 40..42 + 48]);
+                assert!((AFTER_STEP..AFTER_STEP + 600).contains(&((t3 >> 32) as u32)));
+                let error_ns = diff_ns(t3, board.up_time(frame.sfd_tick, offset));
+                assert!(error_ns.abs() < 1e9, "wrong upstream time after the step: {error_ns} ns");
                 return;
             }
-            Kind::Reply(false, 16, 3, _) => {}
+            Kind::Reply(false, 16, 3, _) => unsynced = true,
             other => panic!("unexpected frame {other:?}"),
         }
     }
-    panic!("did not reach stratum 2 after {replies} upstream replies ({post_step_replies} after step)");
+    assert!(polls[..peers.len()].iter().all(|&n| n >= 4), "missing initial polls: {polls:?}");
+    assert!(!enough && unsynced, "no stratum 2 after {polls:?} polls ({post_step:?} after step)");
 }
 
 // ------------------------------------------------------------ clocks bench

@@ -221,6 +221,33 @@ impl ConfigSet for BoardAconet {
     const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
 }
 
+/// French stratum-1 sources for this individual LAN prototype. DNS and
+/// NTP replies checked on 2026-12-15. Revalidate before rebuilding for a
+/// different site. No DNS resolution is performed by the FPGA.
+#[derive(Default)]
+pub struct BoardFrance;
+impl ConfigSet for BoardFrance {
+    const LOCAL_MAC: u64 = BoardAconet::LOCAL_MAC;
+    const LOCAL_IP4: u32 = BoardAconet::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = BoardAconet::GATEWAY_IP4;
+    const NETMASK4: u32 = BoardAconet::NETMASK4;
+    const GATEWAY_IP6: u128 = BoardAconet::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = BoardAconet::LOCAL_GUA;
+    const GUA_ENABLED: bool = BoardAconet::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = [
+        (false, u32::from_be_bytes([82, 65, 124, 136]) as u128, true), // ntp-0-hq.rdem-systems.com
+        (false, u32::from_be_bytes([176, 137, 36, 37]) as u128, true), // ntp.maison.bitschine.fr
+        (false, u32::from_be_bytes([109, 190, 177, 203]) as u128, true), // time1.fwwhub.fr
+        (false, u32::from_be_bytes([82, 64, 171, 216]) as u128, true), // time.kuro-home.net
+    ];
+    const POLL_LOG2: u8 = BoardAconet::POLL_LOG2;
+    const PRECISION_LOG2: i8 = BoardAconet::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = BoardAconet::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = BoardAconet::KOD_ENABLE;
+    const RATE_SECRET: u64 = BoardAconet::RATE_SECRET;
+    const ENTROPY_SEED: u64 = BoardAconet::ENTROPY_SEED;
+}
+
 /// Isolated clock source for the AES-CMAC bench on the existing board LAN.
 #[derive(Default)]
 pub struct BoardChrony;
@@ -363,7 +390,8 @@ impl<C: ConfigSet> Checks<C> {
     };
 }
 
-// The same checks, on the two sets of this file, at compile time.
+// Check the fixed configurations at compile time.
+const _: () = Checks::<BoardFrance>::OK;
 const _: () = Checks::<Board>::OK;
 // The board set only (test sets may use low limits on purpose): chrony's `iburst` polls 4 times a
 // second, so a limit under 4 drops part of the initial burst (docs/chrony-interop.md, C3).
