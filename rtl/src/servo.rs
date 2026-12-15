@@ -419,7 +419,13 @@ fn in_trim(x: U<32>) -> Bit {
 }
 
 #[derive(Default, Trace)]
-pub struct Servo {
+pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
+    pub step_wait: Reg<Bit>,
+    pub step_epoch: Reg<Bit>,
+    pub last_valid: Reg<Bit>,
+    pub last_epoch: Reg<Bit>,
+    pub last_peer: Reg<U<2>>,
+    pub last_t4: Reg<U<64>>,
     /// Discipline state (NSET, SPIK, FREQ, SYNC, PANIC).
     pub st: Reg<U<3>>,
     /// Sequencer phase (IDLE, MUL1, SHR, MUL2, FIN, FIN2) and its counter.
@@ -482,12 +488,14 @@ pub struct Servo {
     pub m_done: Reg<Bit>,
 }
 
+pub type Servo = ServoOf<false, false>;
+
 #[lower]
-impl
+impl<const TAGGED: bool, const DEDUP: bool>
     Unit<
         (Rx<Selected>, In<U<8>>, In<U<96>>),
         (Out<U<32>>, Out<U<96>>, Out<Bit>, Out<U<3>>, Out<Bit>),
-    > for Servo
+    > for ServoOf<TAGGED, DEDUP>
 {
     async fn run(
         &mut self,
@@ -525,7 +533,19 @@ impl
             let pop = is_idle & Bit::from(sel.peek().is_some());
             let _ = sel.recv_if(pop);
             let h = sel.head();
-            let ev = pop & h.valid;
+            let epoch = Bit::from(TAGGED) & time.get().bit(0);
+            let step_arrived = Bit::from(epoch == self.step_epoch.get());
+            // A dispersion refresh may make an estimate eligible, but must
+            // not discipline the clock again once that estimate was accepted.
+            let repeated = self.last_valid.get()
+                & Bit::from(epoch == self.last_epoch.get())
+                & Bit::from(h.peer == self.last_peer.get())
+                & Bit::from(h.t4 == self.last_t4.get());
+            let eligible = !Bit::from(TAGGED)
+                | (Bit::from(h.epoch == epoch)
+                    & (!self.step_wait.get() | step_arrived));
+            let fresh = eligible & (!Bit::from(DEDUP) | !repeated);
+            let ev = pop & h.valid & fresh;
             let th = h.offset;
             let sg = th.bit(63);
             let th_lo = th.slice::<0, 32>();
@@ -667,7 +687,7 @@ impl
 
             // ---- formal properties (orchestrator; docs/formal.md, row "Servo") ----
             // The event of this cycle restated from the raw head of `sel`.
-            let r_ev = Bit::from(ph == 0) & Bit::from(sel.peek().is_some()) & h.valid;
+            let r_ev = Bit::from(ph == 0) & Bit::from(sel.peek().is_some()) & h.valid & fresh;
             let r_abs = mux(th.bit(63), U::<64>::from(0u8) - th, th);
             let r_big = Bit::from(r_abs >= U::<64>::from(STEPT_Q + 1));
             let r_huge = Bit::from(r_abs >= U::<64>::from(PANICT_Q + 1));
@@ -892,6 +912,9 @@ impl
             );
 
             with!(self <= {
+                self.step_wait.get() & step_arrived ? step_wait: Bit::Zero,
+                do_step & Bit::from(TAGGED) ? { step_wait: Bit::One, step_epoch: !epoch },
+                ev & Bit::from(DEDUP) ? { last_valid: Bit::One, last_epoch: epoch, last_peer: h.peer, last_t4: h.t4 },
                 se: Bit::Zero,
                 mag_lo: mag_lo,
                 mag_hi: mag_hi,

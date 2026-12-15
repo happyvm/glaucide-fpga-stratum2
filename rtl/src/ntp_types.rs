@@ -28,6 +28,8 @@ pub const MAXSTRAT: u8 = 16;
 /// exchange (RFC 5905 §8: T1 origin, T2 receive, T3 transmit, T4 arrival).
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct Sample {
+    /// Clock generation of the request used for the measurement.
+    pub epoch: Bit,
     pub peer: U<2>,
     /// theta = ((T2 - T1) + (T3 - T4)) / 2, signed 32.32.
     pub offset: U<64>,
@@ -51,6 +53,7 @@ pub struct Sample {
 /// The filtered state of one peer, after the clock filter (RFC 5905 §10).
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct PeerStat {
+    pub epoch: Bit,
     pub peer: U<2>,
     /// At least one sample is in the filter and the peer is usable
     /// (reach != 0, stratum 1..15, not leap 3).
@@ -77,6 +80,7 @@ pub struct PeerStat {
 /// with the combined offset the servo must remove.
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct Selected {
+    pub epoch: Bit,
     /// A system peer exists (at least one survivor, majority intersection).
     pub valid: Bit,
     pub peer: U<2>,

@@ -191,7 +191,8 @@ fn rds_ref(rds: U<32>, hi: U<128>, lo: U<128>) -> U<32> {
 }
 
 #[derive(Trace, Default)]
-pub struct SyncState {
+pub struct SyncStateOf<const TAGGED: bool> {
+    pub stored_epoch: Reg<Bit>,
     // ---- S: the last usable Selected ----
     pub v: Reg<Bit>,
     pub peer: Reg<U<2>>,
@@ -276,8 +277,10 @@ pub struct SyncState {
     pub x3_rds: Reg<U<32>>,
 }
 
+pub type SyncState = SyncStateOf<false>;
+
 #[lower]
-impl
+impl<const TAGGED: bool>
     Unit<
         (
             Rx<Selected>,
@@ -298,7 +301,7 @@ impl
             Out<U<32>>,
             Out<U<2>>,
         ),
-    > for SyncState
+    > for SyncStateOf<TAGGED>
 {
     async fn run(
         &mut self,
@@ -327,9 +330,12 @@ impl
             let now = time.get().slice::<32, 64>();
 
             // ---------------------------------------------- pop Selected
-            let pop = Bit::from(sel.peek().is_some());
-            let _ = sel.recv_if(pop);
+            let have = Bit::from(sel.peek().is_some());
+            let _ = sel.recv_if(have);
             let s = sel.head();
+            let epoch = Bit::from(TAGGED) & time.get().bit(0);
+            let pop = have & (!Bit::from(TAGGED) | Bit::from(s.epoch == epoch));
+            let in_epoch = !Bit::from(TAGGED) | Bit::from(self.stored_epoch.get() == epoch);
             let usable = s.valid
                 & Bit::from(s.stratum >= U::<8>::from(1u8))
                 & Bit::from(s.stratum <= U::<8>::from(MAX_SRC_STRATUM));
@@ -340,7 +346,7 @@ impl
             let age = mux(Bit::from(now >= t4), now - t4, U::<64>::from(0u64));
             let fresh =
                 Bit::from(now < upd) | Bit::from(now - upd <= U::<64>::from(SYNC_TIMEOUT_Q32));
-            let ok1 = self.v.get() & servo_synced.get() & fresh;
+            let ok1 = self.v.get() & servo_synced.get() & fresh & in_epoch;
             let jit = self.jit.get();
             let floor = prec_floor(precision.get());
             let jmax = mux(Bit::from(jit > floor), jit, floor);
@@ -381,7 +387,7 @@ impl
             let ms_t4 = self.ms_t4.get();
             let m_stale =
                 Bit::from(now >= ms_upd) & Bit::from(now - ms_upd > U::<64>::from(1024u64 << 32));
-            let e_ok = ms_v & servo_synced.get() & !m_stale;
+            let e_ok = ms_v & servo_synced.get() & !m_stale & in_epoch;
             let mp = self.ms_peer.get();
             let e_rid = mux(
                 mp == 0,
@@ -568,6 +574,7 @@ impl
             with!(self <= {
                 pop ? v: usable,
                 pop & usable ? {
+                    stored_epoch: s.epoch,
                     peer: s.peer,
                     s_st: s.stratum,
                     s_rdl: s.root_delay,

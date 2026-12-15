@@ -126,6 +126,7 @@ fn load() -> Vec<Scenario> {
 
 fn to_hw(s: &Stat) -> PeerStat {
     PeerStat {
+        epoch: Bit::Zero,
         peer: U::<2>::from(s.peer),
         valid: Bit::from_bool(s.valid != 0),
         offset: U::<64>::from(s.offset),

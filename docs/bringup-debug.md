@@ -121,7 +121,7 @@ acceptées sans timeout après résolution de la passerelle. L'heure de
 transmission de la carte est passée du compteur de démarrage à l'heure
 civile, alors même que la carte continuait d'annoncer le stratum 16.
 
-Le filtre ne reçoit aucun signal de saut de l'horloge. Une reproduction
+Le filtre ne recevait aucun signal de saut de l'horloge. Une reproduction
 avec l'époque réelle du banc montre qu'après le premier saut depuis un
 compteur proche de zéro, le test modulo 64 bits considère les nouveaux
 horodatages comme antérieurs à l'ancienne époque. Le filtre continue de
@@ -131,12 +131,17 @@ résultat atteint alors environ 3,93 s, au-dessus du seuil de 1,5 s à elle
 seule. Le diagnostic distingue cette situation d'une absence de réponse
 NTP ou d'une commande de saut jamais appliquée.
 
-Le test de régression est isolé de la suite normale tant que le filtre
-ne gère pas le changement d'époque. Pour reproduire le défaut sur le RTL
-actuel, lancez le test explicitement.
+Avec la correction, le chemin 100/50/25 MHz transporte l'époque avec
+l'heure locale. Après un saut, le filtre ouvre une nouvelle fenêtre et
+les sélections issues de l'ancienne époque ne disciplinent plus l'horloge.
+Le filtre actualise aussi la dispersion quand de nouveaux échantillons
+arrivent et que le meilleur délai reste le même. Avec un poll de 64 s, le
+remplissage de la fenêtre après le saut peut prendre plusieurs minutes.
+La suite normale vérifie ces deux régressions et le retour en stratum 2.
 
 ```sh
-cargo test --release -p ntp_fpga --test clock_filter cold_step_releases_the_old_filter_epoch -- --ignored
+cargo test --release -p ntp_fpga --test clock_filter
+cargo test --release -p ntp_fpga --test top_split32 cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step
 ```
 
 Une seconde reproduction concerne l'attente avant le saut. Si le premier

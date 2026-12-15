@@ -922,6 +922,7 @@ impl
             let send_s = is_smp & samples.ready();
             if send_s.to_bool() {
                 samples.send(Sample {
+                    epoch: Bit::Zero,
                     peer: cs,
                     offset: ra,
                     delay: rb,

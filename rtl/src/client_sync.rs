@@ -3,8 +3,8 @@
 use super::clock_filter::ClockFilter;
 use super::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::selection::Selection;
-use super::servo::Servo;
-use super::sync_state::SyncState;
+use super::servo::ServoOf;
+use super::sync_state::SyncStateOf;
 use crate::config::ConfigSet;
 use crate::ntp_types::{PeerStat, Sample, Selected};
 use crate::top::{n_enabled, peer_ref};
@@ -78,17 +78,17 @@ impl Unit<(In<U<96>>, In<U<32>>), (Out<U<64>>, Out<U<32>>, Out<U<32>>)> for Clie
 /// and the state stays unsynchronised (stratum 16), i.e. the same
 /// behaviour as [`Standalone`].
 #[derive(Trace)]
-pub struct ClientSync<C: ConfigSet> {
+pub struct ClientSync<C: ConfigSet, const TAGGED: bool = false> {
     pub filter: ClockFilter,
     pub selection: Selection,
     pub fork: ForkSelected,
-    pub servo: Servo,
-    pub state: SyncState,
+    pub servo: ServoOf<TAGGED>,
+    pub state: SyncStateOf<TAGGED>,
     pub glue: ClientGlue,
     _c: PhantomData<C>,
 }
 
-impl<C: ConfigSet> Default for ClientSync<C> {
+impl<C: ConfigSet, const TAGGED: bool> Default for ClientSync<C, TAGGED> {
     fn default() -> Self {
         ClientSync {
             filter: Default::default(),
@@ -106,7 +106,7 @@ impl<C: ConfigSet> Default for ClientSync<C> {
 /// `up<i>_en` wires of `config`): the selection's `n_en` (start-up
 /// majority, security finding F4).
 #[lower]
-impl<C: ConfigSet>
+impl<C: ConfigSet, const TAGGED: bool>
     Unit<
         (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
         (
@@ -121,7 +121,7 @@ impl<C: ConfigSet>
             Out<U<96>>,
             Out<Bit>,
         ),
-    > for ClientSync<C>
+    > for ClientSync<C, TAGGED>
 {
     async fn run(
         &mut self,

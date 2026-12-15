@@ -22,7 +22,7 @@ use crate::net50::ipv4_tx32::{IpTxReq, Ipv4Tx32 as Ipv4Tx};
 use crate::net50::ipv6_rx::Ip6Meta;
 use crate::net50::ipv6_tx32::{Ip6TxReq, Ipv6Tx32 as Ipv6Tx};
 use crate::net50::nbr_cache::NbrCache;
-use crate::net50::ntp_client32::NtpClient32 as NtpClient;
+use crate::net50::ntp_client32::NtpClient32Of;
 use crate::net50::ntp_demux32::NtpDemux32 as NtpDemux;
 use crate::net50::ntp_reply_route32::{
     NtpReplyRoute32 as NtpReplyRoute, TX_LATENCY_V4, TX_LATENCY_V6,
@@ -38,7 +38,7 @@ use crate::net50::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
 use crate::net50::udp6_tx32::{Udp6Tx32 as Udp6Tx, Udp6TxReq};
 use crate::net50::udp_arb32::{MetaArb32 as MetaArb, UdpArb432 as UdpArb4, UdpArb632 as UdpArb6};
 use crate::ntp_types::Sample;
-use crate::split_clock::{ClockCommand, Cross, MaskedCommandReceive, SlowDiscipline, TimeFeed};
+use crate::split_clock::{ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed};
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
 use crate::top::Drain as FastDrain;
@@ -59,6 +59,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub command_receive: MaskedCommandReceive,
     pub time_network: TimeFeed<DefaultClock, 2>,
     pub time_sync: TimeFeed<Slow, 4>,
+    pub epoch_time: EpochTime,
     pub rx_path: RxNative32<R, Fast>,
     pub fcs: FcsCheck,
     pub eth_rx: EthRx,
@@ -72,7 +73,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub demux4: NtpDemux,
     pub demux6: NtpDemux,
     pub cmerge: MetaArb,
-    pub client: NtpClient,
+    pub client: NtpClient32Of<true>,
     pub entropy: Entropy,
     pub nbr: NbrCache,
     pub server: NtpServer,
@@ -107,6 +108,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit
             command_receive: Default::default(),
             time_network: Default::default(),
             time_sync: Default::default(),
+            epoch_time: Default::default(),
             rx_path: Default::default(),
             fcs: Default::default(),
             eth_rx: Default::default(),
@@ -212,13 +214,14 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (slow_time_o, slow_time) = signal::<U<96>, Slow>();
         let fast_rx_time = fast_time.clone();
         let fast_tx_time = fast_time.clone();
-        let fast_net_time = fast_time.clone();
+        let (epoch_snapshot_o, epoch_snapshot) = signal::<U<96>, Fast>();
+        let epoch_net_time = epoch_snapshot.clone();
         let (commands_tx, commands_rx) = chan::<ClockCommand, Slow>();
         let (fast_commands_tx, fast_commands_rx) = chan::<ClockCommand, Fast>();
         let (raw_words_tx, raw_words_rx) = chan::<FrameWord32, Fast>();
         let (raw_stamps_tx, raw_stamps_rx) = chan::<Ts, Fast>();
         let (fast_words_tx, fast_words_rx) = chan::<FrameWord32, Fast>();
-        let (stepped_o, _stepped) = signal::<Bit, Fast>();
+        let (stepped_o, stepped) = signal::<Bit, Fast>();
         let time_c = time.clone();
         let time_e = time.clone();
         let (synced_o, synced) = signal::<Bit, DefaultClock>();
@@ -365,8 +368,11 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             self.clock
                                 .run((trim, step, step_en), (fast_time_o, stepped_o)),
                             join2(
-                                self.time_network.run(fast_net_time, time_o),
-                                self.time_sync.run(fast_time, slow_time_o),
+                                self.epoch_time.run((fast_time, stepped), epoch_snapshot_o),
+                                join2(
+                                    self.time_network.run(epoch_net_time, time_o),
+                                    self.time_sync.run(epoch_snapshot, slow_time_o),
+                                ),
                             ),
                         ),
                     ),

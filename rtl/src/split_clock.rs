@@ -20,6 +20,29 @@ pub type Cross<T, W, R> = ChanCdc![
     ReadClock = R
 ];
 
+/// Keep the clock generation in the lowest, unused bit of the exported
+/// time snapshot. Wire timestamps use the most significant 64 bits.
+#[derive(Trace, Default)]
+pub struct EpochTime {
+    pub epoch: Reg<Bit, F>,
+}
+
+#[lower]
+impl Unit<(In<U<96>, F>, In<Bit, F>), Out<U<96>, F>> for EpochTime {
+    async fn run(
+        &mut self,
+        (time, stepped): (In<U<96>, F>, In<Bit, F>),
+        snapshot: Out<U<96>, F>,
+    ) {
+        loop {
+            F::rising().await;
+            let epoch = self.epoch.get() ^ stepped.get();
+            self.epoch.set(epoch);
+            snapshot.set(time.get().slice::<1, 95>().concat::<1, 96>(epoch.zext::<1>()));
+        }
+    }
+}
+
 #[derive(Transaction, Value, Clone, Copy, Default, Debug)]
 pub struct ClockCommand {
     pub trim: U<32>,
@@ -297,7 +320,7 @@ impl<const MASK_STEP: bool> Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>,
 
 #[derive(Trace)]
 pub struct SlowDiscipline<C: ConfigSet> {
-    pub engine: crate::sync25::client_sync::ClientSync<C>,
+    pub engine: crate::sync25::client_sync::ClientSync<C, true>,
     pub samples: Cross<Sample, N, S>,
     pub misses: Cross<U<2>, N, S>,
     pub status_send: StatusSend,

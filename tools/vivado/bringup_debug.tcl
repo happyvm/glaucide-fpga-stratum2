@@ -50,17 +50,20 @@ set top [replace_one $top {module arty_top_core(
   input [2:0] debug_phy,
   output debug_uart_tx,
 }]
+if {![regexp {\.stepped\((stepped(?:_o)?)\)} $top _ stepped_wire]} {
+    error "missing generated clock step signal"
+}
 set top [replace_one $top {  arty_top_core_sync sync(
-} {
+} [string map [list @STEP@ $stepped_wire] {
   wire [30:0] debug_discipline;
   reg debug_step_applied;
   always @(posedge clk) begin
     if (rst) debug_step_applied <= 1'b0;
-    else if (stepped_o) debug_step_applied <= 1'b1;
+    else if (@STEP@) debug_step_applied <= 1'b1;
   end
   arty_top_core_sync sync(
     .debug_discipline(debug_discipline),
-}]
+}]]
 set top [replace_one $top {module arty_top_core_sync(
 } {module arty_top_core_sync(
   output [30:0] debug_discipline,

@@ -266,6 +266,11 @@ fn endpoint(offset: U<64>, radius: U<33>, kind: U<2>) -> U<66> {
 }
 #[derive(Trace, Default)]
 pub struct Selection {
+    pub epoch: Reg<Bit>,
+    pub epoch0: Reg<Bit>,
+    pub epoch1: Reg<Bit>,
+    pub epoch2: Reg<Bit>,
+    pub epoch3: Reg<Bit>,
     /// State (IDLE .. OUT).
     pub st: Reg<U<5>>,
     /// `now` sampled when the PeerStat was taken.
@@ -598,10 +603,10 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let jit = jit_a;
             let oki = pickb(
                 ia,
-                self.ok0.get(),
-                self.ok1.get(),
-                self.ok2.get(),
-                self.ok3.get(),
+                self.ok0.get() & Bit::from(self.epoch0.get() == self.epoch.get()),
+                self.ok1.get() & Bit::from(self.epoch1.get() == self.epoch.get()),
+                self.ok2.get() & Bit::from(self.epoch2.get() == self.epoch.get()),
+                self.ok3.get() & Bit::from(self.epoch3.get() == self.epoch.get()),
             );
             let dsum = (rdl.zext::<67>() << 16u32) + dly.zext::<67>();
             let half = mux(dsum < MINDISP_Q32, U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
@@ -919,6 +924,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let out_go = s_out & selected.ready();
             if out_go.to_bool() {
                 selected.send(Selected {
+                    epoch: self.epoch.get(),
                     valid: ok,
                     peer: mux(ok, sp, U::<2>::from(0u8)),
                     offset: mux(ok, self.res_off.get(), U::<64>::from(0u8)),
@@ -1194,11 +1200,12 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 mq: self.mp.get(),
                 mul_st ? ph: ph + 1,
                 // Take.
-                take ? { st: U::<5>::from(DIST), now_r: now.get(), ia: U::<2>::from(0u8), ph: U::<2>::from(0u8) },
-                tk0 ? { ok0: ps_ok, off0: ps.offset, dly0: ps.delay, dsp0: ps.disp, jit0: ps.jitter, t40: ps.t4, str0: ps.stratum, lp0: ps.leap, rid0: ps.ref_id, rdl0: ps.root_delay, rds0: ps.root_disp },
-                tk1 ? { ok1: ps_ok, off1: ps.offset, dly1: ps.delay, dsp1: ps.disp, jit1: ps.jitter, t41: ps.t4, str1: ps.stratum, lp1: ps.leap, rid1: ps.ref_id, rdl1: ps.root_delay, rds1: ps.root_disp },
-                tk2 ? { ok2: ps_ok, off2: ps.offset, dly2: ps.delay, dsp2: ps.disp, jit2: ps.jitter, t42: ps.t4, str2: ps.stratum, lp2: ps.leap, rid2: ps.ref_id, rdl2: ps.root_delay, rds2: ps.root_disp },
-                tk3 ? { ok3: ps_ok, off3: ps.offset, dly3: ps.delay, dsp3: ps.disp, jit3: ps.jitter, t43: ps.t4, str3: ps.stratum, lp3: ps.leap, rid3: ps.ref_id, rdl3: ps.root_delay, rds3: ps.root_disp },
+                take ? { st: U::<5>::from(DIST), now_r: now.get(), ia: U::<2>::from(0u8), ph: U::<2>::from(0u8), epoch: ps.epoch },
+                take & Bit::from(ps.epoch != self.epoch.get()) ? { ever: Bit::Zero, prev_v: Bit::Zero, ok: Bit::Zero },
+                tk0 ? { epoch0: ps.epoch, ok0: ps_ok, off0: ps.offset, dly0: ps.delay, dsp0: ps.disp, jit0: ps.jitter, t40: ps.t4, str0: ps.stratum, lp0: ps.leap, rid0: ps.ref_id, rdl0: ps.root_delay, rds0: ps.root_disp },
+                tk1 ? { epoch1: ps.epoch, ok1: ps_ok, off1: ps.offset, dly1: ps.delay, dsp1: ps.disp, jit1: ps.jitter, t41: ps.t4, str1: ps.stratum, lp1: ps.leap, rid1: ps.ref_id, rdl1: ps.root_delay, rds1: ps.root_disp },
+                tk2 ? { epoch2: ps.epoch, ok2: ps_ok, off2: ps.offset, dly2: ps.delay, dsp2: ps.disp, jit2: ps.jitter, t42: ps.t4, str2: ps.stratum, lp2: ps.leap, rid2: ps.ref_id, rdl2: ps.root_delay, rds2: ps.root_disp },
+                tk3 ? { epoch3: ps.epoch, ok3: ps_ok, off3: ps.offset, dly3: ps.delay, dsp3: ps.disp, jit3: ps.jitter, t43: ps.t4, str3: ps.stratum, lp3: ps.leap, rid3: ps.ref_id, rdl3: ps.root_delay, rds3: ps.root_disp },
                 // Distances.
                 d0 ? { rd0: rd_sat, el0: el_new },
                 d1 ? { rd1: rd_sat, el1: el_new },

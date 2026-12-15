@@ -48,7 +48,7 @@ class ModelTests(unittest.TestCase):
         st = feed(f, samples)
         self.assertEqual(st["reach"], 0xFF)
         # the best sample (9 ms, index 3) stays the best of the window: the later
-        # updates find it not newer than tlast and keep the result of the update at 3
+        # updates keep the estimate and refresh dispersion as the window fills.
         self.assertEqual(to_signed(st["offset"]), 4 * MS)
         self.assertEqual(st["delay"], 9 * MS)
         self.assertEqual(st["t4"], T0 + 3 * 16 * SEC)
@@ -56,8 +56,9 @@ class ModelTests(unittest.TestCase):
         # the result of that update: 4 usable samples (delays 9, 12, 25, 30)
         g = ClockFilter()
         st3 = feed(g, samples[:4])
-        self.assertEqual({k: v for k, v in st.items() if k != "reach"},
-                         {k: v for k, v in st3.items() if k != "reach"})
+        self.assertEqual({k: v for k, v in st.items() if k not in ("reach", "disp")},
+                         {k: v for k, v in st3.items() if k not in ("reach", "disp")})
+        self.assertLess(st["disp"], st3["disp"])
         self.assertGreater(st["jitter"], 0)
 
     def test_sorted_by_delay_and_disp_formula(self):

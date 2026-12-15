@@ -7,7 +7,7 @@
 use ntp_fpga::clock_filter::{ClockFilter, MAXDISP, MAX_EVENT_CYCLES};
 use ntp_fpga::ntp_types::{PeerStat, Sample};
 use txhdl::comp::{chan, DefaultClock, Running, Unit};
-use txhdl::types::U;
+use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
 const MS: u64 = SEC / 1000;
@@ -15,6 +15,7 @@ const T0: u64 = 0xEC00_0000 * SEC;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Smp {
+    epoch: bool,
     peer: u8,
     offset: u64,
     delay: u64,
@@ -30,6 +31,7 @@ struct Smp {
 impl Smp {
     fn new(peer: u8, offset: i64, delay: u64, disp: u64, t4: u64) -> Smp {
         Smp {
+            epoch: false,
             peer,
             offset: offset as u64,
             delay,
@@ -44,6 +46,7 @@ impl Smp {
     }
     fn to_sample(&self) -> Sample {
         Sample {
+            epoch: Bit::from_bool(self.epoch),
             peer: U::<2>::from(self.peer),
             offset: U::<64>::from(self.offset),
             delay: U::<64>::from(self.delay),
@@ -125,6 +128,7 @@ fn parse_vectors() -> Vec<(Ev, Stat)> {
         let b: Vec<u64> = b.split_whitespace().map(num).collect();
         let ev = match a[0] {
             "sample" => Ev::S(Smp {
+                epoch: false,
                 peer: num(a[1]) as u8,
                 offset: num(a[2]),
                 delay: num(a[3]),
@@ -455,6 +459,7 @@ fn better_sample_expires_at_exact_dispersion_limit() {
                 actual[1].stat,
                 Stat {
                     reach: 3,
+                    disp: ((MAXDISP - 1) >> 1) + tail(2),
                     ..actual[0].stat.clone()
                 }
             );
@@ -487,7 +492,6 @@ fn filter_accepts_new_era_and_rejects_delayed_old_era_sample() {
 }
 
 #[test]
-#[ignore = "the filter has no epoch reset when the servo steps the clock"]
 fn cold_step_releases_the_old_filter_epoch() {
     let before = 477u64;
     let after = 4_006_330_756u64;
@@ -499,14 +503,29 @@ fn cold_step_releases_the_old_filter_epoch() {
             } else {
                 (after + 64 * (i - 8), 0)
             };
-            Ev::S(Smp::new(0, offset, (80 - i) * MS, 0, seconds * SEC))
+            let mut sample = Smp::new(0, offset, (80 - i) * MS, 0, seconds * SEC);
+            sample.epoch = i >= 8;
+            Ev::S(sample)
         })
         .collect();
     let reports = run(&events, true, |_| true);
+    let first = &reports[8].stat;
+    assert_eq!((first.reach, first.t4, first.offset), (1, after * SEC, 0));
     // The window now contains only measurements from the corrected clock.
     let last = &reports[19].stat;
     assert_eq!(last.t4, (after + 64 * 11) * SEC);
     assert_eq!(last.offset, 0);
+}
+
+#[test]
+fn retained_best_delay_reports_lower_dispersion_as_window_fills() {
+    let events: Vec<_> = (0..4)
+        .map(|i| Ev::S(Smp::new(0, 0, (i + 1) * MS, 0, T0 + i * SEC)))
+        .collect();
+    let reports = run(&events, false, |_| true);
+    assert!(reports[0].stat.disp > 3 * SEC / 2);
+    assert!(reports[3].stat.disp < 3 * SEC / 2);
+    assert!(reports.iter().all(|report| report.stat.t4 == T0));
 }
 
 #[test]

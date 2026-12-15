@@ -124,7 +124,10 @@
 //!
 //! **Output** (`PeerStat`, one per event, `peer` = peer of the event):
 //! `offset, delay, disp, jitter, t4` = stored result and `tlast` (all 0 while
-//! `hv = 0`); `reach` = the new `reach`; `stratum, leap, ref_id, root_delay,
+//! `hv = 0`). While the retained sample is still the best, report the
+//! window's recomputed dispersion without advancing its timestamp. A new
+//! clock epoch clears that peer's reach history and estimate.
+//! `reach` = the new `reach`; `stratum, leap, ref_id, root_delay,
 //! root_disp` = metadata of the last sample *inserted* (all 0 before the first
 //! one; a `miss` does not change them); `valid = hv and reach != 0 and
 //! 1 <= stratum <= 15 and leap != 3`. A peer whose only samples were never
@@ -508,6 +511,8 @@ pub struct ClockFilter {
     pub p_tlast: Mem<U<64>, 4, DefaultClock>,
     #[distributed]
     pub p_hv: Mem<U<1>, 4, DefaultClock>,
+    #[distributed]
+    pub p_epoch: Mem<U<1>, 4, DefaultClock>,
     /// `{stratum[105:98], leap[97:96], ref_id[95:64], root_delay[63:32], root_disp[31:0]}`.
     #[distributed]
     pub p_meta: Mem<U<106>, 4, DefaultClock>,
@@ -584,8 +589,10 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let sh = samples.head();
             let mh = miss.head();
             let ep = mux(take_s, sh.peer, mh);
+            let reset_peer = take_s & Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0));
             let hd_n = self.p_head.read(ep) - U::<3>::from(1u8);
-            let rc_n = (self.p_reach.read(ep) << 1u32) | take_s.zext::<8>();
+            let previous_reach = mux(reset_peer, U::<8>::from(0u8), self.p_reach.read(ep));
+            let rc_n = (previous_reach << 1u32) | take_s.zext::<8>();
             let widx = (ep.zext::<5>() << 3u32) | hd_n.zext::<5>();
             let meta_n = (sh.stratum.zext::<106>() << 98u32)
                 | (sh.leap.zext::<106>() << 96u32)
@@ -696,20 +703,24 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 & !Bit::from(leap == 3);
             let send_o = s_out & stats.ready();
             if send_o.to_bool() {
+                // Refresh the distance of the retained best sample while
+                // the window fills, without advancing its timestamp.
+                let same_best = hv & Bit::from(mcnt != 0) & Bit::from(t40 == tlast);
                 stats.send(PeerStat {
+                    epoch: self.p_epoch.read(cp).bit(0),
                     peer: cp,
                     valid,
-                    offset: self.p_roff.read(cp),
-                    delay: self.p_rdly.read(cp),
-                    disp: self.p_rdsp.read(cp),
-                    jitter: self.p_rjit.read(cp),
+                    offset: mux(hv, self.p_roff.read(cp), U::<64>::from(0u8)),
+                    delay: mux(hv, self.p_rdly.read(cp), U::<64>::from(0u8)),
+                    disp: mux(same_best, dsum, mux(hv, self.p_rdsp.read(cp), U::<64>::from(0u8))),
+                    jitter: mux(hv, self.p_rjit.read(cp), U::<64>::from(0u8)),
                     reach,
                     stratum,
                     leap,
                     ref_id: meta.slice::<64, 32>(),
                     root_delay: meta.slice::<32, 32>(),
                     root_disp: meta.slice::<0, 32>(),
-                    t4: tlast,
+                    t4: mux(hv, tlast, U::<64>::from(0u8)),
                 });
             }
 
@@ -1006,7 +1017,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "tnow and the metadata of a peer change only when a sample of that peer is taken (a miss leaves them)");
             check!(
                 !q_v | self.q_acc.get()
-                    | (!(self.p_hv.read(wp).bit(0) ^ self.q_hv.get())
+                    | ((!(self.p_hv.read(wp).bit(0) ^ self.q_hv.get())
+                        | (self.q_tks.get() & !self.p_hv.read(wp).bit(0)))
                         & Bit::from(self.p_tlast.read(wp) == self.q_tlast.get())
                         & Bit::from(self.p_roff.read(wp) == self.q_roff.get())
                         & Bit::from(self.p_rdly.read(wp) == self.q_rdly.get())
@@ -1047,6 +1059,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 take_s ? m_t4.at(widx): sh.t4,
                 take_s ? p_tnow.at(ep): sh.t4,
                 take_s ? p_meta.at(ep): meta_n,
+                take_s ? p_epoch.at(ep): sh.epoch.zext::<1>(),
                 take ? {
                     st: U::<4>::from(S_AGE),
                     cp: ep,
@@ -1182,16 +1195,16 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 s_acc ? p_rdsp.at(cp): dsum,
                 s_acc ? p_rjit.at(cp): q.slice::<0, 64>(),
                 s_acc ? p_tlast.at(cp): t40,
-                s_acc ? p_hv.at(cp): U::<1>::from(1u8),
+                (s_acc | reset_peer) ? p_hv.at(mux(s_acc, cp, ep)): s_acc.zext::<1>(),
                 send_o ? st: U::<4>::from(S_IDLE),
                 // Monitors.
                 take ? {
                     m_busy: Bit::One,
                     m_s: take_s,
                     m_peer: ep,
-                    m_pr: self.p_reach.read(ep),
+                    m_pr: previous_reach,
                     m_ph: self.p_head.read(ep),
-                    m_hv: self.p_hv.read(ep).bit(0),
+                    m_hv: self.p_hv.read(ep).bit(0) & !reset_peer,
                     m_tl: self.p_tlast.read(ep),
                     m_ro: self.p_roff.read(ep),
                     m_rd: self.p_rdly.read(ep),

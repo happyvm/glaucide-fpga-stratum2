@@ -102,7 +102,7 @@ pub fn is_ll6(a: U<128>) -> Bit {
 }
 
 #[derive(Trace, Default)]
-pub struct NtpClient32 {
+pub struct NtpClient32Of<const TAGGED: bool> {
     pub startup: Reg<U<4>>,
     pub st: Reg<U<4>>,
     /// Slot of the event in progress (reply or request path).
@@ -148,6 +148,9 @@ pub struct NtpClient32 {
     pub t1r: Reg<U<64>>,
     /// `(time >> 32) + latency` of the previous cycle.
     pub t1p: Reg<U<64>>,
+    pub t1_epoch: Reg<Bit>,
+    #[distributed]
+    pub request_epoch: Mem<U<1>, 4, DefaultClock>,
     // Per-slot KoD state (security finding F9), slot i.
     /// RATE back-off exponent (0: none, else 5..=KOD_POLL_MAX).
     pub kx0: Reg<U<4>>,
@@ -188,8 +191,10 @@ pub struct NtpClient32 {
     pub m_fl: Mem<U<11>, 4, DefaultClock>,
 }
 
+pub type NtpClient32 = NtpClient32Of<false>;
+
 #[lower]
-impl
+impl<const TAGGED: bool>
     Unit<
         (
             In<U<128>>,
@@ -236,7 +241,7 @@ impl
             Tx<U<2>>,
             Out<U<64>>,
         ),
-    > for NtpClient32
+    > for NtpClient32Of<TAGGED>
 {
     async fn run(
         &mut self,
@@ -346,6 +351,7 @@ impl
             let hdr = self.hdr.get();
             let k = self.k.get();
             let now = time.get();
+            let epoch = Bit::from(TAGGED) & now.bit(0);
             let now_s = now.slice::<64, 32>();
             let now_t = now.slice::<58, 32>();
             let is_scan = Bit::from(st == S_SCAN);
@@ -398,6 +404,7 @@ impl
             let fl = self.m_fl.read(ix);
             let tm = self.m_tm.read(ix);
             let t1s = self.m_t1.read(ix);
+            let request_epoch = self.request_epoch.read(ix).bit(0);
             let orgs = self.m_org.read(ix);
             let f_out = fl.bit(0);
             let f_pend = fl.bit(1);
@@ -565,6 +572,7 @@ impl
             let org_eq = Bit::from(r_org.slice::<32, 32>() == reply_t1.slice::<32, 32>())
                 & Bit::from(r_org.slice::<0, 32>() == orgs);
             let auth = f_out
+                & Bit::from(request_epoch == epoch)
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
                 & self.oke.get();
@@ -615,6 +623,7 @@ impl
             let send_s = is_smp & samples.ready();
             if send_s.to_bool() {
                 samples.send(Sample {
+                    epoch: request_epoch,
                     peer: cs,
                     offset: ra,
                     delay: rb,
@@ -867,6 +876,7 @@ impl
                 pt2: (U::<32>::from(0u8) - (poll_secs(pe2) << 6u32)).slice::<7, 17>(),
                 pt3: (U::<32>::from(0u8) - (poll_secs(pe3) << 6u32)).slice::<7, 17>(),
                 t1p: now.slice::<32, 64>() + mux(s_v6, tx_latency6.get(), tx_latency4.get()),
+                t1_epoch: epoch,
                 scan_action: action_n,
                 scan_ready: is_scan & !self.scan_ready.get(),
                 scan_decide ? pri: !self.pri.get(),
@@ -925,6 +935,7 @@ impl
                 fl_we ? m_fl.at(ix): fl_wd,
                 tm_we ? m_tm.at(ix): tm_wd,
                 w_t40 ? m_t1.at(ix): t1p,
+                w_t40 ? request_epoch.at(ix): self.t1_epoch.get().zext::<1>(),
                 w_t40 ? m_org.at(ix): nonce_lo,
                 // Per-slot KoD state: cleared when the slot is disabled.
                 w_dis & ix0 ? { kx0: U::<4>::from(0u8), dd0: Bit::Zero },

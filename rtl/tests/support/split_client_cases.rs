@@ -669,6 +669,12 @@ struct Pins<F: Future<Output = ()>> {
 }
 
 fn pins<C: ConfigSet + 'static, K: TestClock + 'static>() -> Pins<impl Future<Output = ()>> {
+    pins_with_clock::<C, K>(TestClock::start)
+}
+
+fn pins_with_clock<C: ConfigSet + 'static, K: TestClock + 'static>(
+    init: impl FnOnce(&mut K),
+) -> Pins<impl Future<Output = ()>> {
     while now() % 8 != 0 {
         txhdl::comp::settle();
     }
@@ -681,7 +687,7 @@ fn pins<C: ConfigSet + 'static, K: TestClock + 'static>() -> Pins<impl Future<Ou
     let mut outs = (0..7).map(|_| signal::<Bit, txhdl::comp::DefaultClock>().0);
     let mut o = || outs.next().unwrap();
     let top: &'static mut TopW<C, K> = Box::leak(Box::default());
-    top.core.clock.start();
+    init(&mut top.core.clock);
     let p = probes(&top.core);
     mdio_o_.set(Bit::One);
     er_o.set(Bit::Zero);
@@ -1133,35 +1139,35 @@ fn server_answers_while_client_polls() {
 /// far, so the clock filter takes it, RFC 5905 §10). The fourth sample makes
 /// the peer eligible (filter dispersion < 1 s), the selection picks it, the
 /// servo (NSET) steps the real clock by the selected offset: the accumulator
-/// moves by INCR + the commanded step in one cycle. The server then answers
+/// moves by INCR + the commanded step in one cycle. Once four samples from
+/// the corrected clock have filled the new window, the server answers
 /// IPv4 and IPv6 requests synchronised: LI 0, stratum 3 (upstream 2 + 1), the
 /// reference id of 192.0.2.99 in both families, T3 on the upstream's time.
 #[test]
 fn iburst_steps_the_clock_and_server_becomes_stratum_3() {
     let delta = 100u64 << 32;
     let ms = (1u64 << 32) / 1000;
-    let mut b = pins::<CliCfg4, WarpClock<A_PINS>>();
+    let mut b = pins::<CliCfg4<4>, WarpClock<A_PINS>>();
     let mut answered = 0u64;
+    let mut post_step = 0;
+    let mut fourth_post_step = None;
     let mut stepped = None;
     let mut prev = b.p.time().0;
     // Four iburst polls, 2 s = 20 000 cycles apart, then the step.
-    for _ in 0..80_000u64 {
+    for _ in 0..750_000u64 {
         if let Some(f) = b.cycle() {
             if !answer_resolution(&mut b, &f) {
                 match kind(&f.bytes) {
                     Kind::Req(false, _) => {
-                        if stepped.is_none() {
-                            answer_request(
-                                &mut b,
-                                &f,
-                                2,
-                                0x4750_5300,
-                                None,
-                                delta,
-                                answered * ms,
-                                12,
-                            );
-                            answered += 1;
+                        answer_request(
+                            &mut b, &f, 2, 0x4750_5300, None, delta, answered * ms, 12,
+                        );
+                        answered += 1;
+                        if stepped.is_some() {
+                            post_step += 1;
+                            if post_step == 4 {
+                                fourth_post_step = Some(b.n);
+                            }
                         }
                     }
                     k => panic!("unexpected {k:?}"),
@@ -1172,19 +1178,17 @@ fn iburst_steps_the_clock_and_server_becomes_stratum_3() {
         let d = acc.wrapping_sub(prev) % (1u128 << 96);
         if d != INCR && stepped.is_none() {
             stepped = Some((b.n, d));
+            assert_eq!(answered, 4, "four iburst samples make the peer eligible");
+            assert_eq!(b.p.servo_st.get().raw(), 3, "servo in FREQ after the step");
             println!("step at cycle {} after {answered} answered polls", b.n);
         }
         prev = acc;
-        if stepped.is_some_and(|(n, _)| b.n > n + 200) {
+        if fourth_post_step.is_some_and(|n| b.n > n + 2500) {
             break;
         }
     }
     let (_, d) = stepped.expect("the servo stepped the clock");
-    assert_eq!(
-        answered, 4,
-        "the peer is eligible after the four iburst samples"
-    );
-    assert_eq!(b.p.servo_st.get().raw(), 3, "servo in FREQ after the step");
+    assert_eq!(post_step, 4, "the corrected clock accumulated four fresh samples");
     assert_eq!(
         d - INCR,
         b.p.servo_stp.get().raw(),
@@ -1290,9 +1294,10 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
 }
 
 #[test]
-fn aconet_upstream_through_gateway_serves_stratum_2() {
+fn cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step() {
     const GATEWAY_MAC: u64 = 0x0200_0000_00fe;
     const UPSTREAM: u32 = u32::from_be_bytes([193, 171, 23, 163]);
+    const AFTER_STEP: u32 = 4_006_330_756;
     let gateway = u32::from_be_bytes([192, 168, 0, 1]);
     let local_ip = u32::from_be_bytes([192, 168, 0, 250]);
     let local_mac = BoardAconet::LOCAL_MAC;
@@ -1311,17 +1316,19 @@ fn aconet_upstream_through_gateway_serves_stratum_2() {
         123,
         &build_request(POLL, PREC, 100 << 32),
     );
-    let mut board = pins::<BoardAconet, WarpClock<A_PINS>>();
+    let mut board = pins_with_clock::<BoardAconet, WarpClock<50_000>>(|_| {});
     let mut replies = 0;
+    let mut post_step_replies = 0;
     let mut saw_gateway = false;
-    let mut queried = false;
-    for _ in 0..85_000 {
-        if !queried && board.p.servo_st.get().raw() == ntp_fpga::servo::FREQ as u128 {
-            board.send(&probe, 200);
-            queried = true;
-        }
+    let mut next_probe = 0;
+    let offset = ((AFTER_STEP as u64) << 32).wrapping_sub((CLOCK_START >> 32) as u64);
+    for cycle in 0..850_000 {
         let frame = board.cycle();
         board.times.0.clear();
+        if post_step_replies >= 4 && cycle >= next_probe && board.queue.is_empty() {
+            board.send(&probe, 12);
+            next_probe = cycle + 10_000;
+        }
         let Some(frame) = frame else { continue };
         match kind(&frame.bytes) {
             Kind::ArpReq(ip) => {
@@ -1334,10 +1341,10 @@ fn aconet_upstream_through_gateway_serves_stratum_2() {
                 assert_eq!(&frame.bytes[..6], &mac6(GATEWAY_MAC));
                 assert_eq!(be32(&frame.bytes[26..30]), local_ip);
                 assert_eq!(be32(&frame.bytes[30..34]), UPSTREAM);
-                if queried {
-                    continue;
+                let origin_seconds = (origin >> 32) as u32;
+                if origin_seconds >= AFTER_STEP - 1 {
+                    post_step_replies += 1;
                 }
-                let offset = 100 << 32;
                 let processing = replies * ((1u64 << 32) / 1000);
                 let rx = board
                     .up_time(frame.sfd_tick, offset)
@@ -1351,14 +1358,17 @@ fn aconet_upstream_through_gateway_serves_stratum_2() {
             }
             Kind::Reply(false, 2, 0, ref_id) => {
                 assert_eq!(ref_id, UPSTREAM);
-                assert_eq!(replies, 4);
+                assert!(post_step_replies >= 4);
+                assert!(replies > post_step_replies);
+                let seconds = be32(&frame.bytes[42 + 40..42 + 44]);
+                assert!((AFTER_STEP..AFTER_STEP + 600).contains(&seconds));
                 return;
             }
             Kind::Reply(false, 16, 3, _) => {}
             other => panic!("unexpected frame {other:?}"),
         }
     }
-    panic!("did not reach stratum 2 after {replies} upstream replies");
+    panic!("did not reach stratum 2 after {replies} upstream replies ({post_step_replies} after step)");
 }
 
 // ------------------------------------------------------------ clocks bench
