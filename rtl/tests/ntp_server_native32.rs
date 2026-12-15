@@ -93,7 +93,9 @@ fn expected(r: &Request, kod: bool, status: ReplyStatus) -> Vec<u8> {
         b[40..48].copy_from_slice(&r.bytes[40..48]);
     } else {
         b[32..40].copy_from_slice(&r.ts.to_be_bytes());
-        b[40..48].copy_from_slice(&r.now.wrapping_add(LAT).max(r.ts).to_be_bytes());
+        let predicted = r.now.wrapping_add(LAT);
+        let t3 = if (predicted.wrapping_sub(r.ts) as i64) < 0 { r.ts } else { predicted };
+        b[40..48].copy_from_slice(&t3.to_be_bytes());
     }
     b
 }
@@ -424,7 +426,6 @@ fn limiter_reopens_at_the_first_fraction_of_a_new_second() {
 }
 
 #[test]
-#[ignore = "the limiter only stores 16 bits of the NTP seconds and reuses an expired quota"]
 fn inactive_source_recovers_quota_when_the_same_low_seconds_recur() {
     for v6 in [false, true] {
         let first = req(usize::from(v6));

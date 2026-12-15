@@ -269,3 +269,55 @@ fn status_snapshots_never_mix_epochs() {
     }
     assert!(last > 225);
 }
+
+#[test]
+fn sync25_ages_dispersion_and_expires_across_era_without_a_step() {
+    use ntp_fpga::ntp_types::Selected;
+    use ntp_fpga::sync25::sync_state::{SyncStateOf, SYNC_TIMEOUT_Q32};
+    let (sel, input) = chan::<Selected, S>();
+    let (time, now_in) = signal::<U<96>, S>();
+    let (ok_o, ok) = signal::<Bit, S>();
+    let (str_o, stratum) = signal::<U<8>, S>();
+    let (rid, _) = signal::<U<32>, S>();
+    let (rts, _) = signal::<U<64>, S>();
+    let (delay, _) = signal::<U<32>, S>();
+    let (disp_o, disp) = signal::<U<32>, S>();
+    let (li_o, li) = signal::<U<2>, S>();
+    let mut state = SyncStateOf::<true>::default();
+    let mut sim = Running::new(state.run(
+        (
+            input, now_in, tie(Bit::One), tie(U::from(0xe8u8)),
+            tie(U::from(1u8)), tie(U::from(2u8)), tie(U::from(3u8)), tie(U::from(4u8)),
+        ),
+        (ok_o, str_o, rid, rts, delay, disp_o, li_o),
+    ));
+    let start = 0xffff_fffe_0000_0000u64;
+    let set_time = |t: u64| time.set(U::new((t as u128) << 32));
+    set_time(start);
+    while !sel.ready().to_bool() {
+        sim.step();
+    }
+    sel.send(Selected {
+        valid: Bit::One,
+        stratum: U::from(1u8),
+        t4: U::from(start),
+        ..Default::default()
+    });
+    let mut settle = || {
+        for _ in 0..96 {
+            sim.step();
+        }
+    };
+    settle();
+    let initial = disp.get().raw();
+    assert!(ok.get().to_bool());
+    set_time(start.wrapping_add(SYNC_TIMEOUT_Q32));
+    settle();
+    assert!(ok.get().to_bool());
+    assert_eq!(stratum.get().raw(), 2);
+    assert!(disp.get().raw() > initial);
+    set_time(start.wrapping_add(SYNC_TIMEOUT_Q32 + 1));
+    settle();
+    assert!(!ok.get().to_bool());
+    assert_eq!((stratum.get().raw(), li.get().raw()), (16, 3));
+}

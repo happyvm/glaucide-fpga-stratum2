@@ -10,7 +10,16 @@ use crate::clocks::ClkTx;
 use crate::stream32::{word_bytes, word_keep, FrameWord32};
 use txhdl::comp::{join2, mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{check, cover, lower, with, Trace};
+use txhdl::{check, cover, lower, with, Trace, Transaction, Value};
+
+/// One transaction per successful frame. The type bit travels through the
+/// same FIFO as the stamp so client nonces never alias server T2 cookies.
+#[derive(Transaction, Value, Clone, Copy, Default, Debug)]
+pub struct TxCompletion {
+    pub client: Bit,
+    pub cookie: U<64>,
+    pub stamp: U<64>,
+}
 
 /// Nominal latency from the SFD strobe to the capture, in ns (see the
 /// module documentation).
@@ -27,7 +36,7 @@ pub const RESOLVE_WAIT: u8 = 15;
 /// so that the tests can choose their periods and phases. The design uses
 /// [`TxPath`].
 #[derive(Trace)]
-pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, S: Clock, C: Clock, const W: usize = 64>
+pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, S: Clock, C: Clock, const TAGGED: bool = false>
 {
     /// `{data[31:0], byte_count_minus_one[1:0], last}` fits a 1024x36 BRAM.
     /// One write port (`clk_sys`), one synchronous read port (`ClkTx`);
@@ -73,20 +82,21 @@ pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, 
     pub stamp: Reg<U<64>, S>,
     pub pend: Reg<Bit, S>,
     pub ack: Reg<Bit, S>,
-    /// Optional FIFO of NTP receive cookies, one per committed frame.
+    /// Optional FIFO of {client flag, request nonce or reply T2}, one per committed frame.
     #[distributed]
-    pub cookies: Mem<U<64>, 64, S>,
+    pub cookies: Mem<U<65>, 64, S>,
     pub cookie_wr: Reg<U<7>, S>,
     pub cookie_rd: Reg<U<7>, S>,
-    pub cookie_head: Reg<U<64>, S>,
+    pub cookie_head: Reg<U<65>, S>,
     pub cookie: Reg<U<64>, S>,
     pub word_pos: Reg<U<5>, S>,
     pub ip4: Reg<Bit, S>,
     pub ip6: Reg<Bit, S>,
     pub udp: Reg<Bit, S>,
     pub ntp_port: Reg<Bit, S>,
+    pub ntp_request: Reg<Bit, S>,
     pub ntp_reply: Reg<Bit, S>,
-    pub completed_cookie: Reg<U<64>, S>,
+    pub completed_cookie: Reg<U<65>, S>,
     // ---- ClkTx ----
     pub rptr: Reg<U<PTRS>, C>,
     pub readq: Reg<U<35>, C>,
@@ -128,8 +138,8 @@ pub type TxWords32 = TxWords32G<10, 1024, 11, DefaultClock, ClkTx>;
 /// The same logic with a 16-byte memory, for the formal proof.
 pub type TxWords32Formal = TxWords32G<4, 16, 5, DefaultClock, ClkTx>;
 
-impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W: usize> Default
-    for TxWords32G<A, D, P, S, C, W>
+impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const TAGGED: bool> Default
+    for TxWords32G<A, D, P, S, C, TAGGED>
 {
     fn default() -> Self {
         TxWords32G {
@@ -167,6 +177,7 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W
             ip6: Reg::default(),
             udp: Reg::default(),
             ntp_port: Reg::default(),
+            ntp_request: Reg::default(),
             ntp_reply: Reg::default(),
             completed_cookie: Reg::default(),
             rptr: Reg::default(),
@@ -197,16 +208,16 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W
 }
 
 #[lower]
-impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W: usize>
+impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const TAGGED: bool>
     Unit<
         (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (Tx<U<W>, S>, Tx<FrameWord32, C>),
-    > for TxWords32G<A, D, P, S, C, W>
+        (Tx<TxCompletion, S>, Tx<FrameWord32, C>),
+    > for TxWords32G<A, D, P, S, C, TAGGED>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (stamps, tx_frames): (Tx<U<W>, S>, Tx<FrameWord32, C>),
+        (stamps, tx_frames): (Tx<TxCompletion, S>, Tx<FrameWord32, C>),
     ) {
         join2(
             // ---------------- clk_sys ----------------
@@ -245,7 +256,7 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W
                     let b = frames.head();
                     let bv = Bit::from(frames.peek().is_some());
                     let abort_in = b.last & b.err;
-                    let tagged = Bit::from(W == 128);
+                    let tagged = Bit::from(TAGGED);
                     let cookie_wr = self.cookie_wr.get();
                     let cookie_rd = self.cookie_rd.get();
                     let cookie_room = !tagged | !b.last | Bit::from(cookie_wr - cookie_rd != 64u8);
@@ -269,16 +280,22 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W
                     let ip4 = self.ip4.get();
                     let ip6 = self.ip6.get();
                     let cookie = self.cookie.get();
-                    let t2_hi = ip4 & Bit::from(pos == 18u8) | ip6 & Bit::from(pos == 23u8);
-                    let t2_mid = ip4 & Bit::from(pos == 19u8) | ip6 & Bit::from(pos == 24u8);
-                    let t2_lo = ip4 & Bit::from(pos == 20u8) | ip6 & Bit::from(pos == 25u8);
-                    let t2_complete = ip4 & Bit::from(pos > 20u8) | ip6 & Bit::from(pos > 25u8);
-                    let ntp = self.udp.get() & self.ntp_port.get() & self.ntp_reply.get() & t2_complete;
-                    let cookie_data = mux(ntp, cookie, U::<64>::from(0u8));
-                    let queued_cookie = if W == 128 {
+                    // Mode 4 returns T2 (bytes 32..39). For mode 3 the
+                    // identity is the full transmit nonce (bytes 40..47).
+                    // Both start two bytes into an Ethernet word.
+                    let client = self.ntp_request.get();
+                    let first = mux(ip6, U::<5>::from(23u8), U::<5>::from(18u8))
+                        + mux(client, U::<5>::from(2u8), U::<5>::from(0u8));
+                    let cookie_hi = Bit::from(pos == first);
+                    let cookie_mid = Bit::from(pos == first + 1u8);
+                    let cookie_lo = Bit::from(pos == first + 2u8);
+                    let ntp = self.udp.get() & self.ntp_port.get() & (client | self.ntp_reply.get())
+                        & Bit::from(pos > first + 2u8);
+                    let cookie_data = mux(ntp, client.zext::<1>().concat::<64,65>(cookie), U::<65>::from(0u8));
+                    let queued_cookie = if TAGGED {
                         self.cookies.read(cookie_rd.slice::<0, 6>())
                     } else {
-                        U::<64>::from(0u8)
+                        U::<65>::from(0u8)
                     };
 
                     // Handshake of the committed pointer.
@@ -298,8 +315,12 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W
                     let pend = self.pend.get();
                     let send = pend & stamps.ready();
                     if send.to_bool() {
-                        let stamp = self.stamp.get().zext::<W>();
-                        stamps.send(mux(tagged, self.completed_cookie.get().zext::<W>() << 64u32, U::<W>::from(0u8)) | stamp);
+                        let tag = self.completed_cookie.get();
+                        stamps.send(TxCompletion {
+                            client: tag.bit(64),
+                            cookie: tag.slice::<0, 64>(),
+                            stamp: self.stamp.get(),
+                        });
                     }
 
                     // ---- properties (clk_sys) ----
@@ -401,7 +422,7 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W
                         },
                         sfd_e ? cap: now,
                         tagged ? cookie_head: queued_cookie,
-                        tagged & wr & !b.last & Bit::from(pos < 26u8) ? word_pos: pos + 1u8,
+                        tagged & wr & !b.last & Bit::from(pos < 28u8) ? word_pos: pos + 1u8,
                         tagged & wr & Bit::from(pos == 3u8) ? {
                             ip4: Bit::from(b.data.slice::<16,16>() == 0x0800u16),
                             ip6: Bit::from(b.data.slice::<16,16>() == 0x86ddu16),
@@ -412,17 +433,20 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const W
                         tagged & wr & ((ip4 & Bit::from(pos == 8u8)) | (ip6 & Bit::from(pos == 13u8))) ?
                             ntp_port: Bit::from(b.data.slice::<0,16>() == 123u16),
                         tagged & wr & ((ip4 & Bit::from(pos == 10u8)) | (ip6 & Bit::from(pos == 15u8))) ?
-                            ntp_reply: Bit::from(b.data.slice::<8,3>() == 4u8) & Bit::from(b.data.slice::<0,8>() != 0u8),
-                        tagged & wr & t2_hi ? cookie: b.data.slice::<0,16>().zext::<64>(),
-                        tagged & wr & t2_mid ? cookie: cookie.concat::<32,64>(b.data),
-                        tagged & wr & t2_lo ? cookie: cookie.concat::<16,64>(b.data.slice::<16,16>()),
+                            {
+                                ntp_request: Bit::from(b.data.slice::<8,3>() == 3u8),
+                                ntp_reply: Bit::from(b.data.slice::<8,3>() == 4u8) & Bit::from(b.data.slice::<0,8>() != 0u8),
+                            },
+                        tagged & wr & cookie_hi ? cookie: b.data.slice::<0,16>().zext::<64>(),
+                        tagged & wr & cookie_mid ? cookie: cookie.concat::<32,64>(b.data),
+                        tagged & wr & cookie_lo ? cookie: cookie.concat::<16,64>(b.data.slice::<16,16>()),
                         tagged & commit ? {
                             cookies.at(cookie_wr.slice::<0,6>()): cookie_data,
                             cookie_wr: cookie_wr + 1u8,
                         },
                         tagged & (commit | rewind) ? {
                             word_pos: 0, ip4: Bit::Zero, ip6: Bit::Zero,
-                            udp: Bit::Zero, ntp_port: Bit::Zero, ntp_reply: Bit::Zero,
+                            udp: Bit::Zero, ntp_port: Bit::Zero, ntp_request: Bit::Zero, ntp_reply: Bit::Zero,
                         },
                         tagged & (ok_e | bad_e) ? cookie_rd: cookie_rd + 1u8,
                         ok_e ? { pend: Bit::One, stamp: capv, completed_cookie: self.cookie_head.get() },

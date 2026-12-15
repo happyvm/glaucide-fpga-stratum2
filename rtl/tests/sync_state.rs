@@ -344,21 +344,22 @@ fn dispersion_saturates() {
     x.disp = U::<64>::from(1u64 << 40);
     b.push(x);
     assert_eq!(b.settle().root_disp, 0xFFFF_FFFF);
-    // The age term alone saturating: t4 = 0, 4e9 s old, base near the top.
+    // Use a large positive interval within half an era. A 4e9 s delta
+    // instead represents a future T4 under the modular time convention.
     let mut b = bench();
-    b.set_time(4_000_000_000u64 << 32);
+    b.set_time(2_000_000_000u64 << 32);
     let mut x = sel();
     x.t4 = U::<64>::from(0u64);
     x.root_disp = U::<32>::from(0u32);
     x.disp = U::<64>::from(0u64);
     x.jitter = U::<64>::from(0u64);
     b.push(x);
-    assert_eq!(b.settle().root_disp, 3_932_189_942);
+    assert_eq!(b.settle().root_disp, 1_966_094_971);
     let mut b = bench();
-    b.set_time(4_000_000_000u64 << 32);
+    b.set_time(2_000_000_000u64 << 32);
     let mut x = sel();
     x.t4 = U::<64>::from(0u64);
-    x.root_disp = U::<32>::from(1_000_000_000u32);
+    x.root_disp = U::<32>::from(3_000_000_000u32);
     x.disp = U::<64>::from(0u64);
     x.jitter = U::<64>::from(0u64);
     b.push(x);
@@ -404,6 +405,16 @@ fn a_clock_stepped_back_counts_as_age_zero() {
     let s = b.settle();
     assert!(s.synced);
     assert_eq!(s.root_disp, 1686);
+
+    // One tick before zero is just before T4 at the start of the new era.
+    let mut b = bench();
+    b.set_time(u64::MAX);
+    let mut x = sel();
+    x.t4 = U::from(0u64);
+    b.push(x);
+    assert_eq!(b.settle().root_disp, 1686);
+    b.set_time(100 << 32);
+    assert_eq!(b.settle().root_disp, 1785);
 }
 
 #[test]

@@ -87,8 +87,13 @@ def pop(state: State, sel: Selected, now: int) -> State:
     return replace(state, v=True, sel=sel, upd=now)
 
 
+def elapsed(now: int, then: int) -> int:
+    delta = (now - then) & M64
+    return 0 if delta >> 63 else delta
+
+
 def fresh(state: State, now: int) -> bool:
-    return now < state.upd or now - state.upd <= SYNC_TIMEOUT_Q32
+    return elapsed(now, state.upd) <= SYNC_TIMEOUT_Q32
 
 
 def root_delay_of(sel: Selected) -> int:
@@ -96,7 +101,7 @@ def root_delay_of(sel: Selected) -> int:
 
 
 def root_disp_of(sel: Selected, now: int, precision: int) -> int:
-    age = now - sel.t4 if now >= sel.t4 else 0
+    age = elapsed(now, sel.t4)
     j = max(sel.jitter, prec_floor(precision))
     total = ((sel.disp + j) << 32) + PHI_Q32 * age   # units of 2^-64 s
     return sat32(sel.root_disp + sat32(ceil48(total)))

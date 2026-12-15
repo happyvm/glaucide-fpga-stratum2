@@ -1,7 +1,5 @@
 use ntp_fpga::top::ArtyBoardSplit32 as BoardUnderTest;
 type CoreW<R, T, C, K> = ntp_fpga::top_split32::ArtyCoreSplit32<R, T, C, K>;
-const CLIENT_TX_LATENCY_V4: u64 = ntp_fpga::top_split32::CLIENT_TX_LATENCY_V4;
-const CLIENT_TX_LATENCY_V6: u64 = ntp_fpga::top_split32::CLIENT_TX_LATENCY_V6;
 include!("support/split_client_cases.rs");
 include!("support/client_recovery_cases.rs");
 include!("support/native_gigabit_cases.rs");
@@ -108,13 +106,12 @@ fn cmac_client_t1_tracks_the_wire() {
 
 fn cmac_t1_error<R: Clock, T: Clock>() -> f64 {
     let mut error = None;
-    let extra_latency = ((2600u64 << 32) + 500_000_000) / 1_000_000_000;
     clocks::<R, T, CmacPeer, WarpClock<A_CLK>>(&[], 400_000, |frame, sfd, times, p| {
         match kind(frame) {
             Kind::ArpReq(UP4) => (vec![(arp_reply(UP4, UP4_MAC), 12)], false),
             Kind::Req(false, _) => {
                 let t1 = p.m_t1.read(0usize).raw() as u64;
-                let real_t1 = times.unwarp(t1, CLIENT_TX_LATENCY_V4 + extra_latency);
+                let real_t1 = times.confirmed_t1(t1);
                 error = Some(diff_ns(real_t1, ntp_at(sfd)));
                 (vec![], true)
             }
@@ -122,6 +119,96 @@ fn cmac_t1_error<R: Clock, T: Clock>() -> f64 {
         }
     });
     error.expect("signed request")
+}
+
+fn t1_under_echo<C: ConfigSet, R: Clock, T: Clock>(load: usize) {
+    let mut echo_count = 0;
+    let mut got = false;
+    let mut last_end = 0;
+    let mut resolved = false;
+    let signed = C::CMAC_KEY_ID != 0;
+    clocks::<R, T, C, WarpClock<200>>(&[], 600_000, |frame, sfd, times, p| {
+        let reply = match kind(frame) {
+            Kind::ArpReq(UP4) => arp_reply(UP4, UP4_MAC),
+            Kind::Ns(UP6) => na(UP6, UP6_MAC),
+            Kind::Req(v6, _) => {
+                let t1 = p.m_t1.read(if v6 { 1usize } else { 0usize }).raw() as u64;
+                let error = diff_ns(times.confirmed_t1(t1), ntp_at(sfd));
+                assert_eq!(echo_count, load);
+                // Keep the poll next to the echo train. An idle-link
+                // measurement would also pass the precision check.
+                assert!((last_end..=last_end + 2500).contains(&sfd));
+                assert!(error.abs() <= 45.0, "TX SFD error {error:+.2} ns");
+                println!("T1 IPv{} cmac={signed} {} echoes={load} err={error:+.2}ns",
+                    if v6 {6} else {4}, R::NAME);
+                if signed {
+                    let off = if v6 { 62 } else { 42 };
+                    assert_eq!(&frame[off + 52..off + 68], &cmac48(&frame[off..off + 48]));
+                }
+                got = true;
+                return (vec![], true);
+            }
+            Kind::Other => {
+                assert!(frame.len() > 1500);
+                body(frame, frame.len() - 4, "ICMP");
+                last_end = sfd + 2 * frame.len() as u64 * T::PERIOD;
+                echo_count += 1;
+                return (vec![], false);
+            }
+            k => panic!("{k:?}"),
+        };
+        if resolved {
+            return (vec![], false);
+        }
+        resolved = true;
+        let v6 = matches!(kind(frame), Kind::Ns(_));
+        let mut more: Vec<_> = (0..load)
+            .map(|id| {
+                (
+                    giga_echo_pair(v6, if v6 { 1452 } else { 1472 }, id as u16).0,
+                    24,
+                )
+            })
+            .collect();
+        more.push((reply, 24));
+        (more, false)
+    });
+    assert!(got);
+}
+
+#[test]
+fn client_t1_uses_confirmed_sfd_during_icmp_bursts() {
+    for load in [1, 2] {
+        t1_under_echo::<CliCfg4, Rx40a, Tx40a>(load);
+        t1_under_echo::<CliCfg4, Rx40b, Tx40b>(load);
+        t1_under_echo::<CmacPeer, Rx40a, Tx40a>(load);
+        t1_under_echo::<CmacPeer, Rx40b, Tx40b>(load);
+        t1_under_echo::<CliCfg6, Rx40a, Tx40a>(load);
+        t1_under_echo::<CliCfg6, Rx40b, Tx40b>(load);
+        t1_under_echo::<Signed6, Rx40a, Tx40a>(load);
+        t1_under_echo::<Signed6, Rx40b, Tx40b>(load);
+    }
+}
+
+#[derive(Default)]
+struct Signed6;
+impl ConfigSet for Signed6 {
+    const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
+    const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;
+    const NETMASK4: u32 = CliCfg::NETMASK4;
+    const GATEWAY_IP6: u128 = CliCfg::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = CliCfg::LOCAL_GUA;
+    const GUA_ENABLED: bool = CliCfg::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = CliCfg6::UPSTREAM;
+    const POLL_LOG2: u8 = CliCfg::POLL_LOG2;
+    const PRECISION_LOG2: i8 = CliCfg::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = CliCfg::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = false;
+    const RATE_SECRET: u64 = CliCfg::RATE_SECRET;
+    const ENTROPY_SEED: u64 = 0x6E74_705F_7365_6564;
+    const CMAC_KEY: u128 = CmacPeer::CMAC_KEY;
+    const CMAC_KEY_ID: u32 = CMAC_ID;
 }
 
 const CMAC_KEY_LAST: u128 = 0x603deb1015ca71be2b73aef0857d7781;

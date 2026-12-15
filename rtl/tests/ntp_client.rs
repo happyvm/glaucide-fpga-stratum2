@@ -7,7 +7,7 @@
 //! two slots in flight, a disabled slot, era wrap, and the Verilog lowering.
 use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::ntp_client::{NtpClient, DEADLINE_S, RES_TRIES};
-use ntp_fpga::ntp_client32::NtpClient32;
+use ntp_fpga::ntp_client32::NtpClient32Of;
 use ntp_fpga::ntp_types::{Sample, PHI_Q32};
 use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
@@ -87,6 +87,8 @@ struct Bench<F: Future<Output = ()>> {
     lat4: Out<U<64>>,
     lat6: Out<U<64>>,
     time: Out<U<96>>,
+    tx_stamp: Out<U<128>>,
+    stamp_present: Out<Bit>,
     /// The entropy word (`rnd`); 0 unless a test sets it.
     rnd: Out<U<64>>,
     /// The client's `rx_stamp` output.
@@ -147,6 +149,12 @@ fn bench() -> Bench<impl Future<Output = ()>> {
 }
 
 fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
+    bench_profile::<WIDE, false>()
+}
+
+fn bench_profile<const WIDE: bool, const TAGGED: bool>() -> Bench<impl Future<Output = ()>> {
+    let (tx_stamp, tx_stamp_i) = signal::<U<128>, DefaultClock>();
+    let (stamp_present, stamp_present_i) = signal::<Bit, DefaultClock>();
     let mut up = vec![];
     let mut up_in = vec![];
     for _ in 0..4 {
@@ -200,13 +208,14 @@ fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
             let mut input = Pack32::<DefaultClock>::default();
             let mut output4 = Unpack32::<DefaultClock>::default();
             let mut output6 = Unpack32::<DefaultClock>::default();
-            let mut client = NtpClient32::default();
+            let mut client = NtpClient32Of::<TAGGED>::default();
             join2(
                 client.run(
                     (
                         a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
                         ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
                         meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
+                        tx_stamp_i, stamp_present_i,
                     ),
                     (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
                 ),
@@ -245,6 +254,8 @@ fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
         lat4,
         lat6,
         time,
+        tx_stamp,
+        stamp_present,
         rnd,
         rx_stamp,
         meta_t,
@@ -499,6 +510,14 @@ impl<F: Future<Output = ()>> Bench<F> {
             self.cycle();
         }
         panic!("{} requests expected, {} seen", n, self.reqs.len());
+    }
+
+    fn confirm(&mut self, nonce: u64, stamp: u64) {
+        self.tx_stamp.set(U::new(((nonce as u128) << 64) | stamp as u128));
+        self.stamp_present.set(Bit::One);
+        self.cycle();
+        self.stamp_present.set(Bit::Zero);
+        self.cycle();
     }
 
     fn reply(&mut self, r: Reply) {
@@ -2146,6 +2165,127 @@ fn reconfigured_slot_rejects_replies_from_its_previous_upstream() {
     b.feed(reply.clone());
     assert_eq!(b.samples_got.len(), 1);
     check_good(&b.samples_got[0].0, &current, &reply, 0);
+}
+
+/// Keep the wire nonce for Origin, but use the measured T1 for all
+/// arithmetic, even if a queue crosses a seconds or era boundary.
+#[test]
+fn confirmed_t1_survives_rollover_and_out_of_order_completions() {
+    let peers = [
+        (PEER4 as u128, false),
+        (PEER6, true),
+        (PEER4_OFF as u128, false),
+        (PEER6_LL, true),
+    ];
+    for base in [T0, u64::MAX - SEC + 1] {
+        let mut b = bench_profile::<true, true>();
+        b.set_ntp(base);
+        b.rnd_seq = true;
+        for (i, (peer, v6)) in peers.into_iter().enumerate() {
+            b.slot(i, peer, v6, true);
+        }
+        b.wait_reqs(4);
+        let mut polls = vec![];
+        for (slot, (peer, _)) in peers.into_iter().enumerate() {
+            let q = b.reqs.iter().find(|q| q.dst_ip == peer).unwrap();
+            let stamp = base.wrapping_add(SEC + (slot as u64 + 1) * 1234);
+            assert_ne!(stamp >> 32, q.t1() >> 32);
+            let real = with_t1(q, stamp);
+            let mut r = good_reply(&real, peer, SEC / 64);
+            r.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+            polls.push((q.t1(), real, r));
+        }
+        b.set_ntp(base.wrapping_add(SEC + SEC / 8));
+        for i in [3, 0, 2, 1] {
+            let (nonce, real, _) = &polls[i];
+            b.confirm(*nonce ^ (1 << 63), real.t1() + 1);
+            b.confirm(*nonce, real.t1());
+            b.confirm(*nonce, real.t1() + 2);
+        }
+        for (n, i) in [2, 1, 3, 0].into_iter().enumerate() {
+            let (_, real, r) = &polls[i];
+            b.feed(good_reply(real, r.src, 0)); // actual T1 is not the nonce
+            assert_eq!(b.samples_got.len(), n);
+            b.feed(r.clone());
+            assert_eq!(b.samples_got.len(), n + 1);
+            check_good(&b.samples_got[n].0, real, r, i as u8);
+        }
+        assert!(b.misses.is_empty());
+    }
+}
+
+#[test]
+fn client_waits_briefly_for_completion_and_never_uses_an_unconfirmed_t1() {
+    for late in [false, true] {
+        let mut b = bench_profile::<true, true>();
+        b.slot(0, PEER4 as u128, false, true);
+        b.until_reqs(1, 300);
+        let nonce = b.reqs[0].t1();
+        let actual = with_t1(&b.reqs[0], nonce + 98765);
+        let mut r = good_reply(&actual, PEER4 as u128, SEC / 16);
+        r.pay[24..32].copy_from_slice(&nonce.to_be_bytes());
+        b.reply(r.clone());
+        b.run(65);
+        assert!(b.samples_got.is_empty());
+        if late {
+            b.run(100);
+            b.set_ntp(T0 + DEADLINE_S as u64 * SEC);
+            b.run(300);
+            assert_eq!(b.misses.len(), 1);
+            assert_eq!(b.reqs.len(), 2);
+            let next = b.reqs[1].clone();
+            b.confirm(nonce, actual.t1());
+            b.feed(good_reply(&next, PEER4 as u128, 0));
+            b.run(100);
+            assert!(b.samples_got.is_empty());
+            b.confirm(next.t1(), next.t1() + 1);
+            b.feed(good_reply(&next, PEER4 as u128, 0));
+            assert_eq!(b.samples_got.len(), 1);
+        } else {
+            b.confirm(nonce, actual.t1());
+            b.run(100);
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &actual, &r, 0);
+        }
+    }
+}
+
+#[test]
+fn client_discards_a_pre_step_poll_even_if_the_stamp_arrives_late() {
+    let mut b = bench_profile::<true, true>();
+    b.slot(0, PEER4 as u128, false, true);
+    b.until_reqs(1, 300);
+    let q = b.reqs[0].clone();
+    b.now ^= 1; // generation carried in the low bit of the clock snapshot
+    b.confirm(q.t1(), q.t1() + 91);
+    b.feed(good_reply(&q, PEER4 as u128, 0));
+    assert!(b.samples_got.is_empty());
+}
+
+#[test]
+fn ambiguous_tx_nonce_cannot_supply_a_stamp_to_either_peer() {
+    let mut b = bench_profile::<true, true>();
+    b.slot(0, PEER4 as u128, false, true);
+    b.slot(1, PEER6, true, true);
+    b.until_reqs(1, 300);
+    b.run(80);
+    // Cancel the stagger of slot 1 in the fractional part of its nonce.
+    b.set_ntp(T0 + SEC / 4);
+    b.rnd.set(U::from(SEC / 4));
+    b.until_reqs(2, 300);
+    let nonce = b.reqs[0].t1();
+    assert_eq!(nonce, b.reqs[1].t1());
+    b.confirm(nonce, T0 + 1);
+    b.confirm(nonce, T0 + SEC / 4 + 1);
+    for i in 0..2 {
+        let q = b.reqs[i].clone();
+        b.feed(good_reply(&q, q.dst_ip, 0));
+    }
+    b.run(100);
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+    b.set_ntp(T0 + DEADLINE_S as u64 * SEC);
+    b.run(300);
+    assert_eq!(b.misses.len(), 2);
 }
 
 // ------------------------------------------------------------ Verilog

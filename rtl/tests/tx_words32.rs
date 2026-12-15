@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Exercise the native word port directly, without the MII width adapters.
-use ntp_fpga::stream::Ts;
+use ntp_fpga::tx_words32::TxCompletion;
 use ntp_fpga::stream32::FrameWord32;
 use ntp_fpga::tx_words32::TxWords32G;
-use txhdl::comp::{chan, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
 use txhdl::types::{Bit,U};
 
 #[test]
 fn native_commit_store_sustains_one_word_per_cycle() {
     let (tx,rx)=chan::<FrameWord32,DefaultClock>();
     let (otx,orx)=chan::<FrameWord32,DefaultClock>();
-    let (stx,_srx)=chan::<Ts,DefaultClock>();
+    let (stx,_srx)=chan::<TxCompletion,DefaultClock>();
     let mut dut=TxWords32G::<10,1024,11,DefaultClock,DefaultClock>::default();
     let mut sim=Running::new(dut.run((rx,tie(U::<96>::from(0u8)),tie(Bit::Zero),tie(Bit::Zero)),(stx,otx)));
     let mut sent=0;let mut got=Vec::new();let mut input_cycles=Vec::new();
@@ -34,4 +34,84 @@ fn native_commit_store_sustains_one_word_per_cycle() {
         assert_eq!(w.keep.raw(),if i==63 {14}else{15});
         assert_eq!(w.last.to_bool(),i==63);assert!(!w.err.to_bool());
     }
+}
+
+/// Reuse exactly the same 64-bit value as a server T2 and a client nonce.
+/// Abort an input, fail an output and wrap the tag FIFO under backpressure.
+#[test]
+fn completion_type_and_cookie_follow_only_successful_frames() {
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+    let (otx, orx) = chan::<FrameWord32, DefaultClock>();
+    let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+    let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
+    let (bad, bad_i) = signal::<Bit, DefaultClock>();
+    let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true>::default();
+    let mut sim = Running::new(dut.run(
+        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, bad_i), (stx, otx),
+    ));
+    let mut input = std::collections::VecDeque::new();
+    let mut underruns = std::collections::VecDeque::new();
+    let mut expected = Vec::new();
+    for i in 0..96u64 {
+        let v6 = (i / 2) % 2 != 0;
+        let client = i % 2 == 0;
+        let cookie = 0xfe01_2345_6789_0000u64 + i / 2;
+        let abort = i == 8 || i == 71;
+        let underrun = i == 9 || i == 76;
+        let control = i % 11 == 3;
+        let kod = !client && i % 7 == 1;
+        let base = if v6 { 62 } else { 42 };
+        let mut frame = vec![0u8; base + 48 + 4];
+        frame[12..14].copy_from_slice(if v6 { &[0x86, 0xdd] } else { &[8, 0] });
+        frame[if v6 { 20 } else { 23 }] = if control { 1 } else { 17 };
+        frame[base - 8..base - 6].copy_from_slice(&123u16.to_be_bytes());
+        frame[base] = if client { 0x23 } else { 0x24 };
+        frame[base + 1] = if client || kod { 0 } else { 2 };
+        let offset = base + if client { 40 } else { 32 };
+        frame[offset..offset + 8].copy_from_slice(&cookie.to_be_bytes());
+        for (j, bytes) in frame.chunks(4).enumerate() {
+            let last = (j + 1) * 4 >= frame.len();
+            let mut word = [0; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            input.push_back(FrameWord32 {
+                data: U::from(u32::from_be_bytes(word)),
+                keep: U::from(if last { 12u8 } else { 15u8 }),
+                last: Bit::from_bool(last),
+                err: Bit::from_bool(abort && last),
+            });
+        }
+        if !abort {
+            underruns.push_back(underrun);
+            if !underrun {
+                expected.push(if control || kod { (false, 0) } else { (client, cookie) });
+            }
+        }
+    }
+
+    let mut first = true;
+    let mut got = Vec::new();
+    for t in 0..12_000 {
+        if tx.ready().to_bool() && !input.is_empty() {
+            tx.send(input.pop_front().unwrap());
+        }
+        sfd.set(Bit::Zero);
+        bad.set(Bit::Zero);
+        if t % 5 != 0 {
+            if let Some(word) = orx.recv() {
+                sfd.set(Bit::from_bool(first));
+                first = word.last.to_bool();
+                if first {
+                    bad.set(Bit::from_bool(underruns.pop_front().unwrap()));
+                }
+            }
+        }
+        if t % 103 == 0 {
+            if let Some(st) = srx.recv() {
+                got.push((st.client.to_bool(), st.cookie.raw() as u64));
+            }
+        }
+        sim.cycle();
+    }
+    assert!(input.is_empty() && underruns.is_empty());
+    assert_eq!(got, expected);
 }

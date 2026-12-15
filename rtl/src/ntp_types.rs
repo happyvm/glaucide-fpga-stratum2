@@ -14,6 +14,7 @@
 //!   format **16.16** (`U<32>`), as on the wire (RFC 5905 §6).
 //! * Up to [`PEERS`] upstream servers, indexed `0..PEERS` (`U<2>`).
 use txhdl::types::{Bit, U};
+use txhdl::comp::mux;
 use txhdl::{Transaction as TransactionDerive, Value as ValueDerive};
 
 /// Number of upstream peers (matches `ConfigSet::UPSTREAM` in config.rs).
@@ -23,6 +24,14 @@ pub const PEERS: usize = 4;
 pub const PHI_Q32: u64 = 64_425;
 /// Stratum above which a source is unusable (RFC 5905 MAXSTRAT).
 pub const MAXSTRAT: u8 = 16;
+
+/// A short interval in NTP 32.32 format. Differences smaller than half an
+/// era survive rollover. A genuine backward step has zero elapsed time.
+#[txhdl::lower]
+pub fn elapsed(now: U<64>, since: U<64>) -> U<64> {
+    let delta = now - since;
+    mux(delta.bit(63), U::<64>::from(0u8), delta)
+}
 
 /// One measurement against one peer: the result of one request/reply
 /// exchange (RFC 5905 §8: T1 origin, T2 receive, T3 transmit, T4 arrival).

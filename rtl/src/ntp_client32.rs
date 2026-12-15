@@ -133,6 +133,10 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub rxts: Reg<U<64>>,
     /// Per-peer T1 read while receiving the payload, before CHK arithmetic.
     pub rx_t1: Reg<U<64>>,
+    pub rx_confirmed: Reg<Bit>,
+    pub stamp_wait: Reg<U<5>>,
+    /// Bit i is set from emitting the nonce until TX confirmation or expiry.
+    pub awaiting_tx: Reg<U<4>>,
     /// Payload bytes taken, saturating at the configured length.
     pub pos: Reg<U<7>>,
     /// Bytes 0..15, byte 0 in bits 127..120 once complete.
@@ -203,10 +207,10 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     // Per-slot state.
     #[distributed]
     pub m_t1: Mem<U<64>, 4, DefaultClock>,
-    /// Fraction (low 32 bits) of the Origin nonce sent: the Transmit
-    /// Timestamp of the request is `{m_t1[63:32], m_org}` (F3).
+    /// Full nonce as sent. Its seconds can differ from the actual SFD
+    /// if TX is queued over a second boundary.
     #[distributed]
-    pub m_org: Mem<U<32>, 4, DefaultClock>,
+    pub m_org: Mem<U<64>, 4, DefaultClock>,
     /// `{last[95:64] (tick), tsent[63:32] (second), rt[31:0] (tick)}`.
     #[distributed]
     pub m_tm: Mem<U<96>, 4, DefaultClock>,
@@ -231,6 +235,9 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             hit: Default::default(),
             rxts: Default::default(),
             rx_t1: Default::default(),
+            rx_confirmed: Default::default(),
+            stamp_wait: Default::default(),
+            awaiting_tx: Default::default(),
             pos: Default::default(),
             hdr: Default::default(),
             org: Default::default(),
@@ -330,6 +337,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             Rx<FrameWord32>,
             Rx<ArpEntry>,
             Rx<ArpEntry>,
+            In<U<128>>,
+            In<Bit>,
         ),
         (
             Tx<U<32>>,
@@ -379,6 +388,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             rep,
             arp_rsp,
             nd_rsp,
+            tx_stamp,
+            stamp_present,
         ): (
             In<U<128>>,
             In<Bit>,
@@ -410,6 +421,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             Rx<FrameWord32>,
             Rx<ArpEntry>,
             Rx<ArpEntry>,
+            In<U<128>>,
+            In<Bit>,
         ),
         (
             arp_lookup,
@@ -513,6 +526,25 @@ impl<const TAGGED: bool, C: ConfigSet>
             let t1s = self.m_t1.read(ix);
             let request_epoch = self.request_epoch.read(ix).bit(0);
             let orgs = self.m_org.read(ix);
+            // The two IP arbiters can reorder polls. Correlate by the full
+            // nonce of an outstanding transmission, never FIFO position.
+            let tagged = Bit::from(TAGGED);
+            let pending = self.awaiting_tx.get();
+            let completion = tx_stamp.get();
+            let sent_nonce = completion.slice::<64, 64>();
+            let hit0 = pending.bit(0) & Bit::from(sent_nonce == self.m_org.read(U::<2>::from(0u8)));
+            let hit1 = pending.bit(1) & Bit::from(sent_nonce == self.m_org.read(U::<2>::from(1u8)));
+            let hit2 = pending.bit(2) & Bit::from(sent_nonce == self.m_org.read(U::<2>::from(2u8)));
+            let hit3 = pending.bit(3) & Bit::from(sent_nonce == self.m_org.read(U::<2>::from(3u8)));
+            let hits = hit0.zext::<4>() | (hit1.zext::<4>() << 1u32)
+                | (hit2.zext::<4>() << 2u32) | (hit3.zext::<4>() << 3u32);
+            // Ignore ambiguous, stale and duplicate completions.
+            let confirmed = tagged & stamp_present.get() & Bit::from(hits != 0u8)
+                & Bit::from((hits & (hits - 1u8)) == 0u8);
+            let stamp_slot = (hit2 | hit3).zext::<1>().concat::<1, 2>((hit1 | hit3).zext::<1>());
+            let slot_bit = ix0.zext::<4>() | (ix1.zext::<4>() << 1u32)
+                | (ix2.zext::<4>() << 2u32) | (ix3.zext::<4>() << 3u32);
+            let tx_pending = Bit::from((pending & slot_bit) != 0u8);
             let f_out = fl.bit(0);
             let f_pend = fl.bit(1);
             let f_sent = fl.bit(2);
@@ -677,16 +709,21 @@ impl<const TAGGED: bool, C: ConfigSet>
             let r_li = r_b0.slice::<6, 2>();
             let r_st = hdr.slice::<112, 8>();
             let r_prec = hdr.slice::<96, 8>();
-            // Origin must be the nonce sent: T1's seconds, `m_org` fraction (F3).
+            // Match Origin independently of T1, including across second/era boundaries.
             let reply_t1 = self.rx_t1.get();
             let r_org = self.org.get();
-            let org_eq = Bit::from(r_org.slice::<32, 32>() == reply_t1.slice::<32, 32>())
-                & Bit::from(r_org.slice::<0, 32>() == orgs);
-            let auth = f_out
+            let org_eq = Bit::from(r_org == orgs);
+            let candidate = f_out
                 & Bit::from(request_epoch == epoch)
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
                 & self.oke.get();
+            // The confirmation may still be crossing the clock boundary.
+            // Bound the wait so a failed TX cannot block the other peers.
+            // On exhaustion leave the poll open for its normal deadline.
+            let ready_t1 = !tagged | self.rx_confirmed.get();
+            let wait_tx = is_chk & candidate & !ready_t1 & Bit::from(self.stamp_wait.get() != 31u8);
+            let auth = candidate & ready_t1;
             let unusable = Bit::from(r_st == U::<8>::from(0u8))
                 | Bit::from(r_st >= U::<8>::from(16u8))
                 | Bit::from(r_li == 3);
@@ -938,6 +975,12 @@ impl<const TAGGED: bool, C: ConfigSet>
                 ),
             );
             let w_t40 = send_p & at40;
+            let retire = mux(confirmed, hits, U::<4>::from(0u8))
+                | mux(w_dis | w_dl, slot_bit, U::<4>::from(0u8));
+            let armed = mux(w_t40, slot_bit, U::<4>::from(0u8));
+            let write_t1 = mux(tagged, confirmed, w_t40);
+            let t1_slot = mux(tagged, stamp_slot, ix);
+            let t1_value = mux(tagged, completion.slice::<0, 64>(), t1p);
             let tm_we = w_arm | w_fire | fail | w_t40;
             let tm_fire = (now_t.zext::<96>() << 64u32) | tm.slice::<0, 64>().zext::<96>();
             let tm_fail = (tm.slice::<32, 64>().zext::<96>() << 32u32) | now_t.zext::<96>();
@@ -1058,14 +1101,17 @@ impl<const TAGGED: bool, C: ConfigSet>
                 cmac & take_b & Bit::from(pos == 48u8) ? cmac_wire_id: data,
                 cmac & take_b & Bit::from(pos >= 52u8) & Bit::from(pos < 68u8) ?
                     cmac_wire_tag: (self.cmac_wire_tag.get() << 32u32) | data.zext::<128>(),
-                take_b & Bit::from(pos == 0) ? rx_t1: t1s,
+                tagged ? awaiting_tx: (pending & !retire) | armed,
+                take_m ? stamp_wait: U::<5>::from(0u8),
+                wait_tx ? stamp_wait: self.stamp_wait.get() + 1u8,
+                is_rx | wait_tx | is_verify_done ? { rx_t1: t1s, rx_confirmed: !tx_pending },
                 take_b & Bit::from(pos < 16) ? hdr: (hdr << 32u32) | data.zext::<128>(),
                 take_b & Bit::from(pos >= 24) & Bit::from(pos < 32) ? org: (self.org.get() << 32u32) | d64,
                 take_b & Bit::from(pos >= 32) & Bit::from(pos < 40) ? t2: (t2 << 32u32) | d64,
                 take_b & Bit::from(pos >= 40) & Bit::from(pos < 48) ? t3: (t3 << 32u32) | d64,
                 rx_done ? st: mux(rx_ok, mux(cmac, U::<4>::from(S_VERIFY), U::<4>::from(S_CHK)), U::<4>::from(S_SCAN)),
                 is_verify_done ? st: mux(authenticated, U::<4>::from(S_CHK), U::<4>::from(S_SCAN)),
-                is_chk ? {
+                is_chk & !wait_tx ? {
                     kr: auth & k_rate,
                     kd: auth & k_deny,
                     st: mux(auth, mux(unusable, U::<4>::from(S_MISS), U::<4>::from(S_C2)), U::<4>::from(S_SCAN)),
@@ -1117,9 +1163,9 @@ impl<const TAGGED: bool, C: ConfigSet>
                 w_sent ? st: U::<4>::from(S_SCAN),
                 fl_we ? m_fl.at(ix): fl_wd,
                 tm_we ? m_tm.at(ix): tm_wd,
-                w_t40 ? m_t1.at(ix): t1p,
+                write_t1 ? m_t1.at(t1_slot): t1_value,
                 w_t40 ? request_epoch.at(ix): self.t1_epoch.get().zext::<1>(),
-                w_t40 ? m_org.at(ix): nonce_lo,
+                w_t40 ? m_org.at(ix): nonce,
                 // Per-slot KoD state: cleared when the slot is disabled.
                 w_dis & ix0 ? { kx0: U::<4>::from(0u8), dd0: Bit::Zero },
                 w_dis & ix1 ? { kx1: U::<4>::from(0u8), dd1: Bit::Zero },

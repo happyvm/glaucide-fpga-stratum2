@@ -226,4 +226,22 @@ Effet attendu : la capacité totale passe à 4 096 × 8 = 32 768 réponses/s (�
 
 Le hash multiply-shift répartit mal les adresses consécutives pour certains secrets (jeu Test : 1 498 buckets pour 3 000 sources). Correctif : `ntp_server::rl_secret_ok` (const fn) rejette à la compilation, via `config::Checks`, tout `RATE_SECRET` qui n'utilise pas ≥ ~90 % des buckets attendus pour des progressions d'adresses (pas 1, 2, 256, 65536). `tools/gen_rate_secret.py` choisit/vérifie un secret (≈ 4 sur 10 passent). Secrets Board et Test remplacés.
 
-Tests ajoutés après ntpperf/chrony : `seconds_counter_and_era_wraparound` (le compteur de secondes 16 bits du limiteur et le passage d'ère NTP de 2036 : la fenêtre se renouvelle, T3 suit l'horloge ; T3 est ramené à T2 si T2 est juste avant le passage et T3 juste après, erreur de l'ordre de la durée de réponse, sans conséquence), `ipv6_prefix_progressions_spread` (progressions de préfixes /64 IPv6, même exigence que N1), scénario chrony `sync-loss`.
+### Fenêtres du limiteur et changement d’ère NTP
+
+Le limiteur conserve désormais les 32 bits de la seconde NTP et 16 bits de
+compteur par entrée (4 096 × 48 bits). Une source de retour après 65 536 s
+ne récupère plus un quota épuisé. Les seuils de réponse et de KoD restent
+inchangés. Les tests `seconds_counter_and_era_wraparound` et
+`inactive_source_recovers_quota_when_the_same_low_seconds_recur`
+couvrent ce cas.
+
+La comparaison de T3 à T2 et le calcul des âges utilisent une différence
+modulaire signée sur 64 bits pour les intervalles inférieurs à une
+demi-ère. Une réponse à cheval sur le changement d’ère conserve son T3
+dans la nouvelle ère. Un vrai recul de l’horloge compte pour un âge nul.
+Sans nouvelle sélection, l’état publié passe à LI 3 et stratum 16 dès que
+l’âge dépasse 1 024 s, y compris au passage de 2036.
+
+Les autres contrôles après ntpperf et chrony incluent
+`ipv6_prefix_progressions_spread` (préfixes /64 IPv6, même exigence que N1)
+et le scénario chrony `sync-loss`.

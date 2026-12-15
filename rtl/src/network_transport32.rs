@@ -9,7 +9,7 @@
 use crate::rx_path::{CreditCdc, EventCdc, RxEgress, RxIngress};
 use crate::stream::{FrameByte, Ts};
 use crate::stream32::{FrameWord32, Pack32, Unpack32};
-use crate::tx_words32::TxWords32G;
+use crate::tx_words32::{TxCompletion, TxWords32G};
 use txhdl::comp::trace::Traceable;
 use txhdl::comp::{chan, join2, Clock, In, Rx, Tx, Unit};
 use txhdl::netlist::{Lower, Port};
@@ -138,9 +138,37 @@ impl<R: Clock, S: Clock>
     }
 }
 
+/// Preserve the timestamp-only interface of the byte transport.
+#[derive(Trace)]
+pub struct StampOnly<S: Clock> {
+    clock: std::marker::PhantomData<S>,
+}
+
+impl<S: Clock> Default for StampOnly<S> {
+    fn default() -> Self {
+        Self { clock: std::marker::PhantomData }
+    }
+}
+
+#[lower]
+impl<S: Clock> Unit<Rx<TxCompletion, S>, Tx<Ts, S>> for StampOnly<S> {
+    async fn run(&mut self, input: Rx<TxCompletion, S>, stamps: Tx<Ts, S>) {
+        loop {
+            S::rising().await;
+            let fire = stamps.ready() & Bit::from(input.peek().is_some());
+            let event = input.head();
+            if fire.to_bool() {
+                stamps.send(event.stamp);
+            }
+            let _ = input.recv_if(fire);
+        }
+    }
+}
+
 #[derive(Trace)]
 pub struct TxTransport32<S: Clock, C: Clock> {
     pub pack: Pack32<S>,
+    pub stamp_only: StampOnly<S>,
     pub store: TxWords32G<10, 1024, 11, S, C>,
     pub unpack: Unpack32<C>,
 }
@@ -148,6 +176,7 @@ impl<S: Clock, C: Clock> Default for TxTransport32<S, C> {
     fn default() -> Self {
         Self {
             pack: Default::default(),
+            stamp_only: Default::default(),
             store: Default::default(),
             unpack: Default::default(),
         }
@@ -165,11 +194,12 @@ impl<S: Clock, C: Clock>
     ) {
         let (wtx, wrx) = chan::<FrameWord32, S>();
         let (rtx, rrx) = chan::<FrameWord32, C>();
+        let (ct, cr) = chan::<TxCompletion, S>();
         join2(
             self.pack.run(frames, wtx),
             join2(
-                self.store.run((wrx, time, sfd, underrun), (stamps, rtx)),
-                self.unpack.run(rrx, out),
+                self.store.run((wrx, time, sfd, underrun), (ct, rtx)),
+                join2(self.unpack.run(rrx, out), self.stamp_only.run(cr, stamps)),
             ),
         )
         .await;

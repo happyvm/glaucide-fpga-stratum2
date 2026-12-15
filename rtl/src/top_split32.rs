@@ -41,6 +41,7 @@ use crate::ntp_types::Sample;
 use crate::split_clock::{ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed};
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
+use crate::tx_words32::TxCompletion;
 use crate::top::TopCore;
 use crate::top_client::ClockSource;
 use txhdl::comp::DefaultClock as Fast;
@@ -88,13 +89,13 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub ipv6_tx: Ipv6Tx,
     pub tx_arb: TxArbOf,
     pub eth_tx: EthTx,
-    pub tx_path: TxNative32<Fast, T, 128>,
+    pub tx_path: TxNative32<Fast, T, true>,
     pub cfg: Config<C>,
     pub clock: K,
     pub sync: SlowDiscipline<C>,
     pub idle_h3: Idle<EthHdr>,
     pub idle_p3: Idle<FrameWord32>,
-    pub stamp_tx_cross: Cross<U<128>, Fast, DefaultClock>,
+    pub stamp_tx_cross: Cross<TxCompletion, Fast, DefaultClock>,
     pub stamp_input: TxStampInput,
 }
 
@@ -315,9 +316,11 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (eh_tx, eh_rx) = chan::<EthHdr, DefaultClock>();
         let (ep_tx, ep_rx) = chan::<FrameWord32, DefaultClock>();
         let (ef_tx, ef_rx) = chan::<FrameWord32, DefaultClock>();
-        let (st_tx, st_rx) = chan::<U<128>, Fast>();
-        let (net_st_tx, net_st_rx) = chan::<U<128>, DefaultClock>();
+        let (st_tx, st_rx) = chan::<TxCompletion, Fast>();
+        let (net_st_tx, net_st_rx) = chan::<TxCompletion, DefaultClock>();
         let (tx_stamp_o, tx_stamp) = signal::<U<128>, DefaultClock>();
+        let client_stamp = tx_stamp.clone();
+        let (client_present_o, client_present) = signal::<Bit, DefaultClock>();
         let (stamp_present_o, stamp_present) = signal::<Bit, DefaultClock>();
 
         // Address resolution and client outputs.
@@ -554,6 +557,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                         cp_rx,
                                         lr_rx,
                                         ndr_rx,
+                                        client_stamp,
+                                        client_present,
                                     ),
                                     (
                                         lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx, cq6_tx,
@@ -611,7 +616,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 self.idle_p3.run((), p3_tx),
                                 join2(
                                     self.stamp_tx_cross.run(st_rx, net_st_tx),
-                                    self.stamp_input.run(net_st_rx, (tx_stamp_o, stamp_present_o)),
+                                    self.stamp_input.run(net_st_rx, (tx_stamp_o, stamp_present_o, client_present_o)),
                                 ),
                             ),
                         ),

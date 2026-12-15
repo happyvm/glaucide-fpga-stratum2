@@ -1122,7 +1122,7 @@ fn leak_rate_over_the_limit() {
     assert_eq!(outs.len(), 8);
 }
 
-/// Long-running device: the limiter keeps the low 16 bits of the NTP seconds, which wrap
+/// Long-running device: the low 16 bits of the NTP seconds wrap
 /// every 18 h 12 min, and the NTP seconds themselves wrap at the end of era 0
 /// (2036-02-07). Across both boundaries the window must still roll over (a source that
 /// used its allowance gets a fresh one, one that has not is not penalised), and the
@@ -1131,20 +1131,20 @@ fn leak_rate_over_the_limit() {
 fn seconds_counter_and_era_wraparound() {
     let base = Cfg { rate_limit: 3, tx_latency: 0x1234, ..vcfg() };
     let a = 0xC000_0202u128;
-    let mk = |n: usize, tag: u16| -> Vec<Req> {
+    let mk = |n: usize, tag: u16, before: u64| -> Vec<Req> {
         (0..n)
             .map(|i| {
                 let mut r = req4(ntp_req(0x23, 6, (tag as u64) << 16 | i as u64, 0), tag + i as u16);
                 r.src = a;
-                r.rx_ts = 0; // T3 is clamped to T2: keep T2 out of the way
+                r.rx_ts = before << 32; // T2 immediately before the boundary
                 r
             })
             .collect()
     };
     // Second boundaries to cross: low 16 bits 0xFFFF -> 0x0000 (inside an era) and the era
     // boundary 0xFFFF_FFFF -> 0 (which is also a 16-bit wrap).
-    for (before, after) in [(0xECC5_FFFFu64, 0xECC6_0000u64), (0xFFFF_FFFFu64, 0u64), (0x0001_FFFEu64, 0x0001_FFFFu64)] {
-        let reqs = mk(10, 100);
+    for (before, after) in [(0xECC5_1234u64, 0xECC6_1234u64), (0xECC5_FFFFu64, 0xECC6_0000u64), (0xFFFF_FFFFu64, 0u64), (0x0001_FFFEu64, 0x0001_FFFFu64)] {
+        let reqs = mk(10, 100, before);
         let n = cycles_for(&reqs, 0, 1);
         let cut = 400;
         let roll = move |t: usize| (((if t < cut { before } else { after }) as u128) << 32) << 32;

@@ -37,7 +37,7 @@ class RootDistTest(unittest.TestCase):
         self.assertAlmostEqual(phi / S, 1000.0 * sel.PHI_Q32 / S, delta=2e-9)
         # A clock before t4 does not age; ageing saturates.
         self.assertEqual(sel.root_dist(p, p.t4 - 1), BASE)
-        big = sel.root_dist(st(0, t4=0, delay=0, disp=0, jitter=0), sel.M64)
+        big = sel.root_dist(st(0, t4=0, delay=0, disp=0, jitter=0), (1 << 63) - 1)
         self.assertEqual(big, BASE + (((sel.AGE_MAX >> 16) * sel.PHI_Q32) >> 16))
 
     def test_saturation(self):

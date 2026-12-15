@@ -62,6 +62,15 @@ class SyncTest(unittest.TestCase):
         self.assertFalse(sync.outputs(st, edge + 1, True, 0xE8, REFS)[0].synced)
         self.assertFalse(sync.outputs(st, NOW, False, 0xE8, REFS)[0].synced)
 
+    def test_timeout_and_age_across_era(self):
+        start = (1 << 64) - (2 << 32)
+        st = sync.pop(State(), sel(t4=start), start)
+        edge = (start + sync.SYNC_TIMEOUT_Q32) & sync.M64
+        self.assertTrue(sync.fresh(st, edge))
+        self.assertFalse(sync.fresh(st, edge + 1))
+        self.assertEqual(sync.elapsed(8 << 32, start), 10 << 32)
+        self.assertEqual(sync.elapsed(start, 8 << 32), 0)
+
     def test_dispersion_growth_literals(self):
         # Literals reused by rtl/tests/sync_state.rs.
         s = sel(jitter=0x0000_0000_0020_0000, t4=NOW)

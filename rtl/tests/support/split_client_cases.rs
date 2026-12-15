@@ -546,6 +546,11 @@ fn diff_ns(a: u64, b: u64) -> f64 {
 struct TimeLog(Vec<(u64, u128, u128)>);
 
 impl TimeLog {
+    fn confirmed_t1(&self, t1: u64) -> u64 {
+        // The TX store subtracts its capture bias in physical units.
+        self.unwarp(t1, 0u64.wrapping_sub(ntp_fpga::tx_words32::TX_STAMP_BIAS))
+    }
+
     /// The real-time equivalent of a transmit timestamp `ts = (time >> 32) +
     /// k` computed in some cycle: the cycle is found by its warped time, the
     /// timestamp recomputed from its real accumulator.
@@ -576,6 +581,8 @@ struct Probes {
     acc: Reg<U<96>>,
     warp: Option<Reg<U<96>>>,
     m_fl: txhdl::comp::Mem<U<11>, 4, ntp_fpga::clocks::ClkNet50>,
+    awaiting_tx: Reg<U<4>, ntp_fpga::clocks::ClkNet50>,
+    m_org: txhdl::comp::Mem<U<64>, 4, ntp_fpga::clocks::ClkNet50>,
     m_t1: txhdl::comp::Mem<U<64>, 4, ntp_fpga::clocks::ClkNet50>,
     rid0: Reg<U<32>, ntp_fpga::clocks::ClkSync25>,
     rid1: Reg<U<32>, ntp_fpga::clocks::ClkSync25>,
@@ -621,6 +628,8 @@ fn probes<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(c: &CoreW<R, T, C, K>)
         acc,
         warp,
         m_fl: c.client.m_fl.clone(),
+        m_org: c.client.m_org.clone(),
+        awaiting_tx: c.client.awaiting_tx.clone(),
         m_t1: c.client.m_t1.clone(),
         rid0: c.sync.engine.selection.rid0.clone(),
         rid1: c.sync.engine.selection.rid1.clone(),
@@ -858,9 +867,7 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64) -> (u64, u64) {
 /// client requests are out. Returns them (IPv4, IPv6) and the resolution
 /// frames seen.
 ///
-/// The NS is answered only once the IPv4 request is out, so that the two
-/// requests do not leave back to back (the second one would wait for the
-/// first on the wire and carry that wait in its T1).
+/// Send the NA only after the IPv4 poll, for a repeatable idle-link baseline.
 fn startup<F: Future<Output = ()>>(b: &mut Pins<F>) -> (TxFrame, TxFrame, Vec<TxFrame>) {
     let (mut r4, mut r6, mut res) = (None::<TxFrame>, None, vec![]);
     let mut ns_seen = false;
@@ -890,6 +897,9 @@ fn startup<F: Future<Output = ()>>(b: &mut Pins<F>) -> (TxFrame, TxFrame, Vec<Tx
             k => panic!("unexpected frame {k:?}: {}", hex(&f.bytes)),
         }
     }
+    // Resolve the final frame and cross from 100 MHz to the network.
+    assert!(b.run(100).is_empty());
+    assert_eq!(b.p.awaiting_tx.get().raw(), 0);
     (r4.unwrap(), r6.unwrap(), res)
 }
 
@@ -899,7 +909,7 @@ fn startup<F: Future<Output = ()>>(b: &mut Pins<F>) -> (TxFrame, TxFrame, Vec<Tx
 /// 123 -> 123, valid IPv4 header and UDP checksums, destination MAC learnt
 /// from the ARP reply / NA, source = our link-local address for the
 /// link-local upstream), Transmit Timestamp = the Origin nonce (the
-/// seconds of the T1 the client stored, a random fraction: F3), T1
+/// predicted seconds and a random fraction: F3), T1
 /// consistent with the SFD on `txd`.
 #[test]
 fn startup_resolves_and_sends_requests() {
@@ -951,18 +961,11 @@ fn startup_resolves_and_sends_requests() {
             &want,
             if v6 { "IPv6 request" } else { "IPv4 request" },
         );
-        // F3: the Transmit Timestamp sent is the Origin nonce (T1's seconds,
-        // a random fraction from the entropy unit); T1 is kept in `m_t1`.
         let t1 = b.p.m_t1.read(slot).raw() as u64;
-        assert_eq!(sent >> 32, t1 >> 32, "nonce seconds = stored T1 seconds");
+        assert_eq!(sent, b.p.m_org.read(slot).raw() as u64);
         assert_ne!(sent, t1, "the nonce is not the clock reading");
         assert!(b.p.out(slot), "request outstanding");
-        let k = if v6 {
-            CLIENT_TX_LATENCY_V6
-        } else {
-            CLIENT_TX_LATENCY_V4
-        };
-        let e = diff_ns(b.times.unwarp(t1, k), ntp_at(f.sfd_tick));
+        let e = diff_ns(b.times.confirmed_t1(t1), ntp_at(f.sfd_tick));
         println!("slot {slot}: T1 - tx SFD = {e:+.1} ns (real time, MII at the clk_sys rate)");
         assert!(e.abs() < 2000.0, "T1 implausible ({e} ns)");
     }
@@ -1555,6 +1558,24 @@ fn clocks_with_keys<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
             if n > seen {
                 let (f, t) = log.borrow()[seen].clone();
                 seen = n;
+                // The last nibble precedes the underrun guard and the
+                // completion CDC. Wait for this poll only. SFD and ingress
+                // still advance at their original physical clock rates.
+                if let Kind::Req(v6, nonce) = kind(&f) {
+                    let slot = C::UPSTREAM.iter().enumerate()
+                        .find(|(i, (family, _, enabled))| *enabled && *family == v6
+                            && p.m_org.read(*i).raw() as u64 == nonce)
+                        .map(|(i, _)| i).expect("outgoing nonce has a peer");
+                    let limit = now() + 512;
+                    while p.awaiting_tx.get().bit(slot).to_bool() {
+                        assert!(now() < limit, "missing TX completion for slot {slot}");
+                        if (now() - t0) % 2 == 0 {
+                            let (acc, w) = p.time();
+                            times.0.push((now() - t0, acc, w));
+                        }
+                        sim.step();
+                    }
+                }
                 let (more, stop) = react(&f, t - t0, &times, &p);
                 if stop {
                     // End on a clk_sys edge: the next run starts there.
@@ -1614,18 +1635,13 @@ fn t1_through_core<C: ConfigSet, R: Clock, T: Clock>() -> f64 {
             Kind::ArpReq(ip) if ip == UP4 => more.push((arp_reply(UP4, UP4_MAC), 12)),
             Kind::Ns(t) if t == UP6 => more.push((na(UP6, UP6_MAC), 12)),
             Kind::Req(v6, sent) => {
-                let (k, want) = if v6 {
-                    (CLIENT_TX_LATENCY_V6, want_req6(sent))
-                } else {
-                    (CLIENT_TX_LATENCY_V4, want_req4(sent))
-                };
+                let want = if v6 { want_req6(sent) } else { want_req4(sent) };
                 assert_eq!(f, &want[..], "request bytes");
                 // The clock reading T1 (CliCfg4: slot 0, CliCfg6: slot 1);
                 // the Transmit Timestamp sent is the Origin nonce (F3).
                 let t1 = p.m_t1.read(if v6 { 1usize } else { 0 }).raw() as u64;
-                assert_eq!(sent >> 32, t1 >> 32, "nonce seconds = T1 seconds");
                 assert!(idle, "the request found the transmit path idle");
-                let x = diff_ns(times.unwarp(t1, k), ntp_at(sfd));
+                let x = diff_ns(times.confirmed_t1(t1), ntp_at(sfd));
                 let fam = if v6 { "IPv6" } else { "IPv4" };
                 println!("{}/{} {fam}: T1 - tx SFD = {x:+.1} ns", R::NAME, T::NAME);
                 e = Some(x);
@@ -1643,9 +1659,7 @@ fn t1_through_core<C: ConfigSet, R: Clock, T: Clock>() -> f64 {
 /// samples five of these phases, -10..+10 ns).
 const T3_WINDOW: (f64, f64) = (-25.5, 10.5);
 
-/// The client's T1 at 25 MHz MII, eight transmit phases, both families: in
-/// the server's T3 window, so the route's K constants apply unchanged to the
-/// client's path (same number of channel stages).
+/// The confirmed T1 across all eight MII phases and both address families.
 #[test]
 fn client_t1_error_at_mii_granularity() {
     let mut all = vec![];

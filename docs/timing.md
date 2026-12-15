@@ -1,5 +1,47 @@
 # Analyse temporelle et placements-routages FPGA
 
+## T1 confirmé et passage d’ère, 15 décembre 2026
+
+Vivado 2026.1 a routé le profil de débogage Arty A7-100T
+(`xc7a100tcsg324-1`) avec le [serveur mixte](server-cmac.md), 1 024 clés
+de test, `xleave` et un amont ACOnet sans CMAC. Le script
+[`bringup_debug.tcl`](../tools/vivado/bringup_debug.tcl) impose 50 ps
+d’incertitude de hold sur les trois horloges internes. Les marges
+ci-dessous incluent cette incertitude.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,613 ns | +11 ps |
+| Réseau, 50 MHz | +4,198 ns | +8 ps |
+| Synchronisation, 25 MHz | +18,473 ns | +34 ps |
+| Ensemble du design, traversées incluses | **+1,434 ns** | **+8 ps** |
+
+La marge de setup minimale se trouve sur la distribution du reset
+de 100 à 50 MHz. La marge de hold minimale se trouve sur le canal
+`rm_chan` à 50 MHz. Les 114 751 points contrôlés respectent les
+contraintes de setup et de hold. Vivado ne signale aucun point interne
+sans contrainte et les 67 123 connexions à router sont toutes routées.
+
+Les quatre groupes de traversées MII asynchrones restent signalés par
+Vivado. Le rapport CDC classe leurs 63 points comme sûrs et ne relève
+aucune traversée dangereuse ou inconnue. Les neuf avertissements DRC
+déjà présents sur `cbf2045` concernent les registres des DSP (8) et les
+propriétés de tension de configuration (1).
+
+| Ressource | `cbf2045` | Avec T1 confirmé et les trois corrections |
+|---|---:|---:|
+| LUT | 36 578 | 36 728 |
+| Bascules | 40 040 | 40 318 |
+| Blocs RAM de 36 Kib équivalents | 15,5 | 17 |
+| DSP | 4 | 4 |
+
+Le limiteur utilise les 32 bits des secondes. Le profil occupe 57,93 %
+des LUT et 86,56 % des slices. Les essais du client amont avec CMAC ont
+été réalisés en simulation IPv4 et IPv6. Ce placement ne mesure pas
+cette variante.
+
+## Études antérieures
+
 L'[audit du cœur 32 bits à trois horloges](audit-fpga.md) classe les pistes
 par priorité et détaille les preuves, les synthèses isolées et les chemins
 critiques de 14 placements.
@@ -9,9 +51,9 @@ atteint les trois cibles sur le cœur et réduit les ressources de synthèse.
 Les sections suivantes conservent les résultats historiques.
 
 Cible : Arty A7-100T, `xc7a100tcsg324-1` (vitesse -1), `clk_sys` = 100 MHz (10 ns), horloges MII
-`clk_rx` / `clk_tx` = 25 MHz (40 ns). **Vivado n'est pas disponible ici** : ce document ne remplace
-pas le rapport de timing de Vivado (`tools/vivado/build.tcl`, rapports `report_timing_summary`), il
-repère les chemins longs par la structure de la netlist et décrit ce qui a été raccourci.
+`clk_rx` / `clk_tx` = 25 MHz (40 ns). Les études initiales ci-dessous
+repèrent les chemins longs par la structure de la netlist et décrivent
+ce qui a été raccourci avant la disponibilité de Vivado.
 
 ## Étude Forencich / Netnod / Taxi : essai non retenu
 

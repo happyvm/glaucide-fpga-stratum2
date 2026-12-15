@@ -6,7 +6,7 @@ use crate::rx_path::{
 };
 use crate::stream::{FrameByte, Ts};
 use crate::stream32::{word_bytes, FrameWord32, Pack32, Unpack32};
-use crate::tx_words32::TxWords32G;
+use crate::tx_words32::{TxCompletion, TxWords32G};
 use txhdl::comp::{chan, join2, mux, Clock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{assume, check, cover, lower, with, Trace};
@@ -223,11 +223,11 @@ impl<R: Clock, S: Clock>
     }
 }
 #[derive(Trace)]
-pub struct TxNative32<S: Clock, T: Clock, const W: usize = 64> {
-    pub store: TxWords32G<10, 1024, 11, S, T, W>,
+pub struct TxNative32<S: Clock, T: Clock, const TAGGED: bool = false> {
+    pub store: TxWords32G<10, 1024, 11, S, T, TAGGED>,
     pub unpack: Unpack32<T>,
 }
-impl<S: Clock, T: Clock, const W: usize> Default for TxNative32<S, T, W> {
+impl<S: Clock, T: Clock, const TAGGED: bool> Default for TxNative32<S, T, TAGGED> {
     fn default() -> Self {
         Self {
             store: Default::default(),
@@ -236,14 +236,14 @@ impl<S: Clock, T: Clock, const W: usize> Default for TxNative32<S, T, W> {
     }
 }
 #[lower]
-impl<S: Clock, T: Clock, const W: usize>
-    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<U<W>, S>, Tx<FrameByte, T>)>
-    for TxNative32<S, T, W>
+impl<S: Clock, T: Clock, const TAGGED: bool>
+    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<TxCompletion, S>, Tx<FrameByte, T>)>
+    for TxNative32<S, T, TAGGED>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>),
-        (stamps, out): (Tx<U<W>, S>, Tx<FrameByte, T>),
+        (stamps, out): (Tx<TxCompletion, S>, Tx<FrameByte, T>),
     ) {
         let (wt, wr) = chan::<FrameWord32, T>();
         join2(

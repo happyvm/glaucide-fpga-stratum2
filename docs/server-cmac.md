@@ -48,3 +48,28 @@ Le test `server_xleave_uses_confirmed_tx_sfd_under_icmp_load` contrôle ce
 T3 par rapport au SFD MII de la réponse précédente, sous rafale ICMP avec
 et sans CMAC. Le test `server_t3_error_during_mixed_icmp_burst_at_mii_100mbit`
 mesure l’écart du mode classique par rapport au SFD de la réponse courante.
+
+## T1 des requêtes vers l’amont
+
+Sur le cœur 32 bits à horloges séparées, le client utilise le SFD TX de
+sa propre requête pour calculer le délai et le décalage. Le port MII
+signale le départ, puis la logique TX confirme l’horodatage après la fin
+de l’émission. Le client conserve séparément les 64 bits du nonce envoyé
+pour vérifier le champ Origin, même si la file TX a fait franchir une
+seconde ou une limite d’ère. L’amont peut répondre en mode NTP classique.
+
+Une confirmation doit correspondre à un seul des quatre sondages en attente.
+Si la réponse est déjà prête, le client attend au plus 31 cycles réseau
+(620 ns à 50 MHz) pour obtenir T1. Sans confirmation, il écarte cette
+réponse et laisse le sondage ouvert jusqu’à son échéance. Une trame
+interrompue ne fournit aucun T1. Le profil à horloge unique conserve
+l’estimation de départ.
+
+Le test `client_t1_uses_confirmed_sfd_during_icmp_bursts` contrôle les
+requêtes IPv4 et IPv6 avec et sans CMAC sur le modèle MII à 100 Mbit/s.
+Deux paires de phases et un ou deux grands échos ICMP donnent 16 mesures.
+Avec l’estimation, l’écart entre T1 et le SFD observé allait de −98,77
+à −67,62 µs. Avec la confirmation, il se situe entre **+4,89 et +5,12 ns**. Le test exige
+une erreur absolue au plus égale à 45 ns. Ces chiffres mesurent le départ
+à l’interface MII en simulation. La précision de l’horloge asservie sur
+carte reste à mesurer.

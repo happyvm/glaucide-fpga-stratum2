@@ -75,7 +75,7 @@ pub struct ArtyCoreClientNative32<R: Clock, T: Clock, C: ConfigSet, K: ClockSour
     pub sync: ClientSync<C>,
     pub idle_h3: Idle<EthHdr>,
     pub idle_p3: Idle<FrameWord32>,
-    pub drain_stamps: crate::top::Drain<Ts>,
+    pub drain_stamps: crate::top::Drain<crate::tx_words32::TxCompletion>,
 }
 
 impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default
@@ -279,7 +279,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (eh_tx, eh_rx) = chan::<EthHdr, DefaultClock>();
         let (ep_tx, ep_rx) = chan::<FrameWord32, DefaultClock>();
         let (ef_tx, ef_rx) = chan::<FrameWord32, DefaultClock>();
-        let (st_tx, st_rx) = chan::<Ts, DefaultClock>();
+        let (st_tx, st_rx) = chan::<crate::tx_words32::TxCompletion, DefaultClock>();
 
         // Address resolution and client outputs.
         let (res_tx, res_rx) = chan::<U<32>, DefaultClock>();
@@ -494,6 +494,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                     cp_rx,
                                     lr_rx,
                                     ndr_rx,
+                                    tie(U::<128>::from(0u8)), tie(Bit::Zero),
                                 ),
                                 (
                                     lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx, cq6_tx,

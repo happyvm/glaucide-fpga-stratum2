@@ -17,7 +17,7 @@ Each event (one PeerStat, plus our clock `now`) replaces the stored PeerStat of
 its peer and recomputes everything below over the 4 stored peers.
 
 1. Root distance (A.5.5.2 `root_dist`), per stored peer, exact integers:
-     age  = now - t4 if now >= t4 (unsigned) else 0;  age = min(age, 2^50 - 1)
+     age  = max(s64(now - t4), 0);  age = min(age, 2^50 - 1)
      phi  = ((age >> 16) * PHI_Q32) >> 16                  (PHI * age, floor twice)
      half = max(MINDISP_Q32, (root_delay << 16) + delay) >> 1
      rd   = half + (root_disp << 16) + disp + jitter + phi + RHO_Q32
@@ -139,7 +139,7 @@ SEL_FIELDS = [f.name for f in fields(Selected)]
 
 
 def root_dist(p, now):
-    age = (now - p.t4) if now >= p.t4 else 0
+    age = max(s64(now - p.t4), 0)
     age = min(age, AGE_MAX)
     phi = ((age >> 16) * PHI_Q32) >> 16
     half = max(MINDISP_Q32, (p.root_delay << 16) + p.delay) >> 1
@@ -309,7 +309,7 @@ def float_select(peers, now, prev_sys):
             th.append(0.0)
             jit.append(0.0)
             continue
-        age = (now - p.t4) / Q if now >= p.t4 else 0.0
+        age = max(s64(now - p.t4), 0) / Q
         age = min(age, AGE_MAX / Q)
         r = (
             max(0.01, p.root_delay / 65536.0 + p.delay / Q) / 2
@@ -450,7 +450,11 @@ def directed():
     sc.append(("ageing", [(T0, d0), (T0 + 30000 * S, st(1, 0.01, t4=T0 + 30000 * S)),
                           (T0 + 40000 * S, st(1, 0.01, t4=T0 + 40000 * S)),
                           (T0 - 5 * S, st(1, 0.01, t4=T0))]))
-    sc.append(("age_clamp", [(M64 - 1, st(1, 0.02)), (u64(-1), st(1, 0.02, t4=0))]))
+    # Stay inside the forward half-era when testing age saturation.
+    sc.append(("age_clamp", [(M64 - 1, st(1, 0.02)), (M64, st(1, 0.02, t4=1 << 63))]))
+    sc.append(("age_era_wrap", [(M64, st(1, 0.02, t4=0)),
+                                (10 * S, st(1, 0.02, t4=u64(-2 * S))),
+                                (100000 * S, st(1, 0.02, t4=u64(-2 * S)))]))
     # Extremes of the offset range.
     sc.append(("offset_max", [(now, st(0, off=(1 << 63) - 1))]))
     sc.append(("offset_min", [(now, st(0, off=-(1 << 63)))]))

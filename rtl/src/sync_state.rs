@@ -39,9 +39,9 @@
 //!
 //! # Synchronised iff `ok`
 //!
-//! `ok = v & servo_synced & fresh`, with `fresh = (now < upd) |
-//! (now - upd <= SYNC_TIMEOUT_S << 32)`, `now = time >> 32` (64-bit,
-//! unsigned; `now < upd`, i.e. the clock was stepped back, counts as age 0).
+//! Freshness requires an elapsed time of at most SYNC_TIMEOUT_S since
+//! the last update. A signed modular difference crosses an NTP era
+//! boundary correctly and treats a backward step as zero age.
 //! [`SYNC_TIMEOUT_S`] = 1024 s (ntpd's NTP_MAXAGE order of magnitude). The
 //! age is measured from `upd`, the time the `Selected` was popped, not from
 //! `Selected.t4`. A non-usable `Selected` (invalid, stratum 0, 15, 16...)
@@ -343,9 +343,9 @@ impl<const TAGGED: bool>
             // ---------------------------------------------- stage 1
             let t4 = self.t4.get();
             let upd = self.upd.get();
-            let age = mux(Bit::from(now >= t4), now - t4, U::<64>::from(0u64));
+            let age = crate::ntp_types::elapsed(now, t4);
             let fresh =
-                Bit::from(now < upd) | Bit::from(now - upd <= U::<64>::from(SYNC_TIMEOUT_Q32));
+                Bit::from(crate::ntp_types::elapsed(now, upd) <= U::<64>::from(SYNC_TIMEOUT_Q32));
             let ok1 = self.v.get() & servo_synced.get() & fresh & in_epoch;
             let jit = self.jit.get();
             let floor = prec_floor(precision.get());
@@ -386,7 +386,7 @@ impl<const TAGGED: bool>
             let ms_upd = self.ms_upd.get();
             let ms_t4 = self.ms_t4.get();
             let m_stale =
-                Bit::from(now >= ms_upd) & Bit::from(now - ms_upd > U::<64>::from(1024u64 << 32));
+                !(now - ms_upd).bit(63) & Bit::from(now - ms_upd > U::<64>::from(1024u64 << 32));
             let e_ok = ms_v & servo_synced.get() & !m_stale & in_epoch;
             let mp = self.ms_peer.get();
             let e_rid = mux(
@@ -426,7 +426,7 @@ impl<const TAGGED: bool>
                 self.ms_jit.get(),
             );
             let m_dj = self.ms_disp.get().zext::<65>() + m_j.zext::<65>();
-            let m_age = mux(Bit::from(now < ms_t4), U::<64>::from(0u8), now - ms_t4);
+            let m_age = mux((now - ms_t4).bit(63), U::<64>::from(0u8), now - ms_t4);
             // PHI * age as PHI * age[63:32] * 2^32 + PHI * age[31:0] (PHI written out: 15 ppm in
             // 2^-32) of the stage 1 age (checked equal to the expected age `x1_age`: the same operand
             // as the design, or the solver would have to prove two multipliers equal), then the sum.

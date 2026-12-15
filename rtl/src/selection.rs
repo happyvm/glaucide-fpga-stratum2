@@ -44,7 +44,7 @@
 //! For each stored peer `i` (in the event, with `now_r`):
 //!
 //! 1. **Root distance** (A.5.5.2 `root_dist`), at most 67 bits wide inside:
-//!    * `age = now_r − t4` if `now_r ≥ t4` (unsigned) else 0, then
+//!    * `age = now_r − t4` if the modular difference is nonnegative, else 0, then
 //!      `age = min(age, 2^50 − 1)` ([`AGE_MAX`], 2^18 s);
 //!    * `phi = ((age >> 16) × PHI_Q32) >> 16` (two floors; PHI_Q32 = 64425,
 //!      15 ppm, from `ntp_types`);
@@ -569,7 +569,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.t42.get(),
                 self.t43.get(),
             );
-            let age0 = mux(now_r >= t4i, now_r - t4i, U::<64>::from(0u8));
+            let age0 = crate::ntp_types::elapsed(now_r, t4i);
             let agec = mux(age0 > AGE_MAX, U::<64>::from(AGE_MAX), age0);
             let age16 = (agec >> 16u32).slice::<0, 34>();
             let rdl = pick32(

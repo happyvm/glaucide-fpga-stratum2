@@ -10,6 +10,7 @@ use super::ntp_server::{KOD_RATE, NTP_LEN, NTP_PORT, RNG_WEYL};
 use super::stream::Meta;
 use super::stream32::{word_bytes, FrameWord32};
 use crate::config::{Board, ConfigSet};
+use crate::tx_words32::TxCompletion;
 use crate::ntp_cmac::{next_key, round_column, word, xtime};
 use core::marker::PhantomData;
 use txhdl::types::{Bit, U};
@@ -36,13 +37,15 @@ pub type NtpServer32 = NtpServer32Of<Board>;
 pub struct TxStampInput {}
 
 #[lower]
-impl Unit<Rx<U<128>>, (Out<U<128>>, Out<Bit>)> for TxStampInput {
-    async fn run(&mut self, input: Rx<U<128>>, (output, present): (Out<U<128>>, Out<Bit>)) {
+impl Unit<Rx<TxCompletion>, (Out<U<128>>, Out<Bit>, Out<Bit>)> for TxStampInput {
+    async fn run(&mut self, input: Rx<TxCompletion>, (output, server, client): (Out<U<128>>, Out<Bit>, Out<Bit>)) {
         loop {
             DefaultClock::rising().await;
             let valid = Bit::from(input.peek().is_some());
-            output.set(input.head());
-            present.set(valid);
+            let event = input.head();
+            output.set(event.cookie.concat::<64, 128>(event.stamp));
+            server.set(valid & !event.client);
+            client.set(valid & event.client);
             let _ = input.recv();
         }
     }
@@ -116,11 +119,11 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     /// WAIT adds the read latency explicitly; it never relies on byte reception
     /// hiding32 hash cycles. It cuts the path
     /// `bix` -> table read -> compare -> table write into two.
-    pub rlq: Reg<U<32>>,
-    /// Rate limiter: `{sec[15:0], cnt[15:0]}` per bucket. The registered
+    pub rlq: Reg<U<48>>,
+    /// Rate limiter: `{sec[31:0], cnt[15:0]}` per bucket. The registered
     /// read through `rlq` permits block RAM; keep bitstream zero initialization.
     #[ram_style("block")]
-    pub rl: Mem<U<32>, 4096, DefaultClock>,
+    pub rl: Mem<U<48>, 4096, DefaultClock>,
     /// Key ID 1 maps to slot 0. A zero word marks an unprovisioned slot.
     #[ram_style("block")]
     pub cmac_keys: Mem<U<128>, CMAC_CLIENTS, DefaultClock>,
@@ -470,16 +473,16 @@ impl<C: ConfigSet, const XL: bool>
             let leak_hit = Bit::from(rx_.slice::<24, 16>() < leak_w);
 
             // Rate limiter (cycle L).
-            let sec = now.slice::<64, 16>();
+            let sec = now.slice::<64, 32>();
             let word_rd = self.rl.read(bucket);
             let bucket_word = self.rlq.get();
-            let same = Bit::from(bucket_word.slice::<16, 16>() == sec);
+            let same = Bit::from(bucket_word.slice::<16, 32>() == sec);
             let cnt = mux(same, bucket_word.slice::<0, 16>(), U::<16>::from(0u16));
             let lim = rate_limit.get();
             let unl = Bit::from(lim == U::<16>::from(0u16));
             let allowed = unl | Bit::from(cnt < lim);
             let cnt_n = mux(allowed & !unl, cnt + U::<16>::from(1u16), cnt);
-            let word_n = (sec.zext::<32>() << 16u32) | cnt_n.zext::<32>();
+            let word_n = sec.concat::<16, 48>(cnt_n);
             // Over the limit: a leaked request is answered like an allowed
             // one but not counted (F2).
             let leaked = !allowed & leak_hit;
@@ -567,7 +570,7 @@ impl<C: ConfigSet, const XL: bool>
 
             // ---------------------------------------------------- OUT
             let t3p = self.t3p.get();
-            let basic_t3 = mux(Bit::from(t3p < rx), rx, t3p);
+            let basic_t3 = mux((t3p - rx).bit(63), rx, t3p);
             let distinct_t3 = mux(xl_on & Bit::from(basic_t3 == rx), basic_t3 + 1u8, basic_t3);
             let t3 = mux(kod, org, mux(self.xl_used.get(), self.xl_t3.get(), distinct_t3));
             let at40 = Bit::from(k == 40);

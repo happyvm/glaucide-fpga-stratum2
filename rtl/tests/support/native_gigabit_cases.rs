@@ -1273,7 +1273,6 @@ fn gigabit_receive_timestamp_crosses_ntp_era() {
 }
 
 #[test]
-#[ignore = "the unsigned T3 clamp can freeze a reply at T2 across rollover"]
 fn gigabit_reply_straddling_ntp_era_transmits_in_the_new_era() {
     let (requests, replies) = era_replies();
     let mut first_reply = None;
