@@ -124,6 +124,29 @@ impl Unit<Rx<FrameByte, GigaTx>, (Out<Bit, GigaTx>, Out<Bit, GigaTx>)> for GigaS
 
 const GIGA_ORIGIN: u64 = 0x0102_0304_0000_0000;
 
+fn giga_udp_offset(frame: &[u8]) -> usize {
+    if frame[12..14] == [0x86, 0xdd] {
+        54
+    } else {
+        34
+    }
+}
+
+fn giga_udp_pseudo(frame: &[u8], udp: usize) -> u32 {
+    let addresses = if udp == 54 {
+        &frame[22..54]
+    } else {
+        &frame[26..34]
+    };
+    sum16(0, addresses) + 17 + (frame.len() - udp) as u32
+}
+
+fn giga_set_udp_checksum(frame: &mut [u8]) {
+    let udp = giga_udp_offset(frame);
+    let pseudo = giga_udp_pseudo(frame, udp);
+    udp_csum(pseudo, &mut frame[udp..]);
+}
+
 fn giga_requests(families: &[bool], packets: usize) -> Vec<Vec<u8>> {
     let q4 = exchanges("ntp4_basic.hex").remove(0).0;
     let q6 = exchanges("ntp6_basic.hex").remove(0).0;
@@ -131,18 +154,9 @@ fn giga_requests(families: &[bool], packets: usize) -> Vec<Vec<u8>> {
     for id in 0..packets {
         let v6 = families[id % families.len()];
         let mut q = if v6 { q6.clone() } else { q4.clone() };
-        let u = if v6 { 54 } else { 34 };
+        let u = giga_udp_offset(&q);
         q[u + 8 + 40..u + 8 + 48].copy_from_slice(&(GIGA_ORIGIN + id as u64).to_be_bytes());
-        let mut segment = q[u..].to_vec();
-        segment[6..8].fill(0);
-        let ps = if v6 {
-            sum16(0, &q[22..54])
-        } else {
-            sum16(0, &q[26..34])
-        } + 17
-            + segment.len() as u32;
-        udp_csum(ps, &mut segment);
-        q[u..].copy_from_slice(&segment);
+        giga_set_udp_checksum(&mut q);
         requests.push(q);
     }
     requests
@@ -233,19 +247,25 @@ fn giga_reply<'a>(frame: &'a [u8], requests: &[Vec<u8>]) -> (usize, &'a [u8]) {
     assert_eq!(&body[6..12], &request[..6]);
     assert_eq!(&body[u..u + 2], &request[u + 2..u + 4]);
     assert_eq!(&body[u + 2..u + 4], &request[u..u + 2]);
+    let udp_len = (body.len() - u) as u16;
+    assert_eq!(&body[u + 4..u + 6], &udp_len.to_be_bytes());
     assert_eq!(body[ntp], 0xe4);
     let ps = if v6 {
+        assert_eq!(&body[18..20], &udp_len.to_be_bytes());
+        assert_eq!(body[20], 17);
         assert_eq!(&body[22..38], &request[38..54]);
         assert_eq!(&body[38..54], &request[22..38]);
         sum16(0, &body[22..54])
     } else {
+        assert_eq!(&body[16..18], &(20 + udp_len).to_be_bytes());
+        assert_eq!(body[23], 17);
         assert_eq!(&body[26..30], &request[30..34]);
         assert_eq!(&body[30..34], &request[26..30]);
         assert_eq!(fold(sum16(0, &body[14..34])), 0xffff);
         sum16(0, &body[26..34])
     };
     assert_eq!(
-        fold(sum16(ps + 17 + (body.len() - u) as u32, &body[u..])),
+        fold(sum16(ps + 17 + u32::from(udp_len), &body[u..])),
         0xffff,
         "UDP checksum"
     );
@@ -343,6 +363,118 @@ fn gigabit_recovers_after_corrupt_frames() {
     }
     ids.sort_unstable();
     assert_eq!(ids, (1..requests.len()).step_by(2).collect::<Vec<_>>());
+}
+
+// Unlike Ethernet padding, NTP extension bytes are part of both IP and UDP.
+fn giga_add_payload(frame: &mut Vec<u8>, extension: &[u8]) {
+    let udp = giga_udp_offset(frame);
+    frame.extend_from_slice(extension);
+    let udp_len = (frame.len() - udp) as u16;
+    frame[udp + 4..udp + 6].copy_from_slice(&udp_len.to_be_bytes());
+    if udp == 54 {
+        frame[18..20].copy_from_slice(&udp_len.to_be_bytes());
+    } else {
+        frame[16..18].copy_from_slice(&(udp_len + 20).to_be_bytes());
+        frame[24..26].fill(0);
+        let ip_check = !fold(sum16(0, &frame[14..34]));
+        frame[24..26].copy_from_slice(&ip_check.to_be_bytes());
+    }
+    giga_set_udp_checksum(frame);
+}
+
+fn giga_expect_reply_ids(requests: &[Vec<u8>], frames: Vec<Vec<u8>>, expected: Vec<usize>) {
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    let mut ids = Vec::new();
+    for (frame, _) in &replies {
+        let (id, ntp) = giga_reply(frame, requests);
+        assert_eq!(ntp[1], 16, "stratum for request {id}");
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, expected);
+}
+
+#[test]
+fn gigabit_ntp_payload_tails_and_ethernet_padding() {
+    // Cover every byte lane in the final word, plus a full-size IP packet.
+    // Ethernet padding is outside both declared lengths and the UDP checksum.
+    let mut requests = giga_requests(&[false, true], 72);
+    let mut frames = Vec::new();
+    for (id, request) in requests.iter_mut().enumerate() {
+        let length_case = id / 2 % 9;
+        if length_case == 8 {
+            let extra = if id % 2 == 0 { 1424 } else { 1404 };
+            giga_add_payload(request, &vec![0xa7; extra]);
+            assert_eq!(request.len(), 1514);
+            frames.push(with_fcs(request));
+        } else {
+            giga_add_payload(request, &vec![0xa7; length_case]);
+            let mut padded = request.clone();
+            padded.extend(std::iter::repeat_n(0xd3, id / 18));
+            frames.push(with_fcs(&padded));
+        }
+    }
+    giga_expect_reply_ids(&requests, frames, (0..requests.len()).collect());
+}
+
+#[test]
+fn gigabit_rejects_truncated_payloads_and_inconsistent_udp_lengths() {
+    // Every malformed frame is immediately followed by a valid one.
+    let mut requests = giga_requests(&[false, true, true, false], 64);
+    let mut frames = Vec::new();
+    for (id, request) in requests.iter_mut().enumerate() {
+        giga_add_payload(request, &[0xb3; 17]);
+        let mut wire = request.clone();
+        let udp = giga_udp_offset(request);
+        match id % 8 {
+            0 | 2 => wire.truncate(wire.len() - (1 + id / 8)),
+            4 | 6 => {
+                let len = (wire.len() - udp) as u16;
+                let malformed_len = if id / 8 % 2 == 0 { len - 1 } else { len + 1 };
+                wire[udp + 4..udp + 6].copy_from_slice(&malformed_len.to_be_bytes());
+                let mut declared = wire[udp..].to_vec();
+                declared.resize(malformed_len as usize, 0);
+                let pseudo =
+                    giga_udp_pseudo(&wire, udp) - u32::from(len) + u32::from(malformed_len);
+                udp_csum(pseudo, &mut declared);
+                wire[udp + 6..udp + 8].copy_from_slice(&declared[6..8]);
+            }
+            _ => {}
+        }
+        frames.push(with_fcs(&wire));
+    }
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn gigabit_distinguishes_computed_zero_udp_checksum_from_absent_checksum() {
+    let mut requests = giga_requests(&[false, true], 32);
+    let mut frames = Vec::new();
+    let mut expected = Vec::new();
+    for (id, request) in requests.iter_mut().enumerate() {
+        let udp = giga_udp_offset(request);
+        giga_add_payload(request, &[0, 0]);
+        request[udp + 6..udp + 8].fill(0);
+        let correction = !fold(sum16(giga_udp_pseudo(request, udp), &request[udp..]));
+        let tail = request.len() - 2;
+        request[tail..].copy_from_slice(&correction.to_be_bytes());
+        assert_eq!(
+            fold(sum16(giga_udp_pseudo(request, udp), &request[udp..])),
+            0xffff
+        );
+        giga_set_udp_checksum(request);
+        assert_eq!(&request[udp + 6..udp + 8], &[0xff; 2]);
+
+        let absent = id % 4 >= 2;
+        if absent {
+            request[udp + 6..udp + 8].fill(0);
+        }
+        if !absent || udp == 34 {
+            expected.push(id);
+        }
+        frames.push(with_fcs(request));
+    }
+    giga_expect_reply_ids(&requests, frames, expected);
 }
 
 #[test]
