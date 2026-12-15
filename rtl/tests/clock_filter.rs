@@ -470,6 +470,47 @@ fn filter_accepts_new_era_and_rejects_delayed_old_era_sample() {
 }
 
 #[test]
+fn reachable_peer_recovers_with_fresh_statistics_after_eight_misses() {
+    let former = Smp::new(1, -8 * MS as i64, MS, 1 << 20, T0);
+    let continuing = Smp::new(2, 4 * MS as i64, 5 * MS, 0, T0 + SEC);
+    let mut fresh = Smp::new(1, 3 * MS as i64, 12 * MS, 1 << 18, T0 + 20 * SEC);
+    fresh.ref_id = 0x4e45_5721;
+    fresh.stratum = 3;
+    let mut events = vec![Ev::S(former), Ev::S(continuing.clone())];
+    events.extend(std::iter::repeat_n(Ev::M(1), 8));
+    events.push(Ev::S(fresh.clone()));
+    events.push(Ev::M(2));
+    let actual = run(&events, false, |cycle| cycle > 800 && cycle % 79 > 56);
+    for missed in 1..8 {
+        let stat = &actual[missed + 1].stat;
+        assert!(stat.valid);
+        assert_eq!(stat.reach, 1 << missed);
+    }
+    assert!(!actual[9].stat.valid);
+    assert_eq!(actual[9].stat.reach, 0);
+    let recovered = &actual[10].stat;
+    assert!(recovered.valid);
+    assert_eq!(
+        (recovered.peer, recovered.reach, recovered.stratum),
+        (1, 1, 3)
+    );
+    assert_eq!(
+        (recovered.t4, recovered.offset, recovered.delay),
+        (fresh.t4, fresh.offset, fresh.delay)
+    );
+    assert_eq!(recovered.ref_id, fresh.ref_id);
+    assert_eq!(recovered.disp, (fresh.disp >> 1) + tail(1));
+    assert_eq!(recovered.jitter, 0);
+    assert_eq!(
+        actual[11].stat,
+        Stat {
+            reach: 2,
+            ..actual[1].stat.clone()
+        }
+    );
+}
+
+#[test]
 fn worst_case_cycles_are_within_the_bound() {
     // 8 usable samples, each newer one better (accepted at every update), offsets
     // spread over hundreds of seconds so every squared difference is saturated and

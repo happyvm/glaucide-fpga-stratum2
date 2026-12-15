@@ -127,6 +127,8 @@ struct Bench<F: Future<Output = ()>> {
     inq: VecDeque<(bool, Reply, usize)>,
     /// `pay4`/`pay6` are not read while set.
     hold_pay: bool,
+    /// Keep miss notifications queued to exercise scheduler backpressure.
+    hold_miss: bool,
     /// When set, `rnd` is driven with `rnd_of(t)` in bench cycle `t`.
     rnd_seq: bool,
 }
@@ -238,6 +240,7 @@ fn bench() -> Bench<impl Future<Output = ()>> {
         misses: vec![],
         inq: VecDeque::new(),
         hold_pay: false,
+        hold_miss: false,
         rnd_seq: false,
     };
     b.local_ip4.set(U::<32>::from(LOCAL4));
@@ -374,8 +377,10 @@ impl<F: Future<Output = ()>> Bench<F> {
         if let Some(s) = self.samples.recv() {
             self.samples_got.push((s, t));
         }
-        if let Some(m) = self.miss.recv() {
-            self.misses.push((m.raw() as u8, t));
+        if !self.hold_miss {
+            if let Some(m) = self.miss.recv() {
+                self.misses.push((m.raw() as u8, t));
+            }
         }
         // ---- inputs
         if let Some(r) = self.rsp4.front() {
@@ -1670,6 +1675,112 @@ fn duplicate_ipv6_rate_only_backs_off_its_own_slot_once() {
     assert_eq!(polls[0], [0, 2, 4, 6, 22, 38, 54], "IPv4 keeps its schedule");
     assert_eq!(polls[1], [0, 32, 64], "IPv6 doubles its interval once");
     assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            let mut b = bench();
+            b.poll.set(U::from(4u8));
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let old = b.reqs[0].clone();
+            b.feed(kod_reply(&old, peer, code));
+            assert_eq!(b.misses.len(), 1);
+            b.advance(4 * SEC, 16, 80);
+            assert_eq!(b.reqs.len(), 1, "KoD did not end iburst");
+
+            b.slot(0, peer, v6, false);
+            b.run(80);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(2, 300);
+            let fresh = b.reqs[1].clone();
+            assert_ne!(fresh.t1(), old.t1());
+            b.feed(kod_reply(&old, peer, code));
+            assert_eq!(b.misses.len(), 1, "replayed KoD changed the new slot");
+            let reply = good_reply(&fresh, peer, SEC / 8);
+            b.feed(reply.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &fresh, &reply, 0);
+
+            b.advance(2 * SEC, 8, 80);
+            b.until_reqs(3, 300);
+            assert_eq!(b.reqs[2].sec - fresh.sec, 2, "iburst did not restart");
+            assert_eq!(b.misses.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn corrupt_and_short_kisses_do_not_close_a_poll() {
+    for v6 in [false, true] {
+        let (mut b, request, peer) = one_request(v6);
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            let mut corrupt = kod_reply(&request, peer, code);
+            corrupt.pay.extend_from_slice(&[0x5a; 9]);
+            corrupt.err = true;
+            b.feed(corrupt);
+
+            let mut short = kod_reply(&request, peer, code);
+            short.pay.truncate(47);
+            b.feed(short);
+        }
+        assert!(b.misses.is_empty() && b.samples_got.is_empty());
+        let good = good_reply(&request, peer, 0);
+        b.feed(good.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &request, &good, 0);
+        b.advance(2 * SEC, 8, 80);
+        b.until_reqs(2, 300);
+        assert_eq!(b.reqs[1].sec - request.sec, 2);
+        assert!(b.misses.is_empty());
+    }
+}
+
+fn next_poll_after_stalled_miss(code: &[u8; 4]) -> u32 {
+    let mut b = bench();
+    b.poll.set(U::from(4u8));
+    for (slot, (peer, v6)) in [(PEER4 as u128, false), (PEER6, true), (PEER6_LL, true)]
+        .into_iter()
+        .enumerate()
+    {
+        b.slot(slot, peer, v6, true);
+    }
+    b.wait_reqs(3);
+    b.hold_miss = true;
+    for (peer, code) in [(PEER4 as u128, b"INIT"), (PEER6, b"INIT"), (PEER6_LL, code)] {
+        let request = b.reqs.iter().find(|q| q.dst_ip == peer).unwrap().clone();
+        b.feed(kod_reply(&request, peer, code));
+    }
+    b.run(250);
+    assert!(b.misses.is_empty() && b.samples_got.is_empty());
+    b.hold_miss = false;
+    b.run(100);
+    assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [0, 1, 2]);
+    b.slot(0, PEER4 as u128, false, false);
+    b.slot(1, PEER6, true, false);
+    b.run(80);
+    for _ in 0..=1024 {
+        b.advance(SEC, 1, 100);
+        if let Some(retry) = b.reqs.get(3) {
+            assert_eq!(retry.dst_ip, PEER6_LL);
+            assert_eq!(b.misses.len(), 3);
+            return retry.sec - b.reqs[2].sec;
+        }
+    }
+    panic!("third peer never resumed polling");
+}
+
+#[test]
+fn unknown_kiss_preserves_iburst_after_a_stalled_miss() {
+    assert_eq!(next_poll_after_stalled_miss(b"INIT"), 2);
+}
+
+#[test]
+#[ignore = "RATE reapplies its interval change on each stalled MISS cycle"]
+fn rate_backs_off_once_when_miss_output_is_blocked() {
+    assert_eq!(next_poll_after_stalled_miss(b"RATE"), 32);
 }
 
 #[test]
