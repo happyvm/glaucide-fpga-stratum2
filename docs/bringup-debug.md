@@ -53,3 +53,25 @@ Pour le premier essai, notez l'état PHY au démarrage puis après montée du
 lien. Envoyez ensuite un ARP, un ping IPv4, un ping IPv6 et une requête NTP
 sur chaque famille, en relevant les compteurs avant et après chaque cas.
 Utilisez les adresses et les commandes de [la procédure de mise en service](bringup.md#4-vérifications-fonctionnelles-carte-artyboard-adresses-de-board).
+
+## Vérifier le stratum 2 avec un amont fixe
+
+Le bitstream interroge déjà `192.0.2.1` en IPv4. Sur le lien Ethernet
+isolé, donnez cette adresse à l'hôte Linux qui sert d'amont, puis lancez
+Chrony à partir de la racine du dépôt. Remplacez `eth0` par l'interface
+de banc.
+
+```sh
+sudo ip addr add 192.0.2.1/24 dev eth0
+sudo chronyd -n -x -f tools/chrony/bringup-stratum1.conf
+```
+
+Le profil répond à la carte `192.0.2.10` avec l'heure locale de l'hôte
+annoncée en stratum 1. L'option `-x` désactive le réglage de l'horloge de
+l'hôte. Ce montage vérifie le protocole et la discipline sur le banc.
+Pour mesurer la précision UTC, il faut un amont de référence. [Documentation Chrony](https://chrony-project.org/doc/latest/chrony.conf.html#local)
+
+Démarrez l'amont avant de programmer ou redémarrer la carte. Observez les
+échanges avec `sudo tcpdump -ni eth0 -vv 'arp or udp port 123'`. Après la
+salve initiale et la discipline, une requête `ntpdate -qu 192.0.2.10` doit
+recevoir une réponse avec stratum 2, LI 0 et RefID `192.0.2.1`.

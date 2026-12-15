@@ -1230,7 +1230,7 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
     let mut board = pins::<CliCfg4<4>, WarpClock<ACCELERATION>>();
     // Establish sync, withhold all upstream replies until the server
     // raises LI=3, then let it reacquire the original source.
-    let mut expected = [(3, 0), (16, 3), (3, 0)].into_iter();
+    let mut expected = [(2, 0), (16, 3), (2, 0)].into_iter();
     let mut target = expected.next().unwrap();
     let mut answer_upstream = true;
     let mut phase_start = 0;
@@ -1254,7 +1254,7 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
                 answer_request(
                     &mut board,
                     &frame,
-                    2,
+                    1,
                     0x4750_5300,
                     None,
                     OFFSET,
@@ -1265,9 +1265,9 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
             }
             Kind::Req(false, _) => {}
             Kind::Reply(false, stratum, li, rid) => {
-                assert!(matches!((stratum, li), (3, 0) | (16, 3)));
+                assert!(matches!((stratum, li), (2, 0) | (16, 3)));
                 if (stratum, li) == target {
-                    if stratum == 3 {
+                    if stratum == 2 {
                         assert_eq!(rid, refid_ipv4(UP4));
                     }
                     println!(
