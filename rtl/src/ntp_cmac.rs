@@ -120,8 +120,22 @@ fn sbox(x: U<8>) -> U<8> {
 }
 
 #[lower]
-fn xtime(x: U<8>) -> U<8> {
+pub fn xtime(x: U<8>) -> U<8> {
     (x << 1u32) ^ mux(x.bit(7), U::<8>::from(0x1bu8), U::<8>::from(0u8))
+}
+
+#[lower]
+pub fn next_key(key: U<128>, rcon: U<8>) -> U<128> {
+    let tail = key.slice::<0, 32>();
+    let g = ((sbox(tail.slice::<16, 8>()) ^ rcon).zext::<32>() << 24u32)
+        | (sbox(tail.slice::<8, 8>()).zext::<32>() << 16u32)
+        | (sbox(tail.slice::<0, 8>()).zext::<32>() << 8u32)
+        | sbox(tail.slice::<24, 8>()).zext::<32>();
+    let a = key.slice::<96, 32>() ^ g;
+    let b = key.slice::<64, 32>() ^ a;
+    let c = key.slice::<32, 32>() ^ b;
+    let d = tail ^ c;
+    a.concat::<32, 64>(b).concat::<64, 128>(c.concat::<32, 64>(d))
 }
 
 #[lower]

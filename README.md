@@ -121,6 +121,7 @@ Cargo sert à simuler et à générer le Verilog. TxHDL amont utilise Bazel ; ce
 | [docs/formal.md](docs/formal.md), [docs/formal-report.md](docs/formal-report.md) | méthode et suivi des preuves formelles |
 | [docs/research-network.md](docs/research-network.md) | idées adaptées de Forencich, Netnod et Taxi, et pistes de réduction des métadonnées |
 | [docs/reports/split32/README.md](docs/reports/split32/README.md) | mesures du cœur NTP32 et des domaines 100/50/25 MHz |
+| [docs/server-cmac.md](docs/server-cmac.md) | serveur mixte et provisionnement des clés AES-CMAC |
 | [docs/resources.md](docs/resources.md) | estimation des ressources (Yosys, sans Vivado) |
 | [docs/top-client-hooks.md](docs/top-client-hooks.md) | câblage du client dans le top stratum 2 |
 | [docs/references.md](docs/references.md), [docs/questions.md](docs/questions.md) | projets de référence ; questions ouvertes |

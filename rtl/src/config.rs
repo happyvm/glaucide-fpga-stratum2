@@ -95,6 +95,8 @@ pub trait ConfigSet {
     /// NTP symmetric authentication for the native client. Zero disables it.
     const CMAC_KEY_ID: u32 = 0;
     const CMAC_KEY: u128 = 0;
+    /// Enable mixed plain and AES-CMAC requests on the native server.
+    const SERVER_CMAC: bool = false;
     /// Station MAC address, 48 bits, byte 0 in the top byte. Unicast.
     const LOCAL_MAC: u64;
     /// Station IPv4 address.
@@ -142,6 +144,28 @@ pub trait ConfigSet {
     /// Every deployment must set its own random value: with a shared public seed
     /// the first requests after reset have only the arrival-timing entropy.
     const ENTROPY_SEED: u64;
+}
+
+/// Keep the board and upstream configuration, with authenticated serving enabled.
+pub struct ServerCmac<C>(PhantomData<C>);
+impl<C: ConfigSet> ConfigSet for ServerCmac<C> {
+    const SERVER_CMAC: bool = true;
+    const CMAC_KEY_ID: u32 = C::CMAC_KEY_ID;
+    const CMAC_KEY: u128 = C::CMAC_KEY;
+    const LOCAL_MAC: u64 = C::LOCAL_MAC;
+    const LOCAL_IP4: u32 = C::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = C::GATEWAY_IP4;
+    const NETMASK4: u32 = C::NETMASK4;
+    const GATEWAY_IP6: u128 = C::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = C::LOCAL_GUA;
+    const GUA_ENABLED: bool = C::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = C::UPSTREAM;
+    const POLL_LOG2: u8 = C::POLL_LOG2;
+    const PRECISION_LOG2: i8 = C::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = C::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = C::KOD_ENABLE;
+    const RATE_SECRET: u64 = C::RATE_SECRET;
+    const ENTROPY_SEED: u64 = C::ENTROPY_SEED;
 }
 
 /// The real design (roadmap addresses, see the module header).

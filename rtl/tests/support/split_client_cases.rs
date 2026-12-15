@@ -1489,6 +1489,15 @@ impl<T: Clock> Unit<Rx<FrameByte, T>, (Out<Bit, T>, Out<Bit, T>)> for MiiTxModel
 fn clocks<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
     pre: &[(Vec<u8>, usize)],
     max_ticks: u64,
+    react: impl FnMut(&[u8], u64, &TimeLog, &Probes) -> (Vec<(Vec<u8>, usize)>, bool),
+) -> Vec<u64> {
+    clocks_with_keys::<R, T, C, K>(pre, max_ticks, &[], react)
+}
+
+fn clocks_with_keys<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
+    pre: &[(Vec<u8>, usize)],
+    max_ticks: u64,
+    keys: &[U<128>],
     mut react: impl FnMut(&[u8], u64, &TimeLog, &Probes) -> (Vec<(Vec<u8>, usize)>, bool),
 ) -> Vec<u64> {
     while now() % 8 != 0 {
@@ -1511,6 +1520,9 @@ fn clocks<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
     };
     let mut txm = MiiTxModel { log: log.clone() };
     let mut core = CoreW::<R, T, C, K>::default();
+    if !keys.is_empty() {
+        core.server.cmac_keys = txhdl::comp::Mem::with(keys);
+    }
     core.clock.start();
     let p = probes(&core);
     let mut times = TimeLog::default();

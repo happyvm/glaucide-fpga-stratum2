@@ -28,7 +28,7 @@ use crate::net50::ntp_reply_route32::{
     NtpReplyRoute32 as NtpReplyRoute, TX_LATENCY_V4, TX_LATENCY_V6,
 };
 use crate::net50::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
-use crate::net50::ntp_server32::NtpServer32 as NtpServer;
+use crate::net50::ntp_server32::NtpServer32Of;
 use crate::net50::ip_rx32::IpDesc32;
 use crate::net50::rx_layers32::{
     Ipv4Datagrams32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, UdpDatagrams32,
@@ -76,7 +76,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub client: NtpClient32Of<true, C>,
     pub entropy: Entropy,
     pub nbr: NbrCache,
-    pub server: NtpServer,
+    pub server: NtpServer32Of<C>,
     pub route: NtpReplyRoute,
     pub lat: LatAdj,
     pub uarb4: UdpArb4,

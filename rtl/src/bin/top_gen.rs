@@ -16,7 +16,9 @@
 //! `docs/top-client-hooks.md`), with the same file names (one module tree
 //! `arty_top.v` plus the same wrapper).
 //! `--aconet-upstream` selects the fixed ACOnet IPv4 source for the split-clock build.
-use ntp_fpga::config::{BoardAconet, BoardChrony, ConfigSet};
+//! `--cmac-server-keys=<file>` enables mixed plain and AES128-authenticated serving.
+use ntp_fpga::config::{Board, BoardAconet, BoardChrony, ConfigSet, ServerCmac};
+use ntp_fpga::ntp_server32::CMAC_CLIENTS;
 use ntp_fpga::top::{
     fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32, ArtyBoardSplit32Of,
     ArtyBoardWithClient, ArtyBoardWithClient32, ArtyBoardWithClientUdp32,
@@ -25,6 +27,83 @@ use std::path::PathBuf;
 
 #[path = "top_gen/board_reset.rs"]
 mod board_reset;
+
+fn client_keys(contents: &str) -> Result<[u128; CMAC_CLIENTS], String> {
+    let mut keys = [0; CMAC_CLIENTS];
+    for (index, line) in contents.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let invalid = || format!("invalid AES128 client key on line {}", index + 1);
+        let id = fields.next().and_then(|id| id.parse::<usize>().ok())
+            .filter(|id| (1..=CMAC_CLIENTS).contains(id)).ok_or_else(invalid)?;
+        if fields.next() != Some("AES128") {
+            return Err(invalid());
+        }
+        let hex = fields.next().and_then(|key| key.strip_prefix("HEX:"))
+            .filter(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(invalid)?;
+        let key = u128::from_str_radix(hex, 16).map_err(|_| invalid())?;
+        if key == 0 || keys[id - 1] != 0 || keys.contains(&key) || fields.next().is_some() {
+            return Err(invalid());
+        }
+        keys[id - 1] = key;
+    }
+    if keys.iter().all(|&key| key == 0) {
+        return Err("the client key file is empty".into());
+    }
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provisions_all_key_ids_in_chrony_format() {
+        let contents: String = (1..=CMAC_CLIENTS)
+            .rev()
+            .map(|id| format!("{id} AES128 HEX:{id:032x}\n"))
+            .collect();
+        let keys = client_keys(&contents).unwrap();
+        assert!(keys.into_iter().eq((1..=CMAC_CLIENTS).map(|id| id as u128)));
+    }
+
+    #[test]
+    fn refuses_ambiguous_or_empty_key_files() {
+        let key = "1234567890abcdef1234567890abcdef";
+        for contents in [
+            "# no keys".into(),
+            format!("0 AES128 HEX:{key}"),
+            format!("1025 AES128 HEX:{key}"),
+            format!("1 AES128 HEX:{key}\n1 AES128 HEX:{:032x}", 2),
+            format!("1 AES128 HEX:{key}\n2 AES128 HEX:{key}"),
+            format!("1 SHA256 HEX:{key}"),
+            format!("1 AES128 HEX:{:032x}", 0),
+        ] {
+            assert!(client_keys(&contents).is_err());
+        }
+    }
+}
+
+fn authenticated_top<C: ConfigSet>(keys: &[u128; CMAC_CLIENTS]) -> String {
+    let mut top = ArtyBoardSplit32Of::<ServerCmac<C>>::lowered("arty_top");
+    let core = top.instances.iter_mut().find(|inst| inst.name == "core")
+        .expect("split-clock core");
+    let server = core.unit.instances.iter_mut().find(|inst| inst.name == "server")
+        .expect("native NTP server");
+    server.unit.init("cmac_keys", keys);
+    // This memory has no write port. Vivado uses rom_style for block ROMs.
+    let verilog = top.verilog();
+    let declaration = "  reg [127:0] cmac_keys [0:1023];";
+    assert_eq!(verilog.matches(declaration).count(), 1, "key ROM declaration");
+    verilog.replace(
+        declaration,
+        "  (* rom_style = \"block\" *) reg [127:0] cmac_keys [0:1023];",
+    )
+}
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -36,6 +115,8 @@ fn main() {
     let native32 = args.iter().any(|a| a == "--native32");
     let aconet = args.iter().any(|a| a == "--aconet-upstream");
     let cmac = args.iter().any(|a| a == "--cmac-upstream");
+    let key_file = args.iter().find_map(|arg| arg.strip_prefix("--cmac-server-keys="));
+    assert!(key_file.is_none() || split, "--cmac-server-keys requires --split-clocks");
     assert!(!cmac || (split && !aconet), "select only one split-clock upstream profile");
     assert!(!cmac || (BoardChrony::CMAC_KEY_ID != 0 && BoardChrony::CMAC_KEY != 0),
         "set a non-zero GLAUCIDE_CMAC_KEY and GLAUCIDE_CMAC_ID for the CMAC build");
@@ -62,7 +143,18 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("out").join("top"));
     std::fs::create_dir_all(&out).expect("create the output directory");
-    let v = if cmac {
+    let v = if let Some(key_file) = key_file {
+        let contents = std::fs::read_to_string(key_file).expect("read the client key file");
+        let keys = client_keys(&contents).unwrap_or_else(|err| panic!("{err}"));
+        let v = if cmac {
+            authenticated_top::<BoardChrony>(&keys)
+        } else if aconet {
+            authenticated_top::<BoardAconet>(&keys)
+        } else {
+            authenticated_top::<Board>(&keys)
+        };
+        fix_rst_clash(&v)
+    } else if cmac {
         fix_rst_clash(&ArtyBoardSplit32Of::<BoardChrony>::verilog("arty_top"))
     } else if aconet {
         fix_rst_clash(&ArtyBoardSplit32Of::<BoardAconet>::verilog("arty_top"))

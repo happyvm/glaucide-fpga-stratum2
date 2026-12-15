@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Native NTP server: twelve request/reply words, explicit hash/BRAM wait.
+//! Native NTP server with an optional five-word AES-CMAC trailer.
 //! Hash = key_low32*m + ((key_high32*m mod2^32)<<32) + additive, mod2^64.
 //! Two radix4 lanes take16 cycles; one registered merge precedes the BRAM read.
 //! Positions remain byte offsets but advance by the number of valid lanes.
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use super::ntp_reply_route32::ps_to_ntp;
 pub use super::ntp_server::NtpReplyMeta;
 use super::ntp_server::{KOD_RATE, NTP_LEN, NTP_PORT, RNG_WEYL};
 use super::stream::Meta;
 use super::stream32::{word_bytes, FrameWord32};
+use crate::config::{Board, ConfigSet};
+use crate::ntp_cmac::{next_key, round_column, word, xtime};
+use core::marker::PhantomData;
 use txhdl::types::{Bit, U};
 use txhdl::{check, lower, with, Trace};
 const IDLE: u8 = 0;
@@ -15,10 +19,21 @@ const RECV: u8 = 1;
 const META: u8 = 2;
 const OUT: u8 = 3;
 const WAIT: u8 = 4;
+const VERIFY: u8 = 5;
+const CHECK: u8 = 6;
+const SIGN: u8 = 7;
 
-#[derive(Trace, Default)]
-pub struct NtpServer32 {
-    /// IDLE, RECV, META, OUT.
+pub const CMAC_CLIENTS: usize = 1024;
+const AUTH_LEN: u8 = crate::ntp_client32::CMAC_LEN;
+// Additional time from generating T3 to TX SFD in the idle 100 Mb/s MII path.
+// 120 AES cycles plus trailer transfer and the longer UDP/IP transmit path.
+const AUTH_TX_DELAY: u64 = ps_to_ntp(131 * super::CLOCK_PERIOD_PS);
+
+pub type NtpServer32 = NtpServer32Of<Board>;
+
+#[derive(Trace)]
+pub struct NtpServer32Of<C: ConfigSet> {
+    pub profile: PhantomData<C>,
     pub st: Reg<U<3>>,
     pub valid: Reg<Bit>,
     pub hash_ready: Reg<Bit>,
@@ -29,8 +44,8 @@ pub struct NtpServer32 {
     pub sel6: Reg<Bit>,
     /// The last request taken was IPv6 (round robin).
     pub rr: Reg<Bit>,
-    /// Payload bytes taken, saturating at 48.
-    pub pos: Reg<U<6>>,
+    /// Payload bytes taken, saturating at the maximum length.
+    pub pos: Reg<U<7>>,
     /// Byte 0 says Mode 3 and VN 3 or 4.
     pub ok0: Reg<Bit>,
     pub vn: Reg<U<3>>,
@@ -63,8 +78,8 @@ pub struct NtpServer32 {
     pub ra: Reg<U<128>>,
     pub rb: Reg<U<128>>,
     pub rc: Reg<U<64>>,
-    /// Reply bytes sent (0..=47).
-    pub k: Reg<U<6>>,
+    /// Reply bytes sent, in steps of four.
+    pub k: Reg<U<7>>,
     /// `(time >> 32) + tx_latency` of the previous cycle.
     pub t3p: Reg<U<64>>,
     /// Registered read of the rate-limiter table: `rl[bix]` of the previous
@@ -77,6 +92,30 @@ pub struct NtpServer32 {
     /// read through `rlq` permits block RAM; keep bitstream zero initialization.
     #[ram_style("block")]
     pub rl: Mem<U<32>, 4096, DefaultClock>,
+    /// Key ID 1 maps to slot 0. A zero word marks an unprovisioned slot.
+    #[ram_style("block")]
+    pub cmac_keys: Mem<U<128>, CMAC_CLIENTS, DefaultClock>,
+    pub key_slot: Reg<U<10>>,
+    pub key_read: Reg<U<128>>,
+    pub key: Reg<U<128>>,
+    pub wire_id: Reg<U<32>>,
+    pub wire_tag: Reg<U<128>>,
+    pub bad_word: Reg<Bit>,
+    pub signed: Reg<Bit>,
+    /// First, second and third 16-byte blocks of the NTP header.
+    pub cmac_a: Reg<U<128>>,
+    pub cmac_b: Reg<U<128>>,
+    pub cmac_c: Reg<U<128>>,
+    pub cmac_k1: Reg<U<128>>,
+    pub aes_state: Reg<U<128>>,
+    pub aes_cols: Reg<U<128>>,
+    pub aes_key: Reg<U<128>>,
+    pub aes_first_key: Reg<U<128>>,
+    pub aes_rcon: Reg<U<8>>,
+    pub aes_round: Reg<U<4>>,
+    pub aes_column: Reg<U<2>>,
+    /// Block 0 derives K1 from AES(key, 0). Blocks 1-3 process the header.
+    pub aes_block: Reg<U<2>>,
     // Monitors (only read by check!/cover!; pruned in synthesis): the raw first byte of the
     // request, and whether the request in progress was accepted (reply or KoD).
     pub m_b0: Reg<U<8>>,
@@ -91,8 +130,76 @@ pub struct NtpServer32 {
     pub m_t: Reg<U<6>>,
 }
 
+impl<C: ConfigSet> Default for NtpServer32Of<C> {
+    fn default() -> Self {
+        Self {
+            profile: Default::default(),
+            st: Default::default(),
+            valid: Default::default(),
+            hash_ready: Default::default(),
+            hi_x: Default::default(),
+            hi_acc: Default::default(),
+            bucket_ready: Default::default(),
+            sel6: Default::default(),
+            rr: Default::default(),
+            pos: Default::default(),
+            ok0: Default::default(),
+            vn: Default::default(),
+            poll: Default::default(),
+            org: Default::default(),
+            m_src: Default::default(),
+            m_dst: Default::default(),
+            m_sport: Default::default(),
+            m_esrc: Default::default(),
+            m_rxts: Default::default(),
+            hx: Default::default(),
+            hm: Default::default(),
+            hacc: Default::default(),
+            hs: Default::default(),
+            bix: Default::default(),
+            rng_x: Default::default(),
+            rng_w: Default::default(),
+            kod: Default::default(),
+            ra: Default::default(),
+            rb: Default::default(),
+            rc: Default::default(),
+            k: Default::default(),
+            t3p: Default::default(),
+            rlq: Default::default(),
+            rl: Default::default(),
+            cmac_keys: Default::default(),
+            key_slot: Default::default(),
+            key_read: Default::default(),
+            key: Default::default(),
+            wire_id: Default::default(),
+            wire_tag: Default::default(),
+            bad_word: Default::default(),
+            signed: Default::default(),
+            cmac_a: Default::default(),
+            cmac_b: Default::default(),
+            cmac_c: Default::default(),
+            cmac_k1: Default::default(),
+            aes_state: Default::default(),
+            aes_cols: Default::default(),
+            aes_key: Default::default(),
+            aes_first_key: Default::default(),
+            aes_rcon: Default::default(),
+            aes_round: Default::default(),
+            aes_column: Default::default(),
+            aes_block: Default::default(),
+            m_b0: Default::default(),
+            m_go: Default::default(),
+            m_ra: Default::default(),
+            m_rb: Default::default(),
+            m_rc: Default::default(),
+            m_t3: Default::default(),
+            m_t: Default::default(),
+        }
+    }
+}
+
 #[lower]
-impl
+impl<C: ConfigSet>
     Unit<
         (
             Rx<Meta>,
@@ -115,7 +222,7 @@ impl
             In<U<16>>,
         ),
         (Tx<NtpReplyMeta>, Tx<FrameWord32>),
-    > for NtpServer32
+    > for NtpServer32Of<C>
 {
     async fn run(
         &mut self,
@@ -176,6 +283,10 @@ impl
             let is_meta = Bit::from(st == META);
             let is_out = Bit::from(st == OUT);
             let is_wait = Bit::from(st == WAIT);
+            let auth = Bit::from(C::SERVER_CMAC);
+            let signed = auth & self.signed.get();
+            let max_length = mux(auth, U::<7>::from(AUTH_LEN), U::<7>::from(NTP_LEN));
+            let length = mux(signed, U::<7>::from(AUTH_LEN), U::<7>::from(NTP_LEN));
             let now = time.get();
 
             // ---------------------------------------------------- IDLE
@@ -223,8 +334,17 @@ impl
             // Origin complete in cycle L even when byte 47 is the last one.
             let org_now = org;
             let rx_end = take & last;
-            let count = word_bytes(mux(sel6, b6.keep, b4.keep)).zext::<6>();
+            let keep = mux(sel6, b6.keep, b4.keep);
+            let count = word_bytes(keep).zext::<7>();
+            let full_word = Bit::from(keep == 15u8) & !err;
             let rx_valid = self.ok0.get() & Bit::from(pos + count >= 48u8) & !err;
+            let wire_id = self.wire_id.get();
+            let raw_key = self.key_read.get();
+            let plain = !auth | (full_word & !self.bad_word.get() & Bit::from(pos == 44u8));
+            let start_verify = rx_end & auth & rx_valid & full_word & !self.bad_word.get()
+                & Bit::from(pos == AUTH_LEN - 4)
+                & Bit::from(wire_id != 0u32) & Bit::from(wire_id <= CMAC_CLIENTS as u32)
+                & Bit::from(raw_key != 0u128);
             let done = is_wait & self.hash_ready.get();
             // N1 extended (F8): never answer from a UDP source port of 0 or
             // of an echo-style service.
@@ -278,9 +398,9 @@ impl
             // Rate limiter (cycle L).
             let sec = now.slice::<64, 16>();
             let word_rd = self.rl.read(bucket);
-            let word = self.rlq.get();
-            let same = Bit::from(word.slice::<16, 16>() == sec);
-            let cnt = mux(same, word.slice::<0, 16>(), U::<16>::from(0u16));
+            let bucket_word = self.rlq.get();
+            let same = Bit::from(bucket_word.slice::<16, 16>() == sec);
+            let cnt = mux(same, bucket_word.slice::<0, 16>(), U::<16>::from(0u16));
             let lim = rate_limit.get();
             let unl = Bit::from(lim == U::<16>::from(0u16));
             let allowed = unl | Bit::from(cnt < lim);
@@ -329,7 +449,7 @@ impl
                     dst_mac: self.m_esrc.get(),
                     sport: U::<16>::from(NTP_PORT),
                     dport: self.m_sport.get(),
-                    len: U::<16>::from(NTP_LEN),
+                    len: length.zext::<16>(),
                 });
             }
 
@@ -339,9 +459,12 @@ impl
             let t3c = mux(Bit::from(t3p < rx), rx, t3p);
             let t3 = mux(kod, org, t3c);
             let at40 = Bit::from(k == 40);
-            let o_last = Bit::from(k == 44);
+            let o_last = Bit::from(k == length - 4u8);
             let send_o = is_out & reply.ready();
-            let data_o = mux(at40, t3.slice::<32, 32>(), ra.slice::<96, 32>());
+            let reply_tag = self.aes_state.get();
+            let auth_word = mux(k == 48u8, wire_id, word(reply_tag, k.slice::<2, 2>() - 1u8));
+            let header_word = mux(at40, t3.slice::<32, 32>(), ra.slice::<96, 32>());
+            let data_o = mux(signed & Bit::from(k >= 48u8), auth_word, header_word);
             if send_o.to_bool() {
                 reply.send(FrameWord32 {
                     data: data_o,
@@ -354,6 +477,48 @@ impl
             let ra_n = mux(at40, t3.zext::<128>() << 96u32, ra_sh);
             let rb_sh = (rb << 32u32) | rc.slice::<32, 32>().zext::<128>();
 
+            // The request and reply share one AES column datapath.
+            let start_sign = signed & send_o & Bit::from(k == 44u8);
+            let aes_run = auth & (Bit::from(st == VERIFY) | Bit::from(st == SIGN));
+            let round = self.aes_round.get();
+            let column = self.aes_column.get();
+            let block = self.aes_block.get();
+            let round_last = Bit::from(round == 10u8);
+            let column_last = Bit::from(column == 3u8);
+            let block_end = aes_run & round_last & column_last;
+            let block_last = Bit::from(block == 3u8);
+            let result_word = if C::SERVER_CMAC {
+                round_column(self.aes_state.get(), self.aes_key.get(), column, round_last)
+            } else {
+                U::<32>::from(0u8)
+            };
+            let result = self.aes_cols.get().concat::<32, 128>(result_word);
+            let k1 = (result << 1u32)
+                ^ mux(result.bit(127), U::<128>::from(0x87u8), U::<128>::from(0u8));
+            let aes_secret = self.key.get();
+            let rcon = xtime(self.aes_rcon.get());
+            let next_round_key = if C::SERVER_CMAC {
+                next_key(self.aes_key.get(), rcon)
+            } else {
+                U::<128>::from(0u8)
+            };
+            let first_round_key = if C::SERVER_CMAC {
+                next_key(raw_key, U::<8>::from(1u8))
+            } else {
+                U::<128>::from(0u8)
+            };
+            let a = self.cmac_a.get();
+            let b = self.cmac_b.get();
+            let c = self.cmac_c.get();
+            let next_block = mux(block == 0u8, a,
+                result ^ mux(block == 1u8, b, c ^ self.cmac_k1.get()));
+            let credentials = if C::SERVER_CMAC {
+                self.cmac_keys.read(self.key_slot.get())
+            } else {
+                U::<128>::from(0u8)
+            };
+            let take_auth = auth & take;
+
             check!(
                 !done | Bit::from(self.hs.get() == 16u8) & self.bucket_ready.get(),
                 "native32 limiter decision waits for both hash lanes and their merge"
@@ -363,29 +528,35 @@ impl
                 "native32 limiter decision uses the completed synchronous BRAM read"
             );
             check!(
-                Bit::from(pos <= 48u8),
-                "native32 request position saturates at48 bytes"
+                Bit::from(pos <= max_length),
+                "native32 request position saturates at the profile limit"
             );
             check!(
-                !send_o | Bit::from(k <= 44u8),
-                "native32 reply has exactly twelve words"
+                !send_o | Bit::from(k <= length - 4u8),
+                "native32 reply stays within the profile length"
             );
             check!(
                 !send_o | Bit::from((k & 3u8) == 0u8),
                 "native32 reply word offsets are aligned"
             );
             with!(self <= {
-                t3p: now.slice::<32, 64>() + tx_latency.get(),
+                t3p: now.slice::<32, 64>() + tx_latency.get() + mux(signed, U::<64>::from(AUTH_TX_DELAY), zero64),
                 hash_ready:self.bucket_ready.get(),
                 combine ? {bix:combined_hi.slice::<20,12>(),bucket_ready:Bit::One},
-                rx_end ? {st:U::<3>::from(WAIT),valid:rx_valid},
+                rx_end ? {
+                    st: mux(plain, U::<3>::from(WAIT), U::<3>::from(IDLE)),
+                    valid: rx_valid,
+                },
+                auth ? key_read: credentials,
                 rlq: word_rd,
                 m_t: mux(take_m, U::<6>::from(0u8), mux(Bit::from(self.m_t.get() == U::<6>::from(63u8)), U::<6>::from(63u8), self.m_t.get() + U::<6>::from(1u8))),
                 take_m ? {
                     st: U::<3>::from(RECV),
                     sel6: pick6,
                     rr: pick6,
-                    pos: U::<6>::from(0u8),
+                    pos: U::<7>::from(0u8),
+                    bad_word: Bit::Zero,
+                    signed: Bit::Zero,
                     ok0: Bit::Zero,
                     m_src: n_src,
                     m_dst: n_dst,
@@ -409,7 +580,64 @@ impl
                     rng_x: rng_n,
                     rng_w: rw_ + U::<64>::from(RNG_WEYL),
                 },
-                take & Bit::from(pos < 48) ? pos: mux(Bit::from(pos+count>48u8),U::<6>::from(48u8),pos+count),
+                take & Bit::from(pos < max_length) ?
+                    pos: mux(Bit::from(pos + count > max_length), max_length, pos + count),
+                take_auth & !full_word ? bad_word: Bit::One,
+                take_auth & Bit::from(pos < 16u8) ? cmac_a: a.concat::<32, 128>(data),
+                take_auth & Bit::from(pos >= 16u8) & Bit::from(pos < 32u8) ?
+                    cmac_b: b.concat::<32, 128>(data),
+                take_auth & Bit::from(pos >= 32u8) & Bit::from(pos < 48u8) ?
+                    cmac_c: c.concat::<32, 128>(data),
+                take_auth & Bit::from(pos == 48u8) ? {
+                    wire_id: data,
+                    key_slot: (data - 1u8).slice::<0, 10>(),
+                },
+                take_auth & Bit::from(pos >= 52u8) & Bit::from(pos < AUTH_LEN) ?
+                    wire_tag: self.wire_tag.get().concat::<32, 128>(data),
+                start_verify ? {
+                    st: U::<3>::from(VERIFY),
+                    signed: Bit::One,
+                    key: raw_key,
+                    aes_state: raw_key,
+                    aes_key: first_round_key,
+                    aes_first_key: first_round_key,
+                    aes_column: U::<2>::from(0u8),
+                    aes_round: U::<4>::from(1u8),
+                    aes_rcon: U::<8>::from(1u8),
+                    aes_block: U::<2>::from(0u8),
+                },
+                aes_run ? { aes_cols: result, aes_column: column + 1u8 },
+                aes_run & column_last ? {
+                    aes_state: result,
+                    aes_key: next_round_key,
+                    aes_round: round + 1u8,
+                    aes_rcon: rcon,
+                },
+                block_end & !block_last ? {
+                    aes_state: next_block ^ aes_secret,
+                    aes_key: self.aes_first_key.get(),
+                    aes_round: U::<4>::from(1u8),
+                    aes_rcon: U::<8>::from(1u8),
+                    aes_block: block + 1u8,
+                },
+                block_end & Bit::from(block == 0u8) ? cmac_k1: k1,
+                block_end & block_last ? st: mux(
+                    Bit::from(st == VERIFY), U::<3>::from(CHECK), U::<3>::from(OUT)),
+                auth & Bit::from(st == CHECK) ? st: mux(
+                    Bit::from(reply_tag == self.wire_tag.get()), U::<3>::from(WAIT), U::<3>::from(IDLE)),
+                signed & done & go ? {
+                    cmac_a: n_ra, cmac_b: n_rb, cmac_c: n_rc.zext::<128>(),
+                },
+                signed & send_o & at40 ? cmac_c: c.slice::<0, 64>().concat::<64, 128>(t3),
+                start_sign ? {
+                    st: U::<3>::from(SIGN),
+                    aes_state: a ^ aes_secret,
+                    aes_key: self.aes_first_key.get(),
+                    aes_column: U::<2>::from(0u8),
+                    aes_round: U::<4>::from(1u8),
+                    aes_rcon: U::<8>::from(1u8),
+                    aes_block: U::<2>::from(1u8),
+                },
                 take & Bit::from(pos == 0) ? m_b0: data.slice::<24,8>(),
                 done ? m_go: go,
                 send_o & at40 ? m_t3: t3,
@@ -430,10 +658,10 @@ impl
                 },
                 send_m ? {
                     st: U::<3>::from(OUT),
-                    k: U::<6>::from(0u8),
+                    k: U::<7>::from(0u8),
                 },
                 send_o ? {
-                    k: k + U::<6>::from(4u8),
+                    k: k + U::<7>::from(4u8),
                     ra: ra_n,
                     rb: rb_sh,
                     rc: rc << 32u32,

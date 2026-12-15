@@ -11,9 +11,13 @@ const CMAC_ID: u32 = 30;
 type CmacPeer = CliCfg4<4, CMAC_KEY, CMAC_ID>;
 
 fn cmac48(header: &[u8]) -> [u8; 16] {
+    cmac48_with_key(header, CMAC_KEY)
+}
+
+fn cmac48_with_key(header: &[u8], key: u128) -> [u8; 16] {
     use ntp_fpga::ntp_cmac::{round_column, schedule, subkey};
     assert_eq!(header.len(), 48);
-    let keys = schedule(CMAC_KEY);
+    let keys = schedule(key);
     let mut tag = 0;
     for (index, chunk) in header.chunks_exact(16).enumerate() {
         let data = u128::from_be_bytes(chunk.try_into().unwrap());
@@ -118,6 +122,115 @@ fn cmac_t1_error<R: Clock, T: Clock>() -> f64 {
         }
     });
     error.expect("signed request")
+}
+
+const CMAC_KEY_LAST: u128 = 0x603deb1015ca71be2b73aef0857d7781;
+
+fn signed_request(header: &[u8], id: u32, key: u128) -> Vec<u8> {
+    let mut packet = header.to_vec();
+    packet.extend_from_slice(&id.to_be_bytes());
+    packet.extend_from_slice(&cmac48_with_key(header, key));
+    packet
+}
+
+fn cmac_request_frame(v6: bool, packet: &[u8]) -> Vec<u8> {
+    if v6 {
+        udp6_frame(MAC, UP6_MAC, UP6, LL, 32123, 123, packet)
+    } else {
+        udp4_frame(MAC, UP4_MAC, UP4, IP4, 32123, 123, packet)
+    }
+}
+
+#[test]
+fn server_mixes_plain_and_authenticated_clients_and_drops_bad_macs() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<true>>;
+    let mut keys = vec![U::<128>::from(0u8); 1024];
+    keys[0] = U::from(CMAC_KEY);
+    keys[1023] = U::from(CMAC_KEY_LAST);
+
+    let header = build_request(6, 0xec, 0x0102_0304_0506_0708);
+    let valid = signed_request(&header, 1, CMAC_KEY);
+    let last = signed_request(&header, 1024, CMAC_KEY_LAST);
+    let mut bad_tag = valid.clone();
+    bad_tag[67] ^= 1;
+    let mut extra = valid.clone();
+    extra.push(0);
+    let mut inputs = vec![
+        bad_tag,
+        extra,
+        valid[..67].to_vec(),
+        signed_request(&header, 1, CMAC_KEY_LAST),
+        signed_request(&header, 1024, CMAC_KEY),
+        signed_request(&header, 2, CMAC_KEY),
+        signed_request(&header, 0, CMAC_KEY_LAST),
+        signed_request(&header, 1025, CMAC_KEY),
+    ].into_iter().map(|p| (cmac_request_frame(false, &p), 260)).collect::<Vec<_>>();
+
+    let limit = Test::RATE_LIMIT_PER_S;
+    let mut expected = VecDeque::new();
+    for i in 0..=limit {
+        // Plain and authenticated requests from the same IP share its quota.
+        let (p, key) = if i == 1 { (&header, None) } else { (&valid, Some((1u32, CMAC_KEY))) };
+        inputs.push((cmac_request_frame(false, p), 260));
+        expected.push_back((false, i == limit, key));
+    }
+    inputs.push((cmac_request_frame(true, &last), 260));
+    expected.push_back((true, false, Some((1024u32, CMAC_KEY_LAST))));
+
+    clocks_with_keys::<Rx40a, Tx40a, Mixed, DisciplinedClock>(
+        &inputs, 500_000, &keys, |frame, _, _, _| {
+            let (v6, kod, auth) = expected.pop_front().expect("unexpected reply");
+            assert_eq!(kind(frame), Kind::Reply(v6, if kod { 0 } else { 16 }, 3,
+                if kod { u32::from_be_bytes(*b"RATE") } else { 0 }));
+            let offset = if v6 { 62 } else { 42 };
+            let p = &frame[offset..frame.len() - 4];
+            assert_eq!(&p[24..32], &header[40..48]);
+            if let Some((id, key)) = auth {
+                assert_eq!(p.len(), 68);
+                assert_eq!(&p[48..52], &id.to_be_bytes());
+                assert_eq!(&p[52..68], &cmac48_with_key(&p[..48], key));
+            } else {
+                assert_eq!(p.len(), 48);
+            }
+            (vec![], false)
+        },
+    );
+    assert!(expected.is_empty());
+}
+
+fn mixed_server_latency<R: Clock, T: Clock>(v6: bool) -> (i64, [f64; 2]) {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    let header = build_request(6, 0xec, 123);
+    let signed = signed_request(&header, 1, CMAC_KEY);
+    let pre = [(cmac_request_frame(v6, &header), 31), (cmac_request_frame(v6, &signed), 261)];
+    let mut sent = Vec::new();
+    let mut errors = Vec::new();
+    let received = clocks_with_keys::<R, T, Mixed, DisciplinedClock>(
+        &pre, 20_000, &[U::from(CMAC_KEY)], |frame, sfd, _, _| {
+            let offset = if v6 { 62 } else { 42 };
+            assert_eq!(frame.len() - offset - 4, if sent.is_empty() { 48 } else { 68 });
+            sent.push(sfd);
+            errors.push(diff_ns(be64(&frame[offset + 40..offset + 48]), ntp_at(sfd)));
+            (vec![], sent.len() == 2)
+        },
+    );
+    let extra_ticks = (sent[1] - received[1]) as i64 - (sent[0] - received[0]) as i64;
+    (5 * extra_ticks, errors.try_into().unwrap())
+}
+
+#[test]
+fn server_cmac_latency_at_mii_100mbit() {
+    for v6 in [false, true] {
+        for (extra_ns, errors) in [
+            mixed_server_latency::<Rx40a, Tx40a>(v6),
+            mixed_server_latency::<Rx40b, Tx40b>(v6),
+        ] {
+            eprintln!("IPv{} CMAC RX-to-TX SFD delta {extra_ns} ns, plain/signed T3 errors {errors:?} ns",
+                if v6 { 6 } else { 4 });
+            assert!((6000..=8000).contains(&extra_ns));
+            assert!(errors.iter().all(|err| err.abs() <= 100.0));
+        }
+    }
 }
 
 #[test]
