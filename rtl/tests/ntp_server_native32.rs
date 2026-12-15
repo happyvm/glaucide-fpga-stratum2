@@ -66,6 +66,16 @@ fn expected(r: &Request, kod: bool) -> Vec<u8> {
     b
 }
 fn exercise(requests: Vec<Request>, limit: u16, stalls: bool, secret: u64) -> Vec<usize> {
+    exercise_policy(requests, limit, stalls, secret, true)
+}
+
+fn exercise_policy(
+    requests: Vec<Request>,
+    limit: u16,
+    stalls: bool,
+    secret: u64,
+    kod_enabled: bool,
+) -> Vec<usize> {
     let (m4t, m4) = chan::<Meta, DefaultClock>();
     let (p4t, p4) = chan::<FrameWord32, DefaultClock>();
     let (m6t, m6) = chan::<Meta, DefaultClock>();
@@ -93,7 +103,9 @@ fn exercise(requests: Vec<Request>, limit: u16, stalls: bool, secret: u64) -> Ve
             if !kod && limit != 0 {
                 buckets[bucket] += 1;
             }
-            want.push((r.clone(), expected(r, kod)));
+            if !kod || kod_enabled {
+                want.push((r.clone(), expected(r, kod)));
+            }
         }
     }
     let state = dut.st.clone();
@@ -114,7 +126,7 @@ fn exercise(requests: Vec<Request>, limit: u16, stalls: bool, secret: u64) -> Ve
             tie(U::<8>::from(0xe8u8)),
             tie(U::<64>::from(LAT)),
             tie(U::<16>::from(limit)),
-            tie(Bit::One),
+            tie(Bit::from_bool(kod_enabled)),
             tie(U::<64>::from(rl_mult(secret))),
             tie(U::<16>::from(0u8)),
         ),
@@ -125,6 +137,7 @@ fn exercise(requests: Vec<Request>, limit: u16, stalls: bool, secret: u64) -> Ve
     let mut actual = Vec::new();
     let mut open = Vec::new();
     let mut ends = Vec::new();
+    let mut drained = 0;
     for t in 0..200_000 {
         if at < requests.len() {
             let r = &requests[at];
@@ -185,11 +198,18 @@ fn exercise(requests: Vec<Request>, limit: u16, stalls: bool, secret: u64) -> Ve
             }
         }
         sim.cycle();
-        if at == requests.len() && actual.len() == want.len() {
-            break;
+        // A final denied packet may still be in the hash/BRAM pipeline.
+        // Observe the outputs after its last input beat even in silent mode.
+        if at == requests.len() {
+            drained += 1;
+            if drained == 256 {
+                break;
+            }
         }
     }
     assert_eq!(at, requests.len());
+    assert_eq!(drained, 256);
+    assert!(open.is_empty(), "partial reply left in the output");
     assert_eq!(actual.len(), want.len());
     assert_eq!(metas.len(), want.len());
     for (got, (r, b)) in actual.iter().zip(want.iter()) {
@@ -202,6 +222,80 @@ fn exercise(requests: Vec<Request>, limit: u16, stalls: bool, secret: u64) -> Ve
     }
     ends
 }
+
+#[test]
+fn silent_limiter_shares_ipv6_prefix_but_not_other_sources() {
+    let mut packets = Vec::new();
+    for id in 0..64 {
+        let mut r = req(id);
+        r.port = 40000 + id as u16;
+        if r.v6 {
+            // Changing the interface identifier must not buy another quota.
+            r.src = (r.src & (u128::MAX << 64)) | id as u128;
+        } else {
+            r.src = if id < 32 { 0xc0000202 } else { 0xc0000203 };
+        }
+        packets.push(r);
+    }
+    // Two IPv4 sources and one IPv6 /64, each allowed two replies.
+    let ends = exercise_policy(packets, 2, true, SECRET, false);
+    assert_eq!(ends.len(), 6);
+}
+
+#[test]
+fn invalid_requests_neither_spend_quota_nor_trigger_kod() {
+    for v6 in [false, true] {
+        let mut packets = Vec::new();
+        for id in 0..24 {
+            let mut r = req(id);
+            r.v6 = v6;
+            r.src = req(v6 as usize).src;
+            match id % 12 {
+                0..=5 => r.port = [0, 7, 13, 17, 19, 37][id % 12],
+                6 => r.bytes.truncate(47),
+                7 => r.err = true,
+                8 => r.bytes[0] = 0x24,  // server mode
+                9 => r.bytes[0] = 0x13,  // unsupported version
+                10 => r.bytes[0] = 0x1b, // valid NTPv3
+                _ => {}
+            }
+            packets.push(r);
+        }
+        // The byte comparison checks one normal reply followed by three RATEs.
+        assert_eq!(exercise(packets, 1, true, SECRET).len(), 4);
+    }
+}
+#[test]
+fn extended_payload_keeps_original_nonce_and_checks_final_error() {
+    let mut packets = Vec::new();
+    for extra in [1, 2, 3, 4, 16, 255, 1400] {
+        for err in [false, true] {
+            for _ in 0..2 {
+                let mut r = req(packets.len());
+                r.bytes.resize(48 + extra, 0xa5);
+                r.err = err;
+                packets.push(r);
+            }
+        }
+    }
+    // Both families, all four final keep masks. Even a late error after
+    // the 48-byte header suppresses the entire reply, including metadata.
+    assert_eq!(exercise(packets, 0, true, SECRET).len(), 14);
+}
+
+#[test]
+fn transmit_timestamp_clamps_at_receive_time_under_stalls() {
+    let mut packets = Vec::new();
+    for ts in [NOW + LAT - 1, NOW + LAT, NOW + LAT + 1, NOW + (1 << 32)] {
+        for _ in 0..2 {
+            let mut r = req(packets.len());
+            r.ts = ts;
+            packets.push(r);
+        }
+    }
+    assert_eq!(exercise(packets, 0, true, SECRET).len(), 8);
+}
+
 #[test]
 fn policy_hash_wait_bram_read_and_kod_with_both_families() {
     for secret in [SECRET, 0, 1, u64::MAX] {

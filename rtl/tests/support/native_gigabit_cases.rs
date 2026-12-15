@@ -4,8 +4,8 @@
 clock!(GigaRx, 1, 0);
 clock!(GigaTx, 1, 0);
 #[derive(Default)]
-struct GigaCfg<const LIVE: bool>;
-impl<const LIVE: bool> ConfigSet for GigaCfg<LIVE> {
+struct GigaCfg<const LIMITED: bool, const POLLING: bool = false>;
+impl<const LIMITED: bool, const POLLING: bool> ConfigSet for GigaCfg<LIMITED, POLLING> {
     const LOCAL_MAC: u64 = Test::LOCAL_MAC;
     const LOCAL_IP4: u32 = Test::LOCAL_IP4;
     const GATEWAY_IP4: u32 = Test::GATEWAY_IP4;
@@ -13,15 +13,15 @@ impl<const LIVE: bool> ConfigSet for GigaCfg<LIVE> {
     const GATEWAY_IP6: u128 = Test::GATEWAY_IP6;
     const LOCAL_GUA: u128 = Test::LOCAL_GUA;
     const GUA_ENABLED: bool = Test::GUA_ENABLED;
-    const UPSTREAM: [(bool, u128, bool); 4] = if LIVE {
+    const UPSTREAM: [(bool, u128, bool); 4] = if POLLING {
         CliCfg::UPSTREAM
     } else {
         [(false, 0, false); 4]
     };
     const POLL_LOG2: u8 = Test::POLL_LOG2;
     const PRECISION_LOG2: i8 = Test::PRECISION_LOG2;
-    const RATE_LIMIT_PER_S: u16 = if LIVE { Test::RATE_LIMIT_PER_S } else { 0 };
-    const KOD_ENABLE: bool = LIVE;
+    const RATE_LIMIT_PER_S: u16 = if LIMITED { Test::RATE_LIMIT_PER_S } else { 0 };
+    const KOD_ENABLE: bool = LIMITED;
     const RATE_SECRET: u64 = Test::RATE_SECRET;
     const ENTROPY_SEED: u64 = Test::ENTROPY_SEED;
 }
@@ -327,7 +327,7 @@ fn gigabit_limiter_and_kod_while_polling_both_upstreams() {
     let mut frames: Vec<_> = requests.iter().map(|q| with_fcs(q)).collect();
     frames.insert(8, with_fcs(&arp_reply(UP4, UP4_MAC)));
     frames.insert(264, with_fcs(&na(UP6, UP6_MAC)));
-    let got = run_giga::<GigaCfg<true>, WarpClock<A_CLK>>(frames);
+    let got = run_giga::<GigaCfg<true, true>, WarpClock<A_CLK>>(frames);
     let mut resolved = [false; 2];
     let mut polled = [false; 2];
     let mut kod = [0; 2];
@@ -395,5 +395,92 @@ fn gigabit_limiter_and_kod_while_polling_both_upstreams() {
     // The production limiter deliberately leaks ~1/16 of over-limit requests.
     for count in kod {
         assert!(count >= 210, "only {count} RATE responses out of 256");
+    }
+}
+
+#[test]
+fn gigabit_timestamps_track_wire_spacing_across_drops() {
+    // Relative T2 intervals cancel the fixed PHY bias. Include dropped frames
+    // in the elapsed wire time to catch a shifted timestamp queue.
+    let requests = giga_requests(&[false, false, true, true, true, false], 300);
+    let mut expected = Vec::new();
+    let mut ns = 0u64;
+    let frames = requests.iter().enumerate().map(|(id, q)| {
+        let mut raw = with_fcs(q);
+        if matches!(id % 17, 7..=9) {
+            *raw.last_mut().unwrap() ^= 1;
+        } else {
+            expected.push((id, ns));
+        }
+        ns += (raw.len() as u64 + 20) * 8;
+        raw
+    });
+    let got = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    let mut stamps = vec![None; requests.len()];
+    for (frame, _) in &got {
+        let (id, ntp) = giga_reply(frame, &requests);
+        let t2 = be64(&ntp[32..40]);
+        let t3 = be64(&ntp[40..48]);
+        assert!(t3 > t2, "non-positive processing time for {id}");
+        assert!(stamps[id].replace((t2, t3)).is_none(), "duplicate {id}");
+    }
+    assert_eq!(got.len(), expected.len());
+    let first = stamps[0].unwrap().0;
+    let mut previous = [0; 2];
+    for (id, offset) in expected {
+        let (t2, t3) = stamps[id].expect("missing valid request");
+        let error = diff_ns(t2, first) - offset as f64;
+        // Allow two 100 MHz sampling periods plus fixed-point rounding.
+        assert!(error.abs() <= 20.5, "T2 spacing error for {id}: {error} ns");
+        let family = (requests[id][12] == 0x86) as usize;
+        assert!(t3 > previous[family], "T3 went backwards at {id}");
+        previous[family] = t3;
+    }
+}
+
+#[test]
+fn gigabit_rate_allowance_renews_on_second_boundary() {
+    // At 10000x, 64 mixed requests take ~0.635 NTP seconds. Starting
+    // at .25, put 24 invalid frames across the boundary so neither
+    // pipeline latency nor the phase of a clock decides the expected epoch.
+    let requests = giga_requests(&[false, true], 152);
+    let frames = requests.iter().enumerate().map(|(id, q)| {
+        let mut raw = with_fcs(q);
+        if (64..88).contains(&id) {
+            *raw.last_mut().unwrap() ^= 1;
+        }
+        raw
+    });
+    let got = run_giga::<GigaCfg<true>, WarpClock<10_000>>(frames);
+    let mut seen = [false; 152];
+    let mut limited = [[0; 2]; 2];
+    for (frame, _) in &got {
+        let (id, ntp) = giga_reply(frame, &requests);
+        assert!(
+            !(64..88).contains(&id) && !seen[id],
+            "unexpected reply {id}"
+        );
+        seen[id] = true;
+        let epoch = usize::from(id >= 88);
+        let index = (id - epoch * 88) / 2;
+        if ntp[1] == 0 {
+            assert!(index >= Test::RATE_LIMIT_PER_S as usize, "early KoD {id}");
+            assert_eq!(&ntp[12..16], b"RATE");
+            limited[epoch][id % 2] += 1;
+        } else {
+            assert_eq!(ntp[1], 16);
+            assert_eq!(
+                be32(&ntp[32..36]),
+                (CLOCK_START >> 64) as u32 + epoch as u32
+            );
+        }
+    }
+    assert_eq!(got.len(), 128);
+    // Allow normal replies deliberately leaked above the configured limit.
+    for count in limited.into_iter().flatten() {
+        assert!(
+            count >= 15,
+            "limiter inactive: {count} KoDs per 32 requests"
+        );
     }
 }
