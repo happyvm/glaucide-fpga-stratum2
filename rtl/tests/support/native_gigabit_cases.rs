@@ -262,7 +262,11 @@ fn giga_reply<'a>(frame: &'a [u8], requests: &[Vec<u8>]) -> (usize, &'a [u8]) {
     assert_eq!(&body[u + 2..u + 4], &request[u..u + 2]);
     let udp_len = (body.len() - u) as u16;
     assert_eq!(&body[u + 4..u + 6], &udp_len.to_be_bytes());
-    assert_eq!(body[ntp], 0xe4);
+    // This bench starts unsynchronised. LI is the local alarm, VN is
+    // echoed from the request and the server always sends mode 4.
+    assert_eq!(body[ntp], 0xc4 | (request[ntp] & 0x38));
+    assert_eq!(body[ntp + 2], request[ntp + 2], "Poll must be echoed");
+    assert_eq!(body[ntp + 3], Test::PRECISION_LOG2 as u8);
     let ps = if v6 {
         assert_eq!(&body[18..20], &udp_len.to_be_bytes());
         assert_eq!(body[20], 17);
@@ -380,8 +384,12 @@ fn gigabit_recovers_after_corrupt_frames() {
 
 // Unlike Ethernet padding, NTP extension bytes are part of both IP and UDP.
 fn giga_add_payload(frame: &mut Vec<u8>, extension: &[u8]) {
-    let udp = giga_udp_offset(frame);
     frame.extend_from_slice(extension);
+    giga_update_lengths(frame);
+}
+
+fn giga_update_lengths(frame: &mut [u8]) {
+    let udp = giga_udp_offset(frame);
     let udp_len = (frame.len() - udp) as u16;
     frame[udp + 4..udp + 6].copy_from_slice(&udp_len.to_be_bytes());
     if udp == 54 {
@@ -393,6 +401,104 @@ fn giga_add_payload(frame: &mut Vec<u8>, extension: &[u8]) {
         frame[24..26].copy_from_slice(&ip_check.to_be_bytes());
     }
     giga_set_udp_checksum(frame);
+}
+
+#[test]
+fn gigabit_ntp_mode_and_version_matrix() {
+    let mut requests = giga_requests(&[false, true], 4 * 8 * 8 * 2);
+    let mut expected = Vec::new();
+    for (id, request) in requests.iter_mut().enumerate() {
+        let mode = (id / 2 % 8) as u8;
+        let version = (id / 16 % 8) as u8;
+        let leap = (id / 128) as u8;
+        let ntp = giga_udp_offset(request) + 8;
+        request[ntp] = (leap << 6) | (version << 3) | mode;
+        // Include negative Poll exponents and the signed byte boundaries.
+        request[ntp + 2] = [0x80, 0xff, 0, 0x7f][leap as usize];
+        giga_set_udp_checksum(request);
+        if mode == 3 && matches!(version, 3 | 4) {
+            expected.push(id);
+        }
+    }
+    let frames = requests.iter().map(|q| with_fcs(q)).collect();
+    giga_expect_reply_ids(&requests, frames, expected);
+}
+
+#[test]
+fn gigabit_short_ntp_payloads_do_not_consume_the_next_request() {
+    const SHORT_LENGTHS: usize = 47;
+    let mut requests = giga_requests(&[false, true, true, false], 4 * SHORT_LENGTHS);
+    let mut frames = Vec::new();
+    for (id, request) in requests.iter_mut().enumerate() {
+        let ntp = giga_udp_offset(request) + 8;
+        if id % 2 == 0 {
+            request.truncate(ntp + 1 + id / 4);
+            // Even short mode-4 packets must be drained by the client.
+            request[ntp] = if id / 4 % 2 == 0 { 0x23 } else { 0x24 };
+        } else {
+            request[ntp] = if id % 4 == 1 { 0x1b } else { 0x23 };
+            request.extend(std::iter::repeat_n(0x5a, id / 4 % 4));
+        }
+        giga_update_lengths(request);
+        let mut wire = request.clone();
+        wire.resize(wire.len().max(60), 0);
+        frames.push(with_fcs(&wire));
+    }
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn gigabit_rejected_ntp_requests_leave_the_full_rate_allowance() {
+    const INVALID_PAIRS: usize = 32;
+    const VALID_PAIRS: usize = 64;
+    let mut requests = giga_requests(&[false, true], 2 * (INVALID_PAIRS + VALID_PAIRS));
+    for (id, request) in requests.iter_mut().enumerate() {
+        let udp = giga_udp_offset(request);
+        let ntp = udp + 8;
+        if id / 2 < INVALID_PAIRS {
+            match id / 2 % 10 {
+                0..=5 => {
+                    let port = [0u16, 7, 13, 17, 19, 37][id / 2 % 10];
+                    request[udp..udp + 2].copy_from_slice(&port.to_be_bytes());
+                }
+                6 => request[ntp] = 0x24, // Mode 4 is for the upstream client.
+                7 => request[ntp] = 0x13, // Unsupported version 2.
+                8 => request.truncate(ntp + 47),
+                _ => request[ntp] = 0x26, // Control message.
+            }
+        } else {
+            request[ntp] = if id / 2 % 2 == 0 { 0x1b } else { 0x23 };
+        }
+        giga_update_lengths(request);
+    }
+    let got = run_giga::<GigaCfg<true>, DisciplinedClock>(requests.iter().map(|q| with_fcs(q)));
+    let mut seen = vec![false; requests.len()];
+    let mut kod = [0; 2];
+    for (frame, _) in &got {
+        let (id, payload) = giga_reply(frame, &requests);
+        assert!(id / 2 >= INVALID_PAIRS, "reply to invalid request {id}");
+        assert!(
+            !std::mem::replace(&mut seen[id], true),
+            "duplicate reply {id}"
+        );
+        let index = id / 2 - INVALID_PAIRS;
+        match payload[1] {
+            16 => {}
+            0 => {
+                assert!(index >= Test::RATE_LIMIT_PER_S as usize, "early KoD {id}");
+                assert_eq!(&payload[12..16], b"RATE");
+                assert_eq!(&payload[16..24], &[0; 8]);
+                assert_eq!(&payload[32..40], &payload[24..32]);
+                assert_eq!(&payload[40..48], &payload[24..32]);
+                kod[id % 2] += 1;
+            }
+            other => panic!("unexpected stratum {other} for reply {id}"),
+        }
+    }
+    assert!(seen[2 * INVALID_PAIRS..].iter().all(|&reply| reply));
+    // The production configuration intentionally permits some replies
+    // past the limit. Still require RATE in both IP families.
+    assert!(kod.into_iter().all(|count| count >= 32), "KoDs: {kod:?}");
 }
 
 fn giga_check_reply_ids(requests: &[Vec<u8>], replies: &[TxLog], expected: Vec<usize>) {
