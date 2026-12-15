@@ -21,6 +21,9 @@ use ntp_fpga::top::{
 };
 use std::path::PathBuf;
 
+#[path = "top_gen/mii_reset.rs"]
+mod mii_reset;
+
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,6 +67,7 @@ fn main() {
     } else {
         fix_rst_clash(&ArtyBoard::verilog("arty_top"))
     };
+    let v = mii_reset::split_mii_resets(&v);
     std::fs::write(out.join("arty_top.v"), &v).expect("write arty_top.v");
     let wrapper_name = if split {
         "rtl/hdl/arty_top_board_split32.v"

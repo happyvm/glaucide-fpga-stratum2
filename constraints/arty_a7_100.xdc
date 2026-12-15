@@ -65,8 +65,7 @@ set_output_delay -clock eth_tx_clk -max 10.000 \
 set_output_delay -clock eth_tx_clk -min 0.000 \
     [get_ports {eth_tx_en eth_txd[0] eth_txd[1] eth_txd[2] eth_txd[3]}]
 
-# IOB TRUE: only takes effect if the top level registers these ports
-# (input flop for rx, output flop for tx). Vivado ignores it otherwise.
+# IOB TRUE packs the mii_rx input capture flops and mii_tx output flops.
 set_property IOB TRUE [get_ports {eth_rx_dv eth_rx_er eth_rxd[0] eth_rxd[1] eth_rxd[2] eth_rxd[3]}]
 set_property IOB TRUE [get_ports {eth_tx_en eth_txd[0] eth_txd[1] eth_txd[2] eth_txd[3]}]
 

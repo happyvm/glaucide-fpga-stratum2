@@ -4,7 +4,7 @@
 // clocks, reset sequencing and the PHY pins around the generated module
 // `arty_top` (rtl/src/top.rs, written to out/top/arty_top.v by
 // `cargo run -p ntp_fpga --bin top_gen`). Hand-written: only Xilinx
-// 7-series primitives (MMCME2_BASE, BUFG, BUFGCE, ODDR, IOBUF, PULLUP).
+// 7-series primitives (MMCME2_BASE, BUFG, ODDR, IOBUF, PULLUP).
 // Port names are those of constraints/arty_a7_100.xdc.
 //
 // Clocks
@@ -13,39 +13,12 @@
 //     CLKOUT1 /40 =  25 MHz -> BUFG -> clk_25   (PHY reference)
 //   eth_ref_clk = clk_25 forwarded through an ODDR (D1 = 1, D2 = 0), so the
 //   pin is driven by an IOB register and not by a clock net through fabric.
-//   eth_rx_clk (F15) and eth_tx_clk (H16), 25 MHz from the PHY, each go
-//   through one IBUF to two global buffers: a BUFG (free-running copy, only
-//   for the two enable synchroniser flops) and a BUFGCE (the clock of the
-//   MII domain, `clk_rx` / `clk_tx` of arty_top). Seven global buffers.
+//   eth_rx_clk (F15) and eth_tx_clk (H16) each drive an ungated BUFG.
 //
-// Reset (one `rst` net reaches every module of arty_top, synchronous to the
-// clock of each module; TxHDL netlists have one reset)
-//   * `locked` of the MMCM is synchronised into clk_sys (two flops, cleared
-//     asynchronously while the MMCM is unlocked).
-//   * A sequencer in clk_sys then walks through four phases, counted by
-//     `seq` (one clk_sys cycle per count):
-//       HOLD    (seq   0..127): rst = 1, MII clocks enabled. Every MII-domain
-//                                register sees the reset on >= 30 edges of
-//                                its clock (when the PHY runs its clocks).
-//       GATE    (seq 128..159): rst = 1, MII clock enables dropped. Within
-//                                3 MII cycles (2 synchroniser flops + the
-//                                BUFGCE) the MII clocks stop.
-//       RELEASE (seq 160..191): rst = 0 in clk_sys (synchronous to clk_sys:
-//                                the sequencer's own flop). The MII domains
-//                                have no clock edge, so their registers
-//                                cannot see the release near an edge.
-//       RUN     (seq 192):       MII clock enables raised (synchronised in
-//                                each MII clock by two ASYNC_REG flops
-//                                clocked by the free-running BUFG copy; the
-//                                BUFGCE switches glitch-free).
-//   So the reset is released synchronously in clk_sys, and in each MII
-//   domain while its clock is stopped: no recovery/removal hazard in any
-//   domain. While the MMCM is unlocked the sequencer is held in HOLD.
-//   At power-up every register already holds its initial value
-//   (bitstream INIT = the unit's reset value, `reg x = v` in the netlist),
-//   so the MII domains are consistent even if the PHY clocks are absent
-//   during HOLD (the DP83848J is held in reset by `phy_init`, which only
-//   starts after `rst` is released).
+// The system sequencer holds reset while the MMCM locks. On each PHY
+// clock, a two-flop reset synchroniser asserts even with no clock and
+// releases on two local edges. The PHY may start those clocks after
+// clk_sys has left reset. MII logic takes only its local reset.
 //
 // PHY management
 //   eth_rstn <= phy_rstn, eth_mdc <= mdc (registers of phy_init),
@@ -54,7 +27,9 @@
 //   (the board also has a pull-up resistor).
 //
 // MII data
-//   eth_rxd / eth_rx_dv / eth_rx_er go straight into mii_rx (clk_rx);
+//   eth_rxd / eth_rx_dv / eth_rx_er go to input capture flops in mii_rx
+//   (clk_rx). The decoder reads those flops, and its SFD event retains the
+//   timing of the unpipelined input. The XDC packs those flops into the IOB.
 //   eth_txd / eth_tx_en come straight from mii_tx's registers (clk_tx), so
 //   Vivado can pack them in the IOB (IOB TRUE in the XDC). eth_col and
 //   eth_crs are declared (the XDC places them) and unused.
@@ -144,43 +119,38 @@ module arty_top_board (
     else         locked_s <= {locked_s[0], 1'b1};
   end
 
-  localparam [7:0] SEQ_GATE    = 8'd128;
   localparam [7:0] SEQ_RELEASE = 8'd160;
-  localparam [7:0] SEQ_RUN     = 8'd192;
-
-  reg [7:0] seq    = 8'd0;
-  reg       rst    = 1'b1;  // to every module of arty_top
-  reg       mii_ce = 1'b1;  // MII clock enable request
+  reg [7:0] seq = 8'd0;
+  reg       rst = 1'b1;
   always @(posedge clk_sys) begin
     if (!locked_s[1]) begin
-      seq    <= 8'd0;
-      rst    <= 1'b1;
-      mii_ce <= 1'b1;
+      seq <= 8'd0;
+      rst <= 1'b1;
     end else begin
-      if (seq != SEQ_RUN) seq <= seq + 8'd1;
-      rst    <= (seq < SEQ_RELEASE);
-      mii_ce <= (seq < SEQ_GATE) || (seq == SEQ_RUN);
+      if (seq != SEQ_RELEASE) seq <= seq + 8'd1;
+      rst <= (seq < SEQ_RELEASE);
     end
   end
 
   // ------------------------------------------------------------------
-  // MII clocks: free-running copy for the enable synchroniser, gated
-  // copy for the MII domain.
+  // MII clocks and local resets
   // ------------------------------------------------------------------
-  wire rx_clk_ibuf, rx_clk_free, clk_rx;
-  wire tx_clk_ibuf, tx_clk_free, clk_tx;
+  wire rx_clk_ibuf, clk_rx, tx_clk_ibuf, clk_tx;
   IBUF u_rx_clk_ibuf (.I(eth_rx_clk), .O(rx_clk_ibuf));
   IBUF u_tx_clk_ibuf (.I(eth_tx_clk), .O(tx_clk_ibuf));
-  BUFG u_rx_free_bufg (.I(rx_clk_ibuf), .O(rx_clk_free));
-  BUFG u_tx_free_bufg (.I(tx_clk_ibuf), .O(tx_clk_free));
+  BUFG u_rx_bufg (.I(rx_clk_ibuf), .O(clk_rx));
+  BUFG u_tx_bufg (.I(tx_clk_ibuf), .O(clk_tx));
 
-  (* ASYNC_REG = "TRUE" *) reg [1:0] rx_ce_s = 2'b00;
-  (* ASYNC_REG = "TRUE" *) reg [1:0] tx_ce_s = 2'b00;
-  always @(posedge rx_clk_free) rx_ce_s <= {rx_ce_s[0], mii_ce};
-  always @(posedge tx_clk_free) tx_ce_s <= {tx_ce_s[0], mii_ce};
-
-  BUFGCE u_rx_bufgce (.I(rx_clk_ibuf), .CE(rx_ce_s[1]), .O(clk_rx));
-  BUFGCE u_tx_bufgce (.I(tx_clk_ibuf), .CE(tx_ce_s[1]), .O(clk_tx));
+  (* ASYNC_REG = "TRUE" *) reg [1:0] rx_reset_s = 2'b11;
+  (* ASYNC_REG = "TRUE" *) reg [1:0] tx_reset_s = 2'b11;
+  always @(posedge clk_rx or posedge rst) begin
+    if (rst) rx_reset_s <= 2'b11;
+    else     rx_reset_s <= {rx_reset_s[0], 1'b0};
+  end
+  always @(posedge clk_tx or posedge rst) begin
+    if (rst) tx_reset_s <= 2'b11;
+    else     tx_reset_s <= {tx_reset_s[0], 1'b0};
+  end
 
   // ------------------------------------------------------------------
   // MDIO
@@ -188,6 +158,10 @@ module arty_top_board (
   wire mdio_o, mdio_oe, mdio_i;
   IOBUF u_mdio_iobuf (.IO(eth_mdio), .I(mdio_o), .T(~mdio_oe), .O(mdio_i));
   PULLUP u_mdio_pullup (.O(eth_mdio));
+  // The MDIO state machine samples near the end of the MDC low half.
+  // Two clk_sys stages fit inside that interval.
+  (* ASYNC_REG = "TRUE" *) reg [1:0] mdio_s = 2'b11;
+  always @(posedge clk_sys) mdio_s <= {mdio_s[0], mdio_i};
 
   // ------------------------------------------------------------------
   // The design
@@ -198,10 +172,12 @@ module arty_top_board (
     .clk_tx(clk_tx),
     .clk(clk_sys),
     .rst(rst),
+    .rst_rx(rx_reset_s[1]),
+    .rst_tx(tx_reset_s[1]),
     .rxd(eth_rxd),
     .rx_dv(eth_rx_dv),
     .rx_er(eth_rx_er),
-    .mdio_i(mdio_i),
+    .mdio_i(mdio_s[1]),
     .txd(eth_txd),
     .tx_en(eth_tx_en),
     .phy_rstn(phy_rstn),

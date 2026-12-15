@@ -148,16 +148,10 @@
 //!
 //! # Reset
 //!
-//! One `rst` net reaches every module (TxHDL netlist), synchronous to each
-//! module's clock edge. The board wrapper (`rtl/hdl/arty_top_board.v`)
-//! generates it in `clk_sys` from the MMCM `locked` (two-flop synchroniser
-//! and a counter) and makes it safe for the two MII domains by stopping
-//! their clocks (`BUFGCE`) around the release: reset is asserted with the
-//! MII clocks running (their registers see it for many edges), the clocks
-//! are gated off, the reset is released in `clk_sys`, then the clocks are
-//! re-enabled; each `BUFGCE` enable is synchronised (two flops) in its own
-//! ungated clock. So no MII-domain register sees the reset edge near a
-//! clock edge. See the wrapper's header.
+//! TxHDL emits one synchronous reset. For the board, `top_gen` splits out
+//! the two MII resets. The wrapper asserts them even with the PHY clocks
+//! stopped and releases each through a two-flop local synchroniser. The
+//! related MMCM domains keep the system reset.
 use crate::arp::{Arp, ArpEntry};
 use crate::clock::DisciplinedClock;
 use crate::clocks::{ClkRx, ClkTx};
@@ -913,17 +907,25 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> TopCore<R, T> for ArtyCore
 /// (`Out<Bit, ClkTx>`), `phy_rstn`, `mdc`, `mdio_o`, `mdio_oe`, `link_up`,
 /// `id_ok`, `phy_ready` (`Out<Bit>`, `clk_sys`) out. `txd`/`tx_en` come
 /// straight from `mii_tx`'s registers (IOB-packable); `rxd`/`rx_dv`/`rx_er`
-/// go straight into `mii_rx`. The netlist adds the clock inputs `clk`
+/// use dedicated input capture in the board build. The netlist adds `clk`
 /// (`clk_sys`), `clk_rx`, `clk_tx` and `rst`.
 #[derive(Trace)]
-pub struct ArtyTopG<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>> {
-    pub mii_rx: MiiRxG<R>,
+pub struct ArtyTopG<
+    R: Clock,
+    T: Clock,
+    P: PhyTiming,
+    K: TopCore<R, T>,
+    const CAPTURE_PINS: bool = false,
+> {
+    pub mii_rx: MiiRxG<R, CAPTURE_PINS>,
     pub mii_tx: MiiTxG<T>,
     pub phy: PhyInit<P>,
     pub core: K,
 }
 
-impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>> Default for ArtyTopG<R, T, P, K> {
+impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: bool> Default
+    for ArtyTopG<R, T, P, K, CAPTURE_PINS>
+{
     fn default() -> Self {
         ArtyTopG {
             mii_rx: Default::default(),
@@ -936,7 +938,7 @@ impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>> Default for ArtyTopG<R,
 
 /// The top at the board's MII clocks `ClkRx`/`ClkTx`; [`ArtyTopG`] takes
 /// them as parameters (the pin-level tests simulate the real 25 MHz ratio).
-pub type ArtyTopOf<P, K> = ArtyTopG<ClkRx, ClkTx, P, K>;
+pub type ArtyTopOf<P, K> = ArtyTopG<ClkRx, ClkTx, P, K, true>;
 
 /// The server-only top: core [`ArtyCore`] with configuration `C` and
 /// synchronisation source `S` (Phase A; the system tests of `top.rs`).
@@ -950,7 +952,7 @@ pub type ArtyTopClk<R, T, C, S, P> = ArtyTopG<R, T, P, ArtyCore<R, T, C, S>>;
 pub type ArtyBoard = ArtyTop<crate::config::Board, Standalone, crate::phy_init::Board>;
 
 #[lower]
-impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>>
+impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: bool>
     Unit<
         (In<U<4>, R>, In<Bit, R>, In<Bit, R>, In<Bit>),
         (
@@ -964,7 +966,7 @@ impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>>
             Out<Bit>,
             Out<Bit>,
         ),
-    > for ArtyTopG<R, T, P, K>
+    > for ArtyTopG<R, T, P, K, CAPTURE_PINS>
 {
     async fn run(
         &mut self,
