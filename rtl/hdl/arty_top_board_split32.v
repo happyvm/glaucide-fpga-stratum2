@@ -17,10 +17,9 @@
 //   pin is driven by an IOB register and not by a clock net through fabric.
 //   eth_rx_clk (F15) and eth_tx_clk (H16) each drive an ungated BUFG.
 //
-// The system sequencer holds reset while the MMCM locks. On each PHY
-// clock, a two-flop reset synchroniser asserts even with no clock and
-// releases on two local edges. The PHY may start those clocks after
-// clk_sys has left reset. MII logic takes only its local reset.
+// arty_reset holds startup until the MMCM locks. Resets that drive
+// the core and its memory controls are registered in their own domains.
+// A pending MII reset is caught even when the PHY clock is stopped.
 //
 // PHY management
 //   eth_rstn <= phy_rstn, eth_mdc <= mdc (registers of phy_init),
@@ -118,28 +117,6 @@ module arty_top_board (
   OBUF u_ref_obuf (.I(eth_ref_clk_q), .O(eth_ref_clk));
 
   // ------------------------------------------------------------------
-  // Reset sequencer (clk_sys)
-  // ------------------------------------------------------------------
-  (* ASYNC_REG = "TRUE" *) reg [1:0] locked_s = 2'b00;
-  always @(posedge clk_sys or negedge locked) begin
-    if (!locked) locked_s <= 2'b00;
-    else         locked_s <= {locked_s[0], 1'b1};
-  end
-
-  localparam [7:0] SEQ_RELEASE = 8'd160;
-  reg [7:0] seq = 8'd0;
-  reg       rst = 1'b1;
-  always @(posedge clk_sys) begin
-    if (!locked_s[1]) begin
-      seq <= 8'd0;
-      rst <= 1'b1;
-    end else begin
-      if (seq != SEQ_RELEASE) seq <= seq + 8'd1;
-      rst <= (seq < SEQ_RELEASE);
-    end
-  end
-
-  // ------------------------------------------------------------------
   // MII clocks and local resets
   // ------------------------------------------------------------------
   wire rx_clk_ibuf, clk_rx, tx_clk_ibuf, clk_tx;
@@ -148,16 +125,12 @@ module arty_top_board (
   BUFG u_rx_bufg (.I(rx_clk_ibuf), .O(clk_rx));
   BUFG u_tx_bufg (.I(tx_clk_ibuf), .O(clk_tx));
 
-  (* ASYNC_REG = "TRUE" *) reg [1:0] rx_reset_s = 2'b11;
-  (* ASYNC_REG = "TRUE" *) reg [1:0] tx_reset_s = 2'b11;
-  always @(posedge clk_rx or posedge rst) begin
-    if (rst) rx_reset_s <= 2'b11;
-    else     rx_reset_s <= {rx_reset_s[0], 1'b0};
-  end
-  always @(posedge clk_tx or posedge rst) begin
-    if (rst) tx_reset_s <= 2'b11;
-    else     tx_reset_s <= {tx_reset_s[0], 1'b0};
-  end
+  wire rst, rst_rx, rst_tx, rst_net, rst_sync;
+  arty_reset u_reset (
+    .clk_sys(clk_sys), .clk_net(clk_net), .clk_sync(clk_25),
+    .clk_rx(clk_rx), .clk_tx(clk_tx), .locked(locked),
+    .rst_sys(rst), .rst_net(rst_net), .rst_sync(rst_sync), .rst_rx(rst_rx), .rst_tx(rst_tx)
+  );
 
   // ------------------------------------------------------------------
   // MDIO
@@ -181,8 +154,10 @@ module arty_top_board (
     .clk_net(clk_net),
     .clk_sync(clk_25),
     .rst(rst),
-    .rst_rx(rx_reset_s[1]),
-    .rst_tx(tx_reset_s[1]),
+    .rst_net(rst_net),
+    .rst_sync(rst_sync),
+    .rst_rx(rst_rx),
+    .rst_tx(rst_tx),
     .rxd(eth_rxd),
     .rx_dv(eth_rx_dv),
     .rx_er(eth_rx_er),

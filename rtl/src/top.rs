@@ -148,10 +148,11 @@
 //!
 //! # Reset
 //!
-//! TxHDL emits one synchronous reset. For the board, `top_gen` splits out
-//! the two MII resets. The wrapper asserts them even with the PHY clocks
-//! stopped and releases each through a two-flop local synchroniser. The
-//! related MMCM domains keep the system reset.
+//! TxHDL emits one synchronous reset. For the board, `top_gen` assigns a
+//! local reset to each clock domain. The wrapper captures a reset request
+//! even if the PHY clock is stopped. Fully synchronous output stages drive
+//! the MII memory controls, and the related MMCM domains use one registered
+//! reset leaf per clock.
 use crate::arp::{Arp, ArpEntry};
 use crate::clock::DisciplinedClock;
 use crate::clocks::{ClkRx, ClkTx};

@@ -2,8 +2,8 @@
 //! Writes the Verilog of the board build (task T1.11) to `out/top/`:
 //! `arty_top.v` (the generated module tree of `ArtyBoard`, one module per
 //! unit plus the registered channel module `arty_top_txhdl_chan`), a copy
-//! of the hand-written board wrapper `arty_top_board.v` (from `rtl/hdl/`),
-//! and `files.f`, the list of sources in compile order for Vivado
+//! of the board wrapper `arty_top_board.v`, the shared `arty_reset.v`, and
+//! `files.f`, the list of sources in compile order for Vivado
 //! (`tools/vivado/build.tcl`). Run from anywhere in the workspace:
 //! `cargo run -p ntp_fpga --bin top_gen` (an optional argument overrides
 //! the output directory).
@@ -21,8 +21,8 @@ use ntp_fpga::top::{
 };
 use std::path::PathBuf;
 
-#[path = "top_gen/mii_reset.rs"]
-mod mii_reset;
+#[path = "top_gen/board_reset.rs"]
+mod board_reset;
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -67,7 +67,7 @@ fn main() {
     } else {
         fix_rst_clash(&ArtyBoard::verilog("arty_top"))
     };
-    let v = mii_reset::split_mii_resets(&v);
+    let v = board_reset::split_clock_resets(&v);
     std::fs::write(out.join("arty_top.v"), &v).expect("write arty_top.v");
     let wrapper_name = if split {
         "rtl/hdl/arty_top_board_split32.v"
@@ -77,11 +77,13 @@ fn main() {
     let wrapper =
         std::fs::read_to_string(root.join(wrapper_name)).expect("read rtl/hdl/arty_top_board.v");
     std::fs::write(out.join("arty_top_board.v"), wrapper).expect("write arty_top_board.v");
-    let files = "arty_top.v\narty_top_board.v\n";
+    std::fs::copy(root.join("rtl/hdl/arty_reset.v"), out.join("arty_reset.v"))
+        .expect("copy arty_reset.v");
+    let files = "arty_top.v\narty_reset.v\narty_top_board.v\n";
     std::fs::write(out.join("files.f"), files).expect("write files.f");
     let modules = v.lines().filter(|l| l.starts_with("module ")).count();
     println!(
-        "{}: arty_top.v ({} modules, {} lines), arty_top_board.v, files.f",
+        "{}: arty_top.v ({} modules, {} lines), arty_reset.v, arty_top_board.v, files.f",
         out.display(),
         modules,
         v.lines().count()
