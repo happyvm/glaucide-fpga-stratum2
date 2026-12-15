@@ -1460,6 +1460,64 @@ fn kod_needs_the_origin_and_is_cleared_by_disable() {
     b.until_reqs(2, 600);
 }
 
+#[test]
+fn expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let mut b = bench();
+        b.set_ntp(u64::MAX - SEC / 2);
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let expired = b.reqs[0].clone();
+        assert_eq!(expired.t1() >> 32, u32::MAX as u64);
+
+        b.advance(2 * SEC, 8, 100);
+        b.until_reqs(2, 300);
+        let current = b.reqs[1].clone();
+        assert_eq!(current.t1() >> 32, 1);
+        assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [0]);
+
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            b.feed(kod_reply(&expired, peer, code));
+        }
+        b.feed(good_reply(&expired, peer, 0));
+        assert!(b.samples_got.is_empty());
+        assert_eq!(b.misses.len(), 1);
+
+        let reply = good_reply(&current, peer, 7);
+        b.feed(reply.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &current, &reply, 0);
+        b.advance(2 * SEC, 8, 100);
+        b.until_reqs(3, 300);
+        assert_eq!(b.misses.len(), 1, "retired KoD changed the new poll");
+    }
+}
+
+#[test]
+fn reconfigured_slot_rejects_replies_from_its_previous_upstream() {
+    let (mut b, old, peer) = one_request(false);
+    b.slot(0, peer, false, false);
+    b.run(20);
+    b.slot(0, PEER6, true, true);
+    b.until_reqs(2, 300);
+    let current = b.reqs[1].clone();
+    assert!(current.v6);
+    assert_eq!(current.dst_ip, PEER6);
+
+    // Even an old IPv4 peer echoing the current Origin cannot affect the
+    // replacement IPv6 peer. Both families share the client state machine.
+    let mut stale = kod_reply(&old, peer, b"DENY");
+    stale.pay[24..32].copy_from_slice(&current.t1().to_be_bytes());
+    b.feed(stale);
+    b.feed(good_reply(&old, peer, 0));
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+
+    let reply = good_reply(&current, PEER6, 9);
+    b.feed(reply.clone());
+    assert_eq!(b.samples_got.len(), 1);
+    check_good(&b.samples_got[0].0, &current, &reply, 0);
+}
+
 // ------------------------------------------------------------ Verilog
 
 #[test]
