@@ -104,3 +104,92 @@ fn gigabit_split_clock_large_echo_burst_recovers_with_extra_spacing() {
     assert!(!skipped.get(), "paced traffic still overran RX");
     giga_check_mixed_replies(&requests, replies, expected);
 }
+
+#[test]
+fn gigabit_split_clock_ntp_t2_keeps_its_wire_spacing_during_icmp_overflow() {
+    let (requests, frames, _) = giga_echo_traffic(&giga_echo_cases());
+    let mut wire_ns = 0;
+    let mut ingress_offsets = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        if index % 3 == 1 {
+            ingress_offsets.push(wire_ns);
+        }
+        // All frames consume wire time, including those cut at ingress.
+        wire_ns += (frame.len() + 20) * 8;
+    }
+
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    let mut stamps = vec![None; requests.len()];
+    for (frame, _) in &replies {
+        if matches!(kind(frame), Kind::Reply(..)) {
+            let (id, payload) = giga_reply(frame, &requests);
+            assert!(stamps[id].replace(be64(&payload[32..40])).is_none());
+        }
+    }
+    let first_t2 = stamps[0].expect("missing first NTP reply");
+    let mut worst = 0.0f64;
+    for (id, (stamp, offset)) in stamps.into_iter().zip(&ingress_offsets).enumerate() {
+        let expected = *offset - ingress_offsets[0];
+        let error =
+            diff_ns(stamp.expect("missing NTP reply during overflow"), first_t2) - expected as f64;
+        // Relative spacing cancels the fixed bias of the simulated PHY.
+        assert!(error.abs() <= 20.5, "T2 spacing error for {id}: {error} ns");
+        worst = worst.max(error.abs());
+    }
+    assert_eq!(ingress_offsets.len(), requests.len());
+    println!("Worst relative NTP T2 spacing error under ICMP overflow: {worst:.2} ns");
+}
+
+#[test]
+fn gigabit_split_clock_returns_rx_stamp_credits_after_icmp_overflow() {
+    let mut cases = giga_echo_cases().to_vec();
+    let first_followup = cases.len();
+    cases.extend([(false, 47), (true, 48)]);
+    let (requests, frames, expected) = giga_echo_traffic(&cases);
+    let first_followup_frame = first_followup * 3;
+    let burst_bytes = 128
+        + frames[..first_followup_frame]
+            .iter()
+            .map(|frame| frame.len() as u64 + 20)
+            .sum::<u64>();
+    // Sample 100 us into a 120 us idle interval after the original burst.
+    // This leaves enough time to consume a full FIFO through the byte path.
+    let sample_tick = (burst_bytes + 12_500) * 8 / 5;
+    let quiescent = std::cell::Cell::new(None);
+    let (replies, _) = run_giga_observed::<GigaCfg<false>, DisciplinedClock, _>(
+        frames,
+        0,
+        &[(first_followup_frame, 15_000)],
+        |_| {},
+        |core| {
+            let fifo = &core.rx_path.data;
+            let ingress = &core.rx_path.ingress;
+            let write = fifo.wbin;
+            let read = fifo.rbin;
+            let pending = ingress.pend;
+            let credits = ingress.cred;
+            let quiescent = &quiescent;
+            move |tick| {
+                if tick == sample_tick {
+                    quiescent.set(Some((
+                        write.get() == read.get(),
+                        !pending.get().to_bool(),
+                        credits.get().raw(),
+                    )));
+                }
+            }
+        },
+    );
+    assert_eq!(
+        quiescent.get(),
+        Some((true, true, ntp_fpga::rx_path::STAMP_DEPTH as u128))
+    );
+    // The original overload costs three echoes. Both fresh echoes and
+    // their NTP packets must pass once the receive path has recovered.
+    let delivered = expected
+        .into_iter()
+        .enumerate()
+        .filter_map(|(id, reply)| (!matches!(id, 9..=11)).then_some(reply))
+        .collect();
+    giga_check_mixed_replies(&requests, replies, delivered);
+}
