@@ -53,6 +53,12 @@ pub const fn schedule(key: u128) -> [u128; 11] {
     keys
 }
 
+/// Derive the CMAC subkey table during provisioning. Disabled slots
+/// have neither a credential nor a derived subkey.
+pub fn server_subkeys(keys: &[u128]) -> Vec<u128> {
+    keys.iter().map(|&key| if key == 0 { 0 } else { subkey(schedule(key)) }).collect()
+}
+
 pub const fn subkey(keys: [u128; 11]) -> u128 {
     let mut state = keys[0];
     let mut r = 1;

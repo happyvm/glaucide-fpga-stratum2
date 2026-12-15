@@ -440,7 +440,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                     tie(Bit::from_bool(C::KOD_ENABLE)),
                                     tie(U::<64>::new(rl_mult(C::RATE_SECRET) as u128)),
                                     tie(U::<16>::from(RL_LEAK_Q16)),
-                                    tie(U::<128>::from(0u8)), tie(Bit::Zero),
+                                    tie(U::<128>::from(0u8)), tie(U::<12>::from(0u8)),
                                 ),
                                 (rm_tx, rp_tx),
                             ),

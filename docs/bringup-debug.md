@@ -182,8 +182,8 @@ Le limiteur utilise 4 096 cases de hachage. Plusieurs IP peuvent partager
 une case et recevoir des `RATE` même si chacune émet à un rythme modéré.
 Le profil conserve ce comportement pour le mesurer sur le banc.
 
-Le format UART du bitstream de charge ajoute les six compteurs suivants
-après les seize compteurs historiques. Le mot de discipline vient en dernier.
+Le bitstream de charge ajoute dix compteurs après les seize compteurs
+historiques. Les six premiers sont communs avec la version antérieure.
 
 | Champ | Mesure |
 |---|---|
@@ -193,6 +193,21 @@ après les seize compteurs historiques. Le mot de discipline vient en dernier.
 | 20 | Réponses NTP avec heure synchronisée (stratum 1 à 15) |
 | 21 | Réponses `RATE` |
 | 22 | Réponses NTP non synchronisées (stratum 16) |
+| 23 | Réponses entrelacées décidées avec un SFD TX confirmé |
+| 24 | Tentatives entrelacées revenues au mode classique |
+| 25 | Évictions d’une ancienne entrée par un autre échange confirmé |
+| 26 | Tentatives revenues au mode classique avec un cookie correspondant âgé d’au moins 2 048 s |
+
+Une tentative est une requête NTPv4 admise par le serveur avec des champs
+Origin et Receive non nuls, et un Receive différent du Transmit. Le compteur
+26 est inclus dans le 24. Les compteurs de décision du serveur peuvent
+précéder les compteurs d’émission MII.
+
+Le reste du relevé de charge contient 17 mots de mesures, puis le mot de
+discipline historique. À 115 200 bauds, les 400 octets par seconde occupent
+environ 35 ms de liaison série. Le profil de débogage sans `--load-test`
+garde son format initial. Le décodeur reconnaît aussi les anciens relevés
+de charge à 22 compteurs.
 
 Enregistrez le port série à 115200 bauds, 8N1, par exemple dans
 `uart.log`. Le premier relevé sert de référence pour calculer les
@@ -200,7 +215,45 @@ Enregistrez le port série à 115200 bauds, 8N1, par exemple dans
 
 ```sh
 python3 tools/ntpperf/uart_load.py uart.log > counters.csv
+python3 tools/ntpperf/uart_load.py --summary uart.log > jitter.csv
 NTP_LOAD_CLIENTS=16384 cargo test --release -p ntp_fpga --test top_split32 split_clock_preserves_distinct_off_subnet_ipv4_load_clients
+```
+
+### Mesurer le décalage et la gigue
+
+Les trois points de mesure capturent les transactions acceptées à 25 MHz.
+Les durées sont des entiers NTP 32.32 sur deux mots, poids fort en premier.
+Seuls les décalages sont signés. Les valeurs du CSV sont en nanosecondes.
+
+| Mots UART | Étape | Mesures après le mot de contrôle |
+|---|---|---|
+| 27–31 | `raw` | Décalage et délai aller-retour calculés par le client |
+| 32–38 | `filtered` | Décalage, délai et gigue du pair après le filtre |
+| 39–43 | `servo` | Décalage et gigue de la sélection remise au servo |
+| 44 | État | Mot de discipline historique |
+
+Le mot de contrôle de chaque étape contient le bit d’époque en bit 31,
+la validité en bit 30, le numéro du pair en bits 29–28 et un compteur
+sur 28 bits. Les colonnes `*_new` indiquent le nombre de transactions
+depuis la ligne précédente. Si cette valeur dépasse un, seule la dernière
+mesure est disponible. Les mesures invalides et celles qui n’ont pas changé
+de numéro de séquence sont laissées vides.
+
+Pour comparer deux paliers, enregistrer séparément une période calme et
+une période chargée, une fois le serveur synchronisé. Attendre plusieurs
+sondages amont par palier. Le résumé regroupe les observations par étape,
+pair et bit d’époque. Il donne la médiane signée et les percentiles 95 et 99
+de la valeur absolue. Un saut d’horloge change le bit d’époque. Découper
+la capture avant un deuxième saut pour ne pas regrouper deux périodes.
+Les trois étapes peuvent se mettre à jour à des instants différents.
+Les mesures du servo décrivent sa consigne. Il faut une référence externe
+pour mesurer l’erreur absolue de l’horloge physique.
+
+Le test suivant utilise Icarus Verilog si disponible pour vérifier les
+octets émis, les compteurs, les signes et les conversions du CSV.
+
+```sh
+python3 -m unittest discover tools/ntpperf -v
 ```
 
 Sur un palier, comparez le nombre de trames envoyées par le générateur

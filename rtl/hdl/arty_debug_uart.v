@@ -4,25 +4,26 @@ module arty_debug_uart #(
     parameter integer CLOCK_HZ = 50_000_000,
     parameter integer BAUD = 115200,
     parameter integer REPORT_CYCLES = CLOCK_HZ,
-    parameter integer EVENTS = 10
+    parameter integer EVENTS = 10,
+    parameter integer STATUS_WORDS = 1
 ) (
     input wire clk,
     input wire rst,
     input wire [2:0] phy,
     input wire [EVENTS-1:0] events,
-    input wire [31:0] status,
+    input wire [32 * STATUS_WORDS-1:0] status,
     output wire tx
 );
     localparam integer BIT_CYCLES = (CLOCK_HZ + BAUD / 2) / BAUD;
     localparam integer TIMER_BITS = $clog2(REPORT_CYCLES + 1);
     localparam integer BAUD_BITS = $clog2(BIT_CYCLES + 1);
-    localparam integer FIELDS = EVENTS + 1;
+    localparam integer FIELDS = EVENTS + STATUS_WORDS;
     localparam integer LINE_BYTES = 4 + 9 * FIELDS;
     localparam integer INDEX_BITS = $clog2(LINE_BYTES);
 
     reg [EVENTS-1:0] events_q;
     reg [2:0] phy_q, phy_snapshot;
-    reg [31:0] status_q;
+    reg [32 * STATUS_WORDS-1:0] status_q;
     wire [32 * EVENTS-1:0] counts;
     genvar i;
     generate for (i = 0; i < EVENTS; i = i + 1) begin : counters

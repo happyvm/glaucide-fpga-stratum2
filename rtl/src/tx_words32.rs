@@ -17,8 +17,27 @@ use txhdl::{check, cover, lower, with, Trace, Transaction, Value};
 #[derive(Transaction, Value, Clone, Copy, Default, Debug)]
 pub struct TxCompletion {
     pub client: Bit,
+    /// High bit selects the authenticated partition. The low ten bits
+    /// identify the key slot or the folded destination IP of a reply.
+    pub slot: U<11>,
     pub cookie: U<64>,
     pub stamp: U<64>,
+}
+
+/// Hash the XOR of all 16-bit words in the destination address. Keep
+/// consecutive IPv4 hosts separate. The full IP is checked on lookup.
+#[lower]
+pub fn plain_slot(fold: U<16>, ipv6: Bit) -> U<11> {
+    let salt = mux(ipv6, U::<10>::from(0x2d5u16), U::<10>::from(0u8));
+    (fold.slice::<0, 10>() ^ fold.slice::<10, 6>().zext::<10>() ^ salt).zext::<11>()
+}
+
+#[lower]
+pub fn peer_slot(ip: U<128>, ipv6: Bit) -> U<11> {
+    let v4 = ip.slice::<0, 16>() ^ ip.slice::<16, 16>();
+    let high = ip.slice::<32, 16>() ^ ip.slice::<48, 16>() ^ ip.slice::<64, 16>()
+        ^ ip.slice::<80, 16>() ^ ip.slice::<96, 16>() ^ ip.slice::<112, 16>();
+    plain_slot(v4 ^ mux(ipv6, high, U::<16>::from(0u8)), ipv6)
 }
 
 /// Nominal latency from the SFD strobe to the capture, in ns (see the
@@ -82,21 +101,24 @@ pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, 
     pub stamp: Reg<U<64>, S>,
     pub pend: Reg<Bit, S>,
     pub ack: Reg<Bit, S>,
-    /// Optional FIFO of {client flag, request nonce or reply T2}, one per committed frame.
+    /// Optional FIFO of {client flag, cache slot, request nonce or reply T2}, one per committed frame.
     #[distributed]
-    pub cookies: Mem<U<65>, 64, S>,
+    pub cookies: Mem<U<76>, 64, S>,
     pub cookie_wr: Reg<U<7>, S>,
     pub cookie_rd: Reg<U<7>, S>,
-    pub cookie_head: Reg<U<65>, S>,
+    pub cookie_head: Reg<U<76>, S>,
     pub cookie: Reg<U<64>, S>,
     pub word_pos: Reg<U<5>, S>,
     pub ip4: Reg<Bit, S>,
     pub ip6: Reg<Bit, S>,
     pub udp: Reg<Bit, S>,
     pub ntp_port: Reg<Bit, S>,
+    pub dst_fold: Reg<U<16>, S>,
+    pub signed_reply: Reg<Bit, S>,
+    pub reply_slot: Reg<U<11>, S>,
     pub ntp_request: Reg<Bit, S>,
     pub ntp_reply: Reg<Bit, S>,
-    pub completed_cookie: Reg<U<65>, S>,
+    pub completed_cookie: Reg<U<76>, S>,
     // ---- ClkTx ----
     pub rptr: Reg<U<PTRS>, C>,
     pub readq: Reg<U<35>, C>,
@@ -177,6 +199,9 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
             ip6: Reg::default(),
             udp: Reg::default(),
             ntp_port: Reg::default(),
+            dst_fold: Reg::default(),
+            signed_reply: Reg::default(),
+            reply_slot: Reg::default(),
             ntp_request: Reg::default(),
             ntp_reply: Reg::default(),
             completed_cookie: Reg::default(),
@@ -291,11 +316,24 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                     let cookie_lo = Bit::from(pos == first + 2u8);
                     let ntp = self.udp.get() & self.ntp_port.get() & (client | self.ntp_reply.get())
                         & Bit::from(pos > first + 2u8);
-                    let cookie_data = mux(ntp, client.zext::<1>().concat::<64,65>(cookie), U::<65>::from(0u8));
+                    // IP destination starts at byte 30 (v4) or 38 (v6).
+                    let addr_first = (ip4 & Bit::from(pos == 7u8)) | (ip6 & Bit::from(pos == 9u8));
+                    let addr_mid = ip6 & Bit::from(pos >= 10u8) & Bit::from(pos <= 12u8);
+                    let addr_end = (ip4 & Bit::from(pos == 8u8)) | (ip6 & Bit::from(pos == 13u8));
+                    let length_word = (ip4 & Bit::from(pos == 9u8)) | (ip6 & Bit::from(pos == 14u8));
+                    // A fixed 68-byte NTP reply carries the key ID at
+                    // bytes 48..51. Its low half starts on a word boundary.
+                    let id_word = (ip4 & Bit::from(pos == 23u8)) | (ip6 & Bit::from(pos == 28u8));
+                    let lo = b.data.slice::<0, 16>();
+                    let hi = b.data.slice::<16, 16>();
+                    let fold = self.dst_fold.get();
+                    let key_slot = hi.slice::<0,10>() - 1u8;
+                    let prefix = client.zext::<1>().concat::<11,12>(self.reply_slot.get());
+                    let cookie_data = mux(ntp, prefix.concat::<64,76>(cookie), U::<76>::from(0u8));
                     let queued_cookie = if TAGGED {
                         self.cookies.read(cookie_rd.slice::<0, 6>())
                     } else {
-                        U::<65>::from(0u8)
+                        U::<76>::from(0u8)
                     };
 
                     // Handshake of the committed pointer.
@@ -317,7 +355,8 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                     if send.to_bool() {
                         let tag = self.completed_cookie.get();
                         stamps.send(TxCompletion {
-                            client: tag.bit(64),
+                            client: tag.bit(75),
+                            slot: tag.slice::<64,11>(),
                             cookie: tag.slice::<0, 64>(),
                             stamp: self.stamp.get(),
                         });
@@ -422,7 +461,7 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                         },
                         sfd_e ? cap: now,
                         tagged ? cookie_head: queued_cookie,
-                        tagged & wr & !b.last & Bit::from(pos < 28u8) ? word_pos: pos + 1u8,
+                        tagged & wr & !b.last & Bit::from(pos < 29u8) ? word_pos: pos + 1u8,
                         tagged & wr & Bit::from(pos == 3u8) ? {
                             ip4: Bit::from(b.data.slice::<16,16>() == 0x0800u16),
                             ip6: Bit::from(b.data.slice::<16,16>() == 0x86ddu16),
@@ -430,8 +469,15 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                         tagged & wr & Bit::from(pos == 5u8) ? udp:
                             (ip4 & Bit::from(b.data.slice::<0,8>() == 17u8))
                             | (ip6 & Bit::from(b.data.slice::<24,8>() == 17u8)),
-                        tagged & wr & ((ip4 & Bit::from(pos == 8u8)) | (ip6 & Bit::from(pos == 13u8))) ?
-                            ntp_port: Bit::from(b.data.slice::<0,16>() == 123u16),
+                        tagged & wr & addr_first ? dst_fold: lo,
+                        tagged & wr & addr_mid ? dst_fold: fold ^ hi ^ lo,
+                        tagged & wr & addr_end ? {
+                            ntp_port: Bit::from(lo == 123u16),
+                            reply_slot: plain_slot(fold ^ hi, ip6),
+                        },
+                        tagged & wr & length_word ? signed_reply: Bit::from(lo == 76u16),
+                        tagged & wr & id_word & self.signed_reply.get() & self.ntp_reply.get() ?
+                            reply_slot: key_slot.zext::<11>() | U::<11>::from(1024u16),
                         tagged & wr & ((ip4 & Bit::from(pos == 10u8)) | (ip6 & Bit::from(pos == 15u8))) ?
                             {
                                 ntp_request: Bit::from(b.data.slice::<8,3>() == 3u8),

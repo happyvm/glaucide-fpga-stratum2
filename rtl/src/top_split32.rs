@@ -321,7 +321,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (tx_stamp_o, tx_stamp) = signal::<U<128>, DefaultClock>();
         let client_stamp = tx_stamp.clone();
         let (client_present_o, client_present) = signal::<Bit, DefaultClock>();
-        let (stamp_present_o, stamp_present) = signal::<Bit, DefaultClock>();
+        let (stamp_present_o, stamp_present) = signal::<U<12>, DefaultClock>();
 
         // Address resolution and client outputs.
         let (res_tx, res_rx) = chan::<U<32>, DefaultClock>();

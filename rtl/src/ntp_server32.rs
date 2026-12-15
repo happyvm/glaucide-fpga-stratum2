@@ -10,7 +10,7 @@ use super::ntp_server::{KOD_RATE, NTP_LEN, NTP_PORT, RNG_WEYL};
 use super::stream::Meta;
 use super::stream32::{word_bytes, FrameWord32};
 use crate::config::{Board, ConfigSet};
-use crate::tx_words32::TxCompletion;
+use crate::tx_words32::{peer_slot, TxCompletion};
 use crate::ntp_cmac::{next_key, round_column, word, xtime};
 use core::marker::PhantomData;
 use txhdl::types::{Bit, U};
@@ -37,24 +37,18 @@ pub type NtpServer32 = NtpServer32Of<Board>;
 pub struct TxStampInput {}
 
 #[lower]
-impl Unit<Rx<TxCompletion>, (Out<U<128>>, Out<Bit>, Out<Bit>)> for TxStampInput {
-    async fn run(&mut self, input: Rx<TxCompletion>, (output, server, client): (Out<U<128>>, Out<Bit>, Out<Bit>)) {
+impl Unit<Rx<TxCompletion>, (Out<U<128>>, Out<U<12>>, Out<Bit>)> for TxStampInput {
+    async fn run(&mut self, input: Rx<TxCompletion>, (output, server, client): (Out<U<128>>, Out<U<12>>, Out<Bit>)) {
         loop {
             DefaultClock::rising().await;
             let valid = Bit::from(input.peek().is_some());
             let event = input.head();
             output.set(event.cookie.concat::<64, 128>(event.stamp));
-            server.set(valid & !event.client);
+            server.set((valid & !event.client).zext::<1>().concat::<11,12>(event.slot));
             client.set(valid & event.client);
             let _ = input.recv();
         }
     }
-}
-
-#[lower]
-fn xl_index(cookie: U<64>) -> U<8> {
-    cookie.slice::<0, 8>() ^ cookie.slice::<8, 8>() ^
-        cookie.slice::<16, 8>() ^ cookie.slice::<24, 8>()
 }
 
 #[lower]
@@ -127,6 +121,9 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     /// Key ID 1 maps to slot 0. A zero word marks an unprovisioned slot.
     #[ram_style("block")]
     pub cmac_keys: Mem<U<128>, CMAC_CLIENTS, DefaultClock>,
+    /// K1 is derived offline for each key, with the same synchronous address.
+    #[ram_style("block")]
+    pub cmac_subkeys: Mem<U<128>, CMAC_CLIENTS, DefaultClock>,
     pub key_slot: Reg<U<10>>,
     pub key_read: Reg<U<128>>,
     pub key: Reg<U<128>>,
@@ -146,20 +143,35 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     pub aes_rcon: Reg<U<8>>,
     pub aes_round: Reg<U<4>>,
     pub aes_column: Reg<U<2>>,
-    /// Block 0 derives K1 from AES(key, 0). Blocks 1-3 process the header.
+    /// Blocks 1-3 process the header on both verify and sign.
     pub aes_block: Reg<U<2>>,
-    /// Cache context {receive cookie, family, signed, key slot}.
+    /// Two ways per set. Slots 0..1023 are indexed by the peer IP,
+    /// 1024..2047 by authenticated key ID. The newest entry waits for
+    /// its own TX confirmation. Only confirmed entries can move to way 2.
+    /// Both ways retain {receive cookie, family, signed, key slot} and IP.
     #[ram_style("block")]
-    pub xl_ctx: Mem<U<76>, 256, DefaultClock>,
+    pub xl_ctx: Mem<U<76>, 2048, DefaultClock>,
     #[ram_style("block")]
-    pub xl_peer: Mem<U<128>, 256, DefaultClock>,
+    pub xl_peer: Mem<U<128>, 2048, DefaultClock>,
     /// Confirmed {receive cookie, transmit SFD} from the wire.
     #[ram_style("block")]
-    pub xl_stamps: Mem<U<128>, 256, DefaultClock>,
+    pub xl_stamps: Mem<U<128>, 2048, DefaultClock>,
     pub xl_ctx_q: Reg<U<76>>,
     pub xl_peer_q: Reg<U<128>>,
     pub xl_stamps_q: Reg<U<128>>,
-    pub xl_lookup_slot: Reg<U<8>>,
+    #[ram_style("block")]
+    pub xl_old_ctx: Mem<U<76>, 2048, DefaultClock>,
+    #[ram_style("block")]
+    pub xl_old_peer: Mem<U<128>, 2048, DefaultClock>,
+    #[ram_style("block")]
+    pub xl_old_tx: Mem<U<64>, 2048, DefaultClock>,
+    pub xl_old_ctx_q: Reg<U<76>>,
+    pub xl_old_peer_q: Reg<U<128>>,
+    pub xl_old_tx_q: Reg<U<64>>,
+    pub xl_lookup_slot: Reg<U<11>>,
+    pub xl_from_old: Reg<Bit>,
+    /// Debug pulses, MSB first: hit, fallback, eviction, age expiry.
+    pub xl_events: Reg<U<4>>,
     pub xl_lookup: Reg<U<64>>,
     pub xl_client_rx: Reg<U<64>>,
     pub xl_t3: Reg<U<64>>,
@@ -223,6 +235,7 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             rlq: Default::default(),
             rl: Default::default(),
             cmac_keys: Default::default(),
+            cmac_subkeys: Default::default(),
             key_slot: Default::default(),
             key_read: Default::default(),
             key: Default::default(),
@@ -248,6 +261,14 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             xl_ctx_q: Default::default(),
             xl_peer_q: Default::default(),
             xl_stamps_q: Default::default(),
+            xl_old_ctx: Default::default(),
+            xl_old_peer: Default::default(),
+            xl_old_tx: Default::default(),
+            xl_old_ctx_q: Default::default(),
+            xl_old_peer_q: Default::default(),
+            xl_old_tx_q: Default::default(),
+            xl_from_old: Default::default(),
+            xl_events: Default::default(),
             xl_lookup_slot: Default::default(),
             xl_lookup: Default::default(),
             xl_client_rx: Default::default(),
@@ -292,7 +313,7 @@ impl<C: ConfigSet, const XL: bool>
             In<U<64>>,
             In<U<16>>,
             In<U<128>>,
-            In<Bit>,
+            In<U<12>>,
         ),
         (Tx<NtpReplyMeta>, Tx<FrameWord32>),
     > for NtpServer32Of<C, XL>
@@ -319,7 +340,7 @@ impl<C: ConfigSet, const XL: bool>
             hash_key,
             leak,
             tx_stamp,
-            stamp_present,
+            stamp_tag,
         ): (
             Rx<Meta>,
             Rx<FrameWord32>,
@@ -340,7 +361,7 @@ impl<C: ConfigSet, const XL: bool>
             In<U<64>>,
             In<U<16>>,
             In<U<128>>,
-            In<Bit>,
+            In<U<12>>,
         ),
         (reply_meta, reply): (Tx<NtpReplyMeta>, Tx<FrameWord32>),
     ) {
@@ -519,25 +540,30 @@ impl<C: ConfigSet, const XL: bool>
             let client_rx = self.xl_client_rx.get();
             let ctx = self.xl_ctx_q.get();
             let stamps = self.xl_stamps_q.get();
-            let previous_tx = stamps.slice::<0, 64>();
+            let old = self.xl_old_ctx_q.get();
             let client_key = mux(signed, self.key_slot.get(), U::<10>::from(0u8));
             let peer = self.m_src.get();
             let ctx_key = sel6.zext::<12>() << 11u32 | signed.zext::<12>() << 10u32
                 | client_key.zext::<12>();
-            let same_peer = Bit::from(self.xl_peer_q.get() == peer)
-                & Bit::from(ctx.slice::<0, 12>() == ctx_key);
-            let matching = Bit::from(cookie != 0u64)
-                & Bit::from(ctx.slice::<12, 64>() == cookie)
-                & Bit::from(stamps.slice::<64, 64>() == cookie);
+            let confirmed = Bit::from(ctx.slice::<12,64>() != 0u64)
+                & Bit::from(stamps.slice::<64,64>() == ctx.slice::<12,64>());
+            let wanted = cookie.concat::<12,76>(ctx_key);
+            let main_hit = confirmed & Bit::from(ctx == wanted)
+                & Bit::from(self.xl_peer_q.get() == peer);
+            let old_hit = Bit::from(old == wanted) & Bit::from(self.xl_old_peer_q.get() == peer);
+            let matching = Bit::from(cookie != 0u64) & (main_hit | old_hit);
+            let previous_tx = mux(main_hit, stamps.slice::<0,64>(), self.xl_old_tx_q.get());
             let floor = self.xl_floor.get();
             let monotonic = !self.xl_have_floor.get() | newer(rx, floor);
             let epoch = now.bit(0);
             let clock_step = epoch ^ self.xl_epoch.get();
             let age = rx - cookie;
-            let fresh = Bit::from(age != 0u64) & Bit::from(age < (1024u64 << 32))
+            // Allow one full poll=10 interval plus scheduling jitter.
+            let expired = Bit::from(age >= (2048u64 << 32)) & !age.bit(63);
+            let fresh = Bit::from(age != 0u64) & Bit::from(age < (2048u64 << 32))
                 & (!self.xl_barred.get() | newer(cookie, self.xl_barrier.get()));
             let xl_version = Bit::from(self.vn.get() == 4u8);
-            let xl_reply = xl_on & xl_version & go_n & monotonic & !clock_step & same_peer & matching & fresh
+            let xl_reply = xl_on & xl_version & go_n & monotonic & !clock_step & matching & fresh
                 & Bit::from(client_rx != org_now) & Bit::from(client_rx != 0u64)
                 & Bit::from(previous_tx != rx);
             let origin = mux(xl_reply, client_rx, org_now);
@@ -546,8 +572,12 @@ impl<C: ConfigSet, const XL: bool>
             let rx_ctx = rx.concat::<12,76>(ctx_key);
             let completion = tx_stamp.get();
             let tx_cookie = completion.slice::<64,64>();
-            let record_stamp = xl_on & stamp_present.get() & Bit::from(tx_cookie != 0u64);
+            let tag = stamp_tag.get();
+            let record_stamp = xl_on & tag.bit(11) & Bit::from(tx_cookie != 0u64);
             let lookup_slot = self.xl_lookup_slot.get();
+            let old_ctx_read = if XL {self.xl_old_ctx.read(lookup_slot)} else {U::<76>::from(0u8)};
+            let old_peer_read = if XL {self.xl_old_peer.read(lookup_slot)} else {U::<128>::from(0u8)};
+            let old_tx_read = if XL {self.xl_old_tx.read(lookup_slot)} else {U::<64>::from(0u8)};
             let ctx_read = if XL {self.xl_ctx.read(lookup_slot)} else {U::<76>::from(0u8)};
             let peer_read = if XL {self.xl_peer.read(lookup_slot)} else {U::<128>::from(0u8)};
             let stamps_read = if XL {self.xl_stamps.read(lookup_slot)} else {U::<128>::from(0u8)};
@@ -608,8 +638,6 @@ impl<C: ConfigSet, const XL: bool>
                 U::<32>::from(0u8)
             };
             let result = self.aes_cols.get().concat::<32, 128>(result_word);
-            let k1 = (result << 1u32)
-                ^ mux(result.bit(127), U::<128>::from(0x87u8), U::<128>::from(0u8));
             let aes_secret = self.key.get();
             let rcon = xtime(self.aes_rcon.get());
             let next_round_key = if C::SERVER_CMAC {
@@ -625,8 +653,12 @@ impl<C: ConfigSet, const XL: bool>
             let a = self.cmac_a.get();
             let b = self.cmac_b.get();
             let c = self.cmac_c.get();
-            let next_block = mux(block == 0u8, a,
-                result ^ mux(block == 1u8, b, c ^ self.cmac_k1.get()));
+            let next_block = result ^ mux(block == 1u8, b, c ^ self.cmac_k1.get());
+            let subkey = if C::SERVER_CMAC {
+                self.cmac_subkeys.read(self.key_slot.get())
+            } else {
+                U::<128>::from(0u8)
+            };
             let credentials = if C::SERVER_CMAC {
                 self.cmac_keys.read(self.key_slot.get())
             } else {
@@ -657,22 +689,41 @@ impl<C: ConfigSet, const XL: bool>
             let lookup_next = self.xl_lookup.get().concat::<32,64>(data);
             let client_rx_next = self.xl_client_rx.get().concat::<32,64>(data);
             let consume = done & xl_reply;
-            let ctx_addr = mux(save_ctx, xl_index(rx), lookup_slot);
             let ctx_data = mux(save_ctx, rx_ctx, U::<76>::from(0u8));
+            // Consume on decision. META can stall, so never recopy a primary
+            // entry just consumed, even if its synchronous read is still live.
+            let promote = save_ctx & confirmed & (!self.xl_used.get() | self.xl_from_old.get());
+            let discard_old = consume & old_hit;
+            let old_data = mux(promote, ctx, U::<76>::from(0u8));
+            let attempt = xl_on & done & xl_version & go_n & Bit::from(cookie != 0u64)
+                & Bit::from(client_rx != 0u64) & Bit::from(client_rx != org_now);
+            let eviction = promote & !self.xl_from_old.get() & Bit::from(old.slice::<12,64>() != 0u64);
+            let events = consume.zext::<4>() << 3u32
+                | (attempt & !xl_reply).zext::<4>() << 2u32
+                | eviction.zext::<4>() << 1u32
+                | (attempt & matching & expired).zext::<4>();
             with!(self <= {
                 xl_on ? { xl_ctx_q: ctx_read, xl_peer_q: peer_read, xl_stamps_q: stamps_read, xl_epoch: epoch },
                 xl_on & take & (Bit::from(pos == 24u8) | Bit::from(pos == 28u8)) ?
                     xl_lookup: lookup_next,
-                xl_on & take & Bit::from(pos == 28u8) ? xl_lookup_slot: xl_index(lookup_next),
+                xl_on ? {
+                    xl_old_ctx_q: old_ctx_read, xl_old_peer_q: old_peer_read, xl_old_tx_q: old_tx_read,
+                    xl_events: events,
+                },
+                xl_on & take_m ? xl_lookup_slot: peer_slot(n_src, pick6),
+                xl_on & start_verify ? xl_lookup_slot: self.key_slot.get().zext::<11>() | U::<11>::from(1024u16),
                 xl_on & take & (Bit::from(pos == 32u8) | Bit::from(pos == 36u8)) ?
                     xl_client_rx: client_rx_next,
-                done ? { xl_used: xl_reply, xl_t3: previous_tx },
-                save_ctx | consume ? xl_ctx.at(ctx_addr): ctx_data,
-                save_ctx ? xl_peer.at(ctx_addr): peer,
+                done ? { xl_used: xl_reply, xl_t3: previous_tx, xl_from_old: xl_reply & old_hit },
+                save_ctx | (consume & main_hit) ? xl_ctx.at(lookup_slot): ctx_data,
+                save_ctx ? xl_peer.at(lookup_slot): peer,
+                promote | discard_old ? xl_old_ctx.at(lookup_slot): old_data,
+                promote ? xl_old_peer.at(lookup_slot): self.xl_peer_q.get(),
+                promote ? xl_old_tx.at(lookup_slot): stamps.slice::<0,64>(),
                 save_ctx ? { xl_floor: rx, xl_have_floor: Bit::One },
                 xl_on & self.xl_have_floor.get() & (clock_step | done & go_n & !monotonic) ?
                     { xl_barrier: floor, xl_barred: Bit::One },
-                record_stamp ? xl_stamps.at(xl_index(tx_cookie)): completion.slice::<0,128>(),
+                record_stamp ? xl_stamps.at(tag.slice::<0,11>()): completion.slice::<0,128>(),
                 t3p: now.slice::<32, 64>() + tx_latency.get() + mux(signed, U::<64>::from(AUTH_TX_DELAY), zero64),
                 hash_ready:self.bucket_ready.get(),
                 combine ? {bix:combined_hi.slice::<20,12>(),bucket_ready:Bit::One},
@@ -680,7 +731,7 @@ impl<C: ConfigSet, const XL: bool>
                     st: mux(plain, U::<3>::from(WAIT), U::<3>::from(IDLE)),
                     valid: rx_valid,
                 },
-                auth ? key_read: credentials,
+                auth ? { key_read: credentials, cmac_k1: subkey },
                 rlq: word_rd,
                 m_t: mux(take_m, U::<6>::from(0u8), mux(Bit::from(self.m_t.get() == U::<6>::from(63u8)), U::<6>::from(63u8), self.m_t.get() + U::<6>::from(1u8))),
                 take_m ? {
@@ -731,13 +782,13 @@ impl<C: ConfigSet, const XL: bool>
                     st: U::<3>::from(VERIFY),
                     signed: Bit::One,
                     key: raw_key,
-                    aes_state: raw_key,
+                    aes_state: a ^ raw_key,
                     aes_key: first_round_key,
                     aes_first_key: first_round_key,
                     aes_column: U::<2>::from(0u8),
                     aes_round: U::<4>::from(1u8),
                     aes_rcon: U::<8>::from(1u8),
-                    aes_block: U::<2>::from(0u8),
+                    aes_block: U::<2>::from(1u8),
                 },
                 aes_run ? { aes_cols: result, aes_column: column + 1u8 },
                 aes_run & column_last ? {
@@ -753,7 +804,6 @@ impl<C: ConfigSet, const XL: bool>
                     aes_rcon: U::<8>::from(1u8),
                     aes_block: block + 1u8,
                 },
-                block_end & Bit::from(block == 0u8) ? cmac_k1: k1,
                 block_end & block_last ? st: mux(
                     Bit::from(st == VERIFY), U::<3>::from(CHECK), U::<3>::from(OUT)),
                 auth & Bit::from(st == CHECK) ? st: mux(

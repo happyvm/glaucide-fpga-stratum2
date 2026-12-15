@@ -72,6 +72,14 @@ mod tests {
     }
 
     #[test]
+    fn provisioned_k1_matches_nist_and_disabled_slots_remain_zero() {
+        let keys = client_keys("1024 AES128 HEX:2b7e151628aed2a6abf7158809cf4f3c").unwrap();
+        let k1 = ntp_fpga::ntp_cmac::server_subkeys(&keys);
+        assert!(k1[..1023].iter().all(|&x| x == 0));
+        assert_eq!(k1[1023], 0xfbeed618357133667c85e08f7236a8de);
+    }
+
+    #[test]
     fn refuses_ambiguous_or_empty_key_files() {
         let key = "1234567890abcdef1234567890abcdef";
         for contents in [
@@ -95,14 +103,17 @@ fn authenticated_top<C: ConfigSet>(keys: &[u128; CMAC_CLIENTS]) -> String {
     let server = core.unit.instances.iter_mut().find(|inst| inst.name == "server")
         .expect("native NTP server");
     server.unit.init("cmac_keys", keys);
-    // This memory has no write port. Vivado uses rom_style for block ROMs.
-    let verilog = top.verilog();
-    let declaration = "  reg [127:0] cmac_keys [0:1023];";
-    assert_eq!(verilog.matches(declaration).count(), 1, "key ROM declaration");
-    verilog.replace(
-        declaration,
-        "  (* rom_style = \"block\" *) reg [127:0] cmac_keys [0:1023];",
-    )
+    let subkeys = ntp_fpga::ntp_cmac::server_subkeys(keys);
+    server.unit.init("cmac_subkeys", &subkeys);
+    // Vivado uses rom_style for block ROMs without a write port.
+    let mut verilog = top.verilog();
+    for name in ["cmac_keys", "cmac_subkeys"] {
+        let declaration = format!("  reg [127:0] {name} [0:1023];");
+        assert_eq!(verilog.matches(&declaration).count(), 1, "{name} ROM declaration");
+        verilog = verilog.replace(&declaration,
+            &format!("  (* rom_style = \"block\" *) reg [127:0] {name} [0:1023];"));
+    }
+    verilog
 }
 
 fn main() {

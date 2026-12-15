@@ -227,7 +227,7 @@ impl
                     (
                         meta4, a_rx, meta6, b_rx, time, synced, stratum, ref_id, ref_id6, ref_ts,
                         root_delay, root_disp, precision, tx_latency, rate_limit, kod_enable,
-                        hash_key, leak, tie(U::<128>::from(0u8)), tie(Bit::Zero),
+                        hash_key, leak, tie(U::<128>::from(0u8)), tie(U::<12>::from(0u8)),
                     ),
                     (reply_meta, w_tx),
                 ),

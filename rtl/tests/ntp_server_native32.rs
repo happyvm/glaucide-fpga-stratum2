@@ -186,7 +186,7 @@ fn exercise_with_status(
             tie(Bit::from_bool(kod_enabled)),
             tie(U::<64>::from(rl_mult(secret))),
             tie(U::<16>::from(0u8)),
-            tie(U::<128>::from(0u8)), tie(Bit::Zero),
+            tie(U::<128>::from(0u8)), tie(U::<12>::from(0u8)),
         ),
         (mt, pt),
     ));
@@ -513,4 +513,105 @@ fn native_server_service_budget_with_early_packet_end() {
         gaps.iter().min().unwrap(),
         worst
     );
+}
+
+// Drive real NTP words but advance the clock between transactions so the
+// age boundary and epoch checks do not require hours of simulation.
+#[test]
+fn xleave_collision_history_expiry_and_step() {
+    use ntp_fpga::config::Board;
+    use ntp_fpga::ntp_server32::NtpServer32Of;
+    use ntp_fpga::tx_words32::peer_slot;
+    let (meta, m4) = chan::<Meta, DefaultClock>();
+    let (words, p4) = chan::<FrameWord32, DefaultClock>();
+    let (_v6, m6) = chan::<Meta, DefaultClock>();
+    let (_w6, p6) = chan::<FrameWord32, DefaultClock>();
+    let (mt, mr) = chan::<NtpReplyMeta, DefaultClock>();
+    let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+    let (time, t) = signal::<U<96>, DefaultClock>();
+    let (stamp, s) = signal::<U<128>, DefaultClock>();
+    let (tag, g) = signal::<U<12>, DefaultClock>();
+    let mut dut = NtpServer32Of::<Board, true>::default();
+    let events = dut.xl_events.clone();
+    let mut sim = Running::new(dut.run(
+        (
+            m4, p4, m6, p6, t, tie(Bit::One), tie(U::from(2u8)),
+            tie(U::from(1u8)), tie(U::from(1u8)), tie(U::from(1u8)),
+            tie(U::from(0u8)), tie(U::from(0u8)), tie(U::from(0xe8u8)),
+            tie(U::from(LAT)), tie(U::from(0u8)), tie(Bit::Zero),
+            tie(U::from(rl_mult(SECRET))), tie(U::from(0u8)), s, g,
+        ),
+        (mt, pt),
+    ));
+    const IP: u128 = 0xc000_0202;
+    const SECOND: u64 = 1 << 32;
+    const FIRST: u64 = 0xffff_fffe_0000_0000;
+    const ORIGIN: u64 = 0x8765_4321_9876_5432;
+    const CLIENT: u64 = 0x0123_4567_1011_1213;
+    let slot = |ip| peer_slot(U::new(ip), Bit::Zero).raw();
+    let other = IP ^ 0x0001_0001;
+    assert_eq!(slot(IP), slot(other));
+    let mut poll = |src: u128, secs: u64, cookie_secs: Option<u64>, epoch: bool, confirm: bool| {
+        let ts = FIRST.wrapping_add(secs * SECOND);
+        let cookie = cookie_secs.map_or(0, |x| FIRST.wrapping_add(x * SECOND));
+        let mut h = req(0).bytes;
+        h[24..32].copy_from_slice(&cookie.to_be_bytes());
+        h[32..40].copy_from_slice(&CLIENT.to_be_bytes());
+        h[40..48].copy_from_slice(&ORIGIN.to_be_bytes());
+        time.set(U::new(((ts as u128) << 32) | epoch as u128));
+        let mut sent = false;
+        let mut pos = 0;
+        let mut response = Vec::new();
+        let mut flags = 0;
+        for _ in 0..200 {
+            if !sent && meta.ready().to_bool() {
+                meta.send(Meta {
+                    src: U::new(src), sport: U::from(32123u16), dport: U::from(123u16),
+                    rx_ts: U::from(ts), len: U::from(48u16), ..Default::default()
+                });
+                sent = true;
+            }
+            if sent && pos < h.len() && words.ready().to_bool() {
+                words.send(FrameWord32 {
+                    data: U::from(u32::from_be_bytes(h[pos..pos + 4].try_into().unwrap())),
+                    keep: U::from(15u8), last: Bit::from_bool(pos == 44), err: Bit::Zero,
+                });
+                pos += 4;
+            }
+            let _ = mr.recv();
+            if let Some(w) = pr.recv() {
+                response.extend_from_slice(&(w.data.raw() as u32).to_be_bytes());
+            }
+            flags |= events.get().raw();
+            sim.cycle();
+            if response.len() == 48 { break; }
+        }
+        assert_eq!(response.len(), 48);
+        let org = u64::from_be_bytes(response[24..32].try_into().unwrap());
+        let t3 = u64::from_be_bytes(response[40..48].try_into().unwrap());
+        if flags & 8 != 0 {
+            assert_eq!(org, CLIENT);
+            assert_eq!(t3, cookie.wrapping_add(321));
+        } else {
+            assert_eq!(org, ORIGIN);
+        }
+        stamp.set(U::new(((ts as u128) << 64) | ts.wrapping_add(321) as u128));
+        tag.set(U::new(slot(src) | ((confirm as u128) << 11)));
+        sim.cycle();
+        tag.set(U::new(0));
+        sim.cycle();
+        flags
+    };
+    assert_eq!(poll(IP, 0, None, false, true), 0);
+    // A colliding IP cannot use the cookie. The legitimate client can
+    // still recover it from the second way after an era transition.
+    assert_eq!(poll(other, 1, Some(0), false, true), 4);
+    assert_eq!(poll(IP, 1026, Some(0), false, true), 8);
+    assert_eq!(poll(other, 1027, Some(1), false, true), 8);
+    assert_eq!(poll(IP, 1028, Some(0), false, true), 4 | 2);
+    assert_eq!(poll(IP, 1028 + 2048, Some(1028), false, true), 4 | 2 | 1);
+    assert_eq!(poll(IP, 3077, Some(3076), true, true) & 12, 4);
+    assert_eq!(poll(IP, 3078, Some(3076), true, false) & 12, 4);
+    assert_eq!(poll(IP, 3079, Some(3078), true, true) & 12, 4);
+    assert_eq!(poll(IP, 3080, Some(3079), true, true), 8);
 }

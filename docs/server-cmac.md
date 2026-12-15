@@ -22,11 +22,18 @@ Le fichier de clés, le Verilog généré, les checkpoints Vivado et le bitstrea
 
 ## Latence
 
-À 50 MHz, le moteur dérive la sous-clé de CMAC et vérifie l’en-tête en 160 cycles. Il signe l’en-tête de réponse en 120 cycles. Ces 280 cycles représentent 5,60 µs de calcul. À 100 Mbit/s, les 20 octets supplémentaires en réception prennent 1,60 µs sur le lien. Le traitement des mots et les traversées d’horloge contribuent également au délai de retournement observé.
+Le générateur calcule K1 au provisionnement de chaque clé. Une seconde ROM de 16 Kio fournit K1 en parallèle de la clé. Un emplacement désactivé reste nul dans les deux tables. À 50 MHz, la vérification prend 120 cycles et la signature en prend 120. Le moteur passe ainsi de 5,60 à **4,80 µs** de calcul par échange signé. À 100 Mbit/s, les 20 octets supplémentaires en réception prennent 1,60 µs sur le lien. Le traitement des mots et les traversées d’horloge contribuent également au délai de retournement observé.
 
-Dans la simulation MII à 100 Mbit/s sans trafic concurrent, le temps du SFD de la requête au SFD de la réponse augmente de **7,40 à 7,44 µs** en IPv4 et en IPv6. Pour la réception de la réponse complète, les 20 octets supplémentaires en émission ajoutent encore 1,60 µs.
+Dans la simulation MII à 100 Mbit/s sans trafic concurrent, le surcoût entre le SFD de la requête et le SFD de la réponse passe de 7,40–7,44 µs à **6,60–6,64 µs** en IPv4 et IPv6. Pour la réception de la réponse complète, les 20 octets supplémentaires en émission ajoutent encore 1,60 µs.
 
-Le serveur compense le coût déterministe de signature dans T3. L’erreur absolue de T3 signé par rapport au SFD émis reste au plus à **31 ns** sur les deux paires de phases testées par famille. Les mesures sont prises à l’interface MII. Sous charge, l’attente derrière une autre trame reste possible. Le débit soutenu avec authentification doit être mesuré séparément.
+Le serveur compense le coût déterministe de signature dans T3. L’erreur absolue de T3 signé par rapport au SFD émis reste au plus à **31 ns** sur les deux paires de phases testées par famille. Les mesures sont prises à l’interface MII. Sous charge, l’attente derrière une autre trame reste possible.
+
+Le banc suivant génère un serveur avec deux clés publiques de test. Icarus Verilog simule les requêtes. OpenSSL calcule les signatures indépendamment du code Rust. Le banc vérifie aussi le rejet d’une signature invalide, les identifiants 1 et 1 024, le nombre de cycles AES et la réutilisation du SFD avec `xleave`.
+
+```sh
+cargo build --release -p ntp_fpga --bin top_gen
+python3 tools/mixed/check_server_cmac.py target/release/top_gen
+```
 
 ## Mode entrelacé `xleave`
 
@@ -38,11 +45,51 @@ Les deux formats fonctionnent en IPv4 et en IPv6. [RFC 9769, §2](https://www.rf
 Le T2 de la réponse précédente sert de cookie. Le serveur l’associe à
 l’adresse du client et à son mode d’authentification, puis complète
 l’entrée avec le SFD d’une trame confirmée en émission. Le port UDP du
-client peut changer entre deux requêtes. Le cache de 256 emplacements
-écarte les cookies consommés, remplacés, invalidés par un saut d’horloge
-ou âgés d’au moins 1 024 secondes. En l’absence d’une entrée utilisable,
+client peut changer entre deux requêtes. Le cache écarte les cookies
+consommés, remplacés, invalidés par un saut d’horloge ou âgés d’au moins
+2 048 secondes. Cette limite laisse de la marge pour la gigue d’un sondage
+toutes les 1 024 secondes. En l’absence d’une entrée utilisable,
 le serveur répond en mode classique. Une réponse signée couvre le T3
 entrelacé dans son tag AES-CMAC.
+
+Le cache comporte deux partitions indépendantes. Chacune comporte 1 024
+ensembles de deux entrées. L’une utilise un hachage de l’adresse IP, l’autre
+l’identifiant de la clé validée. Chaque ensemble conserve la requête la
+plus récente et, si possible, une réponse antérieure confirmée et non
+consommée. La comparaison porte sur le cookie complet, l’adresse, la
+famille IP, le mode d’authentification et l’identifiant de clé. Au-delà
+de deux requêtes concurrentes dans le même ensemble, un échange peut
+revenir au mode classique. Une clé partagée et les clients derrière une
+même adresse publique peuvent provoquer ce cas.
+
+Sur le banc IPv4 initial, chaque client envoie une requête classique
+puis une requête entrelacée avec le T2 reçu. Les clients reviennent
+dans le même ordre et conservent leur port. Les deux versions rendent
+une réponse par requête. Le tableau compte uniquement les réponses du
+second passage qui réutilisent le SFD du premier.
+
+| Clients sans CMAC | Cache de 256 entrées (`cbf2045`) | Nouveau cache |
+|---:|---:|---:|
+| 16 | 14 | 16 |
+| 64 | 49 | 64 |
+| 256 | 95 | 256 |
+| 1 024 | 28 | 1 024 |
+
+Le test ci-dessous envoie deux vagues de 1 024 clients IPv4 classiques
+puis 1 024 signés, à intervalle intertrame minimal, limiteur désactivé.
+Il utilise les mêmes 1 024 adresses consécutives dans les deux partitions
+et change de port UDP entre les vagues. En simulation à 100 Mbit/s,
+les 4 096 réponses sont arrivées. Les 2 048 réponses du second passage
+sont entrelacées, avec au plus **5,12 ns** d’écart absolu par rapport
+au SFD du bon client. Les 1 023 intervalles du premier train signé durent
+11,0484 ms au total, soit environ 92 600 réponses/s sur cette rafale.
+Une autre distribution d’adresses ou une charge prolongée peut donner
+des résultats différents.
+
+```sh
+NTP_XLEAVE_CLIENTS=1024 cargo test --release -p ntp_fpga --test top_split32 \
+  xleave_separate_client_sets_at_minimum_mii_gap -- --nocapture
+```
 
 Le test `server_xleave_uses_confirmed_tx_sfd_under_icmp_load` contrôle ce
 T3 par rapport au SFD MII de la réponse précédente, sous rafale ICMP avec

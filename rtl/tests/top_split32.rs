@@ -314,7 +314,7 @@ fn server_cmac_latency_at_mii_100mbit() {
         ] {
             eprintln!("IPv{} CMAC RX-to-TX SFD delta {extra_ns} ns, plain/signed T3 errors {errors:?} ns",
                 if v6 { 6 } else { 4 });
-            assert!((6000..=8000).contains(&extra_ns));
+            assert!((6500..=6750).contains(&extra_ns), "K1 must be precomputed");
             assert!(errors.iter().all(|err| err.abs() <= 100.0));
         }
     }
@@ -528,6 +528,8 @@ fn server_xleave_uses_confirmed_tx_sfd_under_icmp_load() {
         }
     }
 }
+
+include!("support/xleave_cases.rs");
 
 #[test]
 fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {

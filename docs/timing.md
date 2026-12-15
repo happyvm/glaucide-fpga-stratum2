@@ -1,5 +1,52 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Cache entrelacé et télémétrie de charge, 15 décembre 2026
+
+Vivado 2026.1 a routé le profil de charge sur l’Arty A7-100T
+(`xc7a100tcsg324-1`). Il inclut l’amont ACOnet sans CMAC, le serveur
+mixte avec 1 024 clés de test, la ROM de sous-clés, les deux partitions
+du cache `xleave` et les [mesures UART](bringup-debug.md). Les marges
+incluent les 50 ps d’incertitude de hold imposées au MMCM.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,734 ns | +56 ps |
+| Réseau, 50 MHz | +3,598 ns | +52 ps |
+| Synchronisation, 25 MHz | +15,678 ns | +50 ps |
+| Ensemble du design, traversées incluses | **+1,287 ns** | **+50 ps** |
+
+Le chemin de setup le plus contraint distribue le reset de 100 à 25 MHz.
+Les 121 974 points contrôlés respectent les contraintes et les 70 150
+connexions sont routées. Aucun point interne ne reste sans contrainte.
+Les 63 points entre MII et horodatage et les trois points ajoutés par
+les compteurs MII vers le réseau sont classés sûrs. Les neuf avertissements
+DRC concernent toujours les DSP (8) et la tension de configuration (1).
+
+| Ressource | Débogage `72de3a6` | Nouveau profil de charge | Occupation |
+|---|---:|---:|---:|
+| LUT | 36 728 | 37 723 | 59,50 % |
+| Bascules | 40 318 | 42 548 | 33,56 % |
+| Blocs RAM de 36 Kib équivalents | 17 | 51 | 37,78 % |
+| DSP | 4 | 4 | 1,67 % |
+| Slices | 13 720 | 14 439 | 91,10 % |
+
+Les écarts incluent l’instrumentation de charge supplémentaire. La densité
+des slices laisse moins de liberté au placement que le taux de LUT seul
+pourrait le suggérer. Les prochaines optimisations de surface devront
+comparer des profils à instrumentation identique.
+
+Pour reproduire ce placement, utiliser un fichier de 1 024 clés de test
+distinctes au [format Chrony](server-cmac.md). Les fichiers générés
+contiennent les clés et leurs sous-clés.
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- out/mixed_rtl \
+  --with-client --native32 --split-clocks --aconet-upstream \
+  --cmac-server-keys=/chemin/prive/client.keys
+vivado -mode batch -source tools/vivado/bringup_debug.tcl \
+  -tclargs out/mixed_rtl out/mixed_load --load-test
+```
+
 ## T1 confirmé et passage d’ère, 15 décembre 2026
 
 Vivado 2026.1 a routé le profil de débogage Arty A7-100T
