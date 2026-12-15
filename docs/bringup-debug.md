@@ -25,11 +25,11 @@ Le signal FPGA TX est câblé sur D10. [Contraintes de référence Digilent](htt
 ## Lire le diagnostic
 
 ```text
-D 7 00000002 00000001 00000001 00000000 00000000 00000000 00000000 00000000 00000001 00000000
+D 7 00000002 00000001 00000001 00000000 00000000 00000000 00000000 00000000 00000001 00000000 00000000 00000000 00000000 00000000 00000000 00000000
 ```
 
 Le premier chiffre regroupe l'état PHY. Le bit 2 indique le lien, le bit 1
-l'identifiant PHY reconnu et le bit 0 l'initialisation terminée. Les dix
+l'identifiant PHY reconnu et le bit 0 l'initialisation terminée. Les seize
 compteurs hexadécimaux qui suivent sont cumulatifs depuis le dernier reset,
 avec retour à zéro après `FFFFFFFF`.
 
@@ -43,6 +43,11 @@ avec retour à zéro après `FFFFFFFF`.
 | 8 | En-têtes de réponses produits par le serveur NTP |
 | 9 | Fins de trames remises au chemin TX par le réseau |
 | 10 | Cycles réseau où le chemin TX a bloqué une donnée valide |
+| 11–12 | Résolutions ARP du client NTP, trouvées et non trouvées |
+| 13 | Requêtes NTP IPv4 remises au chemin d'émission |
+| 14 | En-têtes de réponses NTP IPv4 remis au client |
+| 15 | Échantillons NTP validés et remis au filtre |
+| 16 | Interrogations signalées manquées par le client |
 
 Un en-tête peut être livré avant le verdict de fin de trame. Le compteur TX
 inclut tout le trafic remis au chemin d'émission interne, y compris les

@@ -55,7 +55,7 @@ set top [replace_one $top {  arty_top_core_server server(
   // FrameWord32 is packed {data[31:0], keep[3:0], last, err}.
   wire debug_rx_end = rxf_rx_valid & rxf_rx_ready & rxf_rx_data[1];
   wire debug_fcs_error = fcf_rx_valid & fcf_rx_ready & fcf_rx_data[1] & fcf_rx_data[0];
-  arty_debug_uart debug_uart (
+  arty_debug_uart #(.EVENTS(16)) debug_uart (
     .clk(clk_net),
     .rst(rst_net),
     .phy(debug_phy),
@@ -69,7 +69,13 @@ set top [replace_one $top {  arty_top_core_server server(
       s6m_rx_valid & s6m_rx_ready,
       rm_rx_valid & rm_rx_ready,
       ef_rx_valid & ef_rx_ready & ef_rx_data[1],
-      ef_rx_valid & ~ef_rx_ready
+      ef_rx_valid & ~ef_rx_ready,
+      lr_rx_valid & lr_rx_ready & lr_rx_data[48],
+      lr_rx_valid & lr_rx_ready & ~lr_rx_data[48],
+      cq4_tx_valid & cq4_tx_ready,
+      c4m_rx_valid & c4m_rx_ready,
+      smp_tx_valid & smp_tx_ready,
+      miss_tx_valid & miss_tx_ready
     }),
     .tx(debug_uart_tx)
   );
