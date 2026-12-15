@@ -257,14 +257,13 @@ fn pick2(i: U<2>, a: U<2>, b: U<2>, c: U<2>, d: U<2>) -> U<2> {
 fn pickb(i: U<2>, a: Bit, b: Bit, c: Bit, d: Bit) -> Bit {
     mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
 }
-/// |a − b| of two signed 64-bit values known to be less than 2^34 apart.
-#[lower]
-fn absdiff34(a: U<64>, b: U<64>) -> U<34> {
-    let d = a - b;
-    let m = mux(d.bit(63), U::<64>::from(0u8) - d, d);
-    m.slice::<0, 34>()
-}
 
+#[lower]
+fn endpoint(offset: U<64>, radius: U<33>, kind: U<2>) -> U<66> {
+    let r = radius.zext::<34>();
+    let delta = mux(kind == 0, U::<34>::from(0u8) - r, mux(kind == 2, r, U::from(0u8)));
+    offset.sext::<66>() + delta.sext::<66>()
+}
 #[derive(Trace, Default)]
 pub struct Selection {
     /// State (IDLE .. OUT).
@@ -508,6 +507,38 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let sv3 = self.sv3.get();
             let mq = self.mq.get();
 
+            // These phases never overlap. Select the peer addresses before
+            // reading the wide fields so both datapath lanes can be reused.
+            let cp = self.cp.get();
+            let cq = self.cq.get();
+            let sp = self.sp.get();
+            let o = self.prev_p.get();
+            let ki = self.ki.get();
+            let ji = self.ji.get();
+            let lk0 = self.lk0.get();
+            let lk1 = self.lk1.get();
+            let hk0 = self.hk0.get();
+            let hk1 = self.hk1.get();
+            let pair = s_inter | s_fina | s_finb;
+            let je_i = mux(s_fina, lk0, mux(s_finb, lk1, ji));
+            let ke_i = mux(s_fina, hk0, mux(s_finb, hk1, ki));
+            let a = mux(pair, je_i.slice::<0, 2>(), mux(s_clu, cp, ia));
+            let b = mux(
+                pair,
+                ke_i.slice::<0, 2>(),
+                mux(s_clu, cq, mux(s_sys2, o, sp)),
+            );
+            let th_a = pick64(a, off0, off1, off2, off3);
+            let th_b = pick64(b, off0, off1, off2, off3);
+            let rd_a = pick33(a, rd0, rd1, rd2, rd3);
+            let rd_b = pick33(b, rd0, rd1, rd2, rd3);
+            let jit_a = pick64(
+                a, self.jit0.get(), self.jit1.get(), self.jit2.get(), self.jit3.get(),
+            );
+            let jit_b = pick64(
+                b, self.jit0.get(), self.jit1.get(), self.jit2.get(), self.jit3.get(),
+            );
+
             // ------------------------------------------------ take
             let have = Bit::from(stats.peek().is_some());
             let ps = stats.head();
@@ -564,13 +595,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.dsp2.get(),
                 self.dsp3.get(),
             );
-            let jit = pick64(
-                ia,
-                self.jit0.get(),
-                self.jit1.get(),
-                self.jit2.get(),
-                self.jit3.get(),
-            );
+            let jit = jit_a;
             let oki = pickb(
                 ia,
                 self.ok0.get(),
@@ -618,27 +643,13 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             // Issue: the pair (ji, ki) during the intersection, the decision
             // pairs in FINA / FINB. Stage E registers the two edges, stage C
             // their comparison; the counts use stage C.
-            let ki = self.ki.get();
-            let ji = self.ji.get();
-            let lk0 = self.lk0.get();
-            let lk1 = self.lk1.get();
-            let hk0 = self.hk0.get();
-            let hk1 = self.hk1.get();
             let idone = self.idone.get();
             let issue_i = s_inter & !idone;
             let ie = issue_i | s_fina | s_finb;
-            let je_i = mux(s_fina, lk0, mux(s_finb, lk1, ji));
-            let ke_i = mux(s_fina, hk0, mux(s_finb, hk1, ki));
-            let ijp = je_i.slice::<0, 2>();
-            let ikp = ke_i.slice::<0, 2>();
             let ijt = je_i.slice::<2, 2>();
             let ikt = ke_i.slice::<2, 2>();
-            let jth = pick64(ijp, off0, off1, off2, off3).sext::<66>();
-            let kth = pick64(ikp, off0, off1, off2, off3).sext::<66>();
-            let jrd = pick33(ijp, rd0, rd1, rd2, rd3).zext::<66>();
-            let krd = pick33(ikp, rd0, rd1, rd2, rd3).zext::<66>();
-            let ej = mux(ijt == 0, jth - jrd, mux(ijt == 2, jth + jrd, jth));
-            let ek = mux(ikt == 0, kth - krd, mux(ikt == 2, kth + krd, kth));
+            let ej = endpoint(th_a, rd_a, ijt);
+            let ek = endpoint(th_b, rd_b, ikt);
             let i_last = Bit::from(ji == 11);
             // Stage C, from the registered edges.
             let e_ej = self.e_ej.get();
@@ -742,23 +753,19 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let fin_ok = s_fin1 & success & gate;
 
             // ------------------------------------------------ clustering
-            let cp = self.cp.get();
-            let cq = self.cq.get();
-            let thp = pick64(cp, off0, off1, off2, off3);
-            let thq = pick64(cq, off0, off1, off2, off3);
-            let dpq = absdiff34(thp, thq);
+            // The truechimers are less than 2^34 units apart. The full
+            // subtraction supplies the sign, then only its low bits
+            // are needed to form the magnitude for clustering and combining.
+            let delta = th_a - th_b;
+            let dneg = delta.bit(63);
+            let low = delta.slice::<0, 34>();
+            let dmag = mux(dneg, U::<34>::from(0u8) - low, low);
             let clu_w = s_clu & ph3;
             let acc_n = self.acc.get() + mq.zext::<70>();
             let p_end = clu_w & Bit::from(cq == 3);
             let maxs = self.maxs.get();
             let new_max = p_end & Bit::from(acc_n > maxs);
-            let jitp = pick64(
-                cp,
-                self.jit0.get(),
-                self.jit1.get(),
-                self.jit2.get(),
-                self.jit3.get(),
-            );
+            let jitp = jit_a;
             let jitp34 = mux(
                 jitp > 0x3_ffff_ffffu64,
                 U::<34>::from(0x3_ffff_ffffu64),
@@ -784,7 +791,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.str2.get(),
                 self.str3.get(),
             );
-            let rd_i = pick33(ia, rd0, rd1, rd2, rd3);
+            let rd_i = rd_a;
             let sv_i = pickb(ia, sv0, sv1, sv2, sv3);
             let bv = self.bv.get();
             let bs = self.bs.get();
@@ -793,7 +800,6 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 & sv_i
                 & (!bv | Bit::from(str_i < bs) | (Bit::from(str_i == bs) & Bit::from(rd_i < brd)));
             let sys_end = s_sys & Bit::from(ia == 3);
-            let o = self.prev_p.get();
             let str_o = pick8(
                 o,
                 self.str0.get(),
@@ -801,7 +807,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.str2.get(),
                 self.str3.get(),
             );
-            let rd_o = pick33(o, rd0, rd1, rd2, rd3);
+            let rd_o = rd_b;
             let sv_o = pickb(o, sv0, sv1, sv2, sv3);
             let brd3 = (brd.zext::<35>() << 1u32) + brd.zext::<35>();
             let keep = self.prev_v.get()
@@ -811,11 +817,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let sp_new = mux(keep, o, self.bi.get());
 
             // ------------------------------------------------ combine
-            let sp = self.sp.get();
-            let th_s = pick64(sp, off0, off1, off2, off3);
-            let th_i = pick64(ia, off0, off1, off2, off3);
-            let dneg = (th_i - th_s).bit(63);
-            let dmag = absdiff34(th_i, th_s);
+            let th_s = th_b;
             let ms = self.ms.get();
             let w = self.w.get();
             let sq = self.sq.get();
@@ -832,39 +834,25 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let dd = self.dd.get();
             let mq64 = mq.zext::<64>();
             let nn_n = mux(self.cmb_neg.get(), nn - mq64, nn + mq64);
-            let jj_n = mux(
-                cmb_j2,
-                jj + (mq.zext::<95>() << 34u32),
-                jj + mq.zext::<95>(),
-            );
+            let weighted_part = mq.zext::<95>();
+            let jj_n = jj + mux(cmb_j2, weighted_part << 34u32, weighted_part);
             let next_i = cmb_skip | cmb_j2;
             let cmb_end = next_i & Bit::from(ia == 3);
-            let jit_s = pick64(
-                sp,
-                self.jit0.get(),
-                self.jit1.get(),
-                self.jit2.get(),
-                self.jit3.get(),
-            );
-            let jit_s34 = jit_s.slice::<0, 34>();
+            let jit_s34 = jit_b.slice::<0, 34>();
 
             // ------------------------------------------------ multiplier operands
             let wz = w.zext::<34>();
             let opa = mux(
                 s_dist,
                 age16,
-                mux(
-                    s_clu,
-                    dpq,
-                    mux(s_clu2, jmin, mux(s_fphi, jit_s34, mux(ms == 0, dmag, wz))),
-                ),
+                mux(s_clu2, jmin, mux(s_fphi, jit_s34, mux(s_clu | Bit::from(ms == 0), dmag, wz))),
             );
             let opb = mux(
                 s_dist,
                 U::<34>::from(PHI_Q32),
                 mux(
                     s_clu,
-                    dpq,
+                    dmag,
                     mux(
                         s_clu2,
                         jmin,
@@ -898,20 +886,25 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let dc = self.dc.get();
             let dv = mux(s_divw, rd_i.zext::<34>(), dd.zext::<34>());
             let t35 = (dr.zext::<35>() << 1u32) | dx.bit(95).zext::<35>();
-            let dge = Bit::from(t35 >= dv.zext::<35>());
-            let dr_n = mux(dge, t35 - dv.zext::<35>(), t35).slice::<0, 34>();
-            let dq_n = (dq << 1u32) | dge.zext::<68>();
+            let sr = self.sr.get();
+            let rem2 = (sr << 2u32) | dx.slice::<94, 2>().zext::<39>();
+            let trial = (dq.zext::<39>() << 2u32) | U::<39>::from(1u8);
+            // Both algorithms restore the remainder if the trial subtraction
+            // borrows. They run in disjoint states and share the subtractor.
+            let minuend = mux(s_sqrt, rem2, t35.zext::<39>());
+            let subtrahend = mux(s_sqrt, trial, dv.zext::<39>());
+            let diff = minuend.zext::<40>() - subtrahend.zext::<40>();
+            let fits = !diff.bit(39);
+            let remainder = mux(fits, diff.slice::<0, 39>(), minuend);
+            let dr_n = remainder.slice::<0, 34>();
+            let dq_n = (dq << 1u32) | fits.zext::<68>();
             let dlast = Bit::from(dc == 1);
             let in_div = s_divw | s_divn | s_divj;
             let divw_end = s_divw & dlast;
             let divn_end = s_divn & dlast;
             let divj_end = s_divj & dlast;
-            let sr = self.sr.get();
-            let rem2 = (sr << 2u32) | dx.slice::<94, 2>().zext::<39>();
-            let trial = (dq.zext::<39>() << 2u32) | U::<39>::from(1u8);
-            let sge = Bit::from(rem2 >= trial);
-            let sr_n = mux(sge, rem2 - trial, rem2);
-            let root_n = (dq << 1u32) | sge.zext::<68>();
+            let sr_n = remainder;
+            let root_n = dq_n;
             let sqrt_end = s_sqrt & dlast;
             // Divider inits.
             let nneg = nn.bit(63);
@@ -932,7 +925,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                     jitter: mux(ok, self.res_jit.get().zext::<64>(), U::<64>::from(0u8)),
                     root_dist: mux(
                         ok,
-                        pick33(sp, rd0, rd1, rd2, rd3).zext::<64>(),
+                        rd_b.zext::<64>(),
                         U::<64>::from(0u8),
                     ),
                     stratum: mux(
