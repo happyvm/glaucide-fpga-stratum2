@@ -166,21 +166,29 @@ fn giga_requests(families: &[bool], packets: usize) -> Vec<Vec<u8>> {
 
 // The caller supplies complete wire frames, including any deliberately bad FCS.
 fn run_giga<C: ConfigSet, K: TestClock>(frames: impl IntoIterator<Item = Vec<u8>>) -> Vec<TxLog> {
-    run_giga_with::<C, K>(frames, 0, None, |_| {}).0
+    run_giga_with::<C, K>(frames, 0, &[], |_| {}).0
 }
 
 fn run_giga_with<C: ConfigSet, K: TestClock>(
     frames: impl IntoIterator<Item = Vec<u8>>,
     hold_tx: u64,
-    idle_before: Option<(usize, usize)>,
+    idle_before: &[(usize, usize)],
     start: impl FnOnce(&mut K),
+) -> (Vec<TxLog>, bool) {
+    run_giga_observed::<C, K, _>(frames, hold_tx, idle_before, start, |_| |_| {})
+}
+
+fn run_giga_observed<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
+    frames: impl IntoIterator<Item = Vec<u8>>,
+    hold_tx: u64,
+    idle_before: &[(usize, usize)],
+    start: impl FnOnce(&mut K),
+    probe: impl FnOnce(&CoreW<GigaRx, GigaTx, C, K>) -> Observe,
 ) -> (Vec<TxLog>, bool) {
     let mut acts = VecDeque::from(vec![Act::default(); 128]);
     for (id, raw) in frames.into_iter().enumerate() {
-        if let Some((before, byte_times)) = idle_before {
-            if id == before {
-                acts.extend(std::iter::repeat_n(Act::default(), byte_times));
-            }
+        for &(_, byte_times) in idle_before.iter().filter(|&&(before, _)| id == before) {
+            acts.extend(std::iter::repeat_n(Act::default(), byte_times));
         }
         let mut pre = vec![Act::default(); 8];
         // Advance the surrogate SFD pulse enough for the existing MII-origin
@@ -211,6 +219,7 @@ fn run_giga_with<C: ConfigSet, K: TestClock>(
     let mut core = CoreW::<GigaRx, GigaTx, C, K>::default();
     core.clock.start();
     start(&mut core.clock);
+    let mut observe = probe(&core);
     let skip = core.rx_path.ingress.skip.clone();
     let mut dropped_while_tx_held = false;
     let begin = now();
@@ -221,7 +230,9 @@ fn run_giga_with<C: ConfigSet, K: TestClock>(
         ));
         while now() - begin < budget {
             sim.step();
-            if now() - begin < hold_tx {
+            let tick = now() - begin;
+            observe(tick);
+            if tick < hold_tx {
                 dropped_while_tx_held |= skip.get().to_bool();
             }
         }
@@ -695,6 +706,12 @@ fn giga_echo_cases() -> [(bool, usize); 12] {
 }
 
 fn giga_echo_burst(cases: &[(bool, usize)]) {
+    let (requests, frames, expected) = giga_echo_traffic(cases);
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    giga_check_mixed_replies(&requests, replies, expected);
+}
+
+fn giga_echo_traffic(cases: &[(bool, usize)]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let families: Vec<_> = cases.iter().map(|&(v6, _)| v6).collect();
     let requests = giga_requests(&families, cases.len());
     let mut frames = Vec::new();
@@ -708,8 +725,7 @@ fn giga_echo_burst(cases: &[(bool, usize)]) {
         frames.push(with_fcs(&valid));
         expected.push(reply);
     }
-    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
-    giga_check_mixed_replies(&requests, replies, expected);
+    (requests, frames, expected)
 }
 
 #[test]
@@ -1086,7 +1102,7 @@ fn gigabit_recovers_from_rx_drops_while_tx_is_blocked() {
     let (replies, dropped) = run_giga_with::<GigaCfg<false>, DisciplinedClock>(
         requests.iter().map(|q| with_fcs(q)),
         70_000,
-        Some((BURST, 24_000)),
+        &[(BURST, 24_000)],
         |_| {},
     );
     assert!(dropped, "RX never dropped a frame during TX backpressure");
@@ -1115,7 +1131,7 @@ fn era_replies() -> (Vec<Vec<u8>>, Vec<TxLog>) {
     let (mut replies, _) = run_giga_with::<GigaCfg<false>, DisciplinedClock>(
         requests.iter().map(|q| with_fcs(q)),
         0,
-        None,
+        &[],
         |clock| {
             // The first request arrives before rollover, and later requests
             // arrive after it. Use the real clock increment throughout.
