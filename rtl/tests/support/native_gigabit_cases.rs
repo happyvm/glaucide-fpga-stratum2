@@ -478,6 +478,144 @@ fn gigabit_distinguishes_computed_zero_udp_checksum_from_absent_checksum() {
 }
 
 #[test]
+fn gigabit_interleaves_arp_ndp_and_echo_with_ntp() {
+    let mut control: Vec<_> = [
+        "arp_request_reply.hex",
+        "ndp_ns_na.hex",
+        "ping4.hex",
+        "ping6.hex",
+    ]
+    .into_iter()
+    .flat_map(exchanges)
+    .collect();
+    let (mut invalid_ns, expected) = exchanges("neg_ndp_hoplimit.hex").pop().unwrap();
+    assert!(expected.is_empty());
+    // Give the invalid solicitation a distinct sender and a valid ICMP
+    // checksum, so a response to it cannot match the valid NS vector.
+    invalid_ns[11] ^= 0x40;
+    invalid_ns[85] ^= 0x40;
+    invalid_ns[56..58].fill(0);
+    let pseudo = sum16(0, &invalid_ns[22..54]) + 58 + (invalid_ns.len() - 54) as u32;
+    let checksum = !fold(sum16(pseudo, &invalid_ns[54..]));
+    invalid_ns[56..58].copy_from_slice(&checksum.to_be_bytes());
+    control.push((invalid_ns, expected));
+    let requests = giga_requests(&[false, true], 4 * control.len());
+    let mut frames = Vec::new();
+    let mut expected_control = Vec::new();
+    for (group, (request, replies)) in control.into_iter().enumerate() {
+        let ntp = &requests[4 * group..4 * group + 4];
+        frames.extend(ntp[..2].iter().map(|q| with_fcs(q)));
+        frames.push(with_fcs(&request));
+        frames.extend(ntp[2..].iter().map(|q| with_fcs(q)));
+        expected_control.extend(replies.into_iter().map(|mut reply| {
+            reply.resize(reply.len().max(60), 0);
+            reply
+        }));
+    }
+
+    let mut ntp_ids = Vec::new();
+    let mut actual_control = Vec::new();
+    for (frame, _) in run_giga::<GigaCfg<false>, DisciplinedClock>(frames) {
+        if matches!(kind(&frame), Kind::Reply(..)) {
+            let (id, ntp) = giga_reply(&frame, &requests);
+            assert_eq!(ntp[1], 16);
+            ntp_ids.push(id);
+        } else {
+            actual_control.push(body(&frame, frame.len() - 4, "control reply"));
+        }
+    }
+    ntp_ids.sort_unstable();
+    assert_eq!(ntp_ids, (0..requests.len()).collect::<Vec<_>>());
+    actual_control.sort_unstable();
+    expected_control.sort_unstable();
+    assert_eq!(actual_control, expected_control);
+}
+
+#[test]
+fn gigabit_ip_header_rejections_preserve_the_next_request() {
+    let requests = giga_requests(&[false, true, true, false], 96);
+    let mut frames = Vec::new();
+    for (id, request) in requests.iter().enumerate() {
+        let mut wire = request.clone();
+        match id % 12 {
+            0 | 4 => {
+                // First fragment with MF=1, or final fragment at offset one.
+                let fragment = if id % 12 == 0 { 0x2000u16 } else { 1 };
+                wire[20..22].copy_from_slice(&fragment.to_be_bytes());
+                wire[24..26].fill(0);
+                let check = !fold(sum16(0, &wire[14..34]));
+                wire[24..26].copy_from_slice(&check.to_be_bytes());
+            }
+            2 | 6 => {
+                // Complete IPv6 Fragment or Hop-by-Hop header before UDP.
+                // The native receiver implements neither extension.
+                let udp_len = (wire.len() - 54) as u16;
+                let fragment = id % 12 == 2;
+                wire[20] = if fragment { 44 } else { 0 };
+                wire[18..20].copy_from_slice(&(udp_len + 8).to_be_bytes());
+                let ext = if fragment {
+                    [17, 0, 0, 1, 0, 0, 0, 42] // offset 0, more fragments
+                } else {
+                    [17, 0, 1, 4, 0, 0, 0, 0] // one PadN option
+                };
+                wire.splice(54..54, ext);
+            }
+            8 | 10 => {
+                // A valid 802.1Q tag reaches the Ethernet protocol classifier.
+                wire.splice(12..12, [0x81, 0, 0, 42]);
+            }
+            _ => {}
+        }
+        frames.push(with_fcs(&wire));
+    }
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn gigabit_matches_ntp_replies_to_each_link_local_global_and_routed_request() {
+    let mut requests = Vec::new();
+    for id in 0..96u64 {
+        let payload = build_request(6, PREC, GIGA_ORIGIN + id);
+        let source_mac = 0x0200_0000_0100 + id % 7;
+        let port = 40_000 + id as u16;
+        let request = match id % 3 {
+            0 => udp6_frame(
+                MAC,
+                source_mac,
+                0xfe80u128 << 112 | (id + 2) as u128,
+                LL,
+                port,
+                123,
+                &payload,
+            ),
+            1 => udp6_frame(
+                MAC,
+                source_mac,
+                (0x2001_0db8_0001u128 << 80) | (id + 2) as u128,
+                Test::LOCAL_GUA,
+                port,
+                123,
+                &payload,
+            ),
+            _ => udp4_frame(
+                MAC,
+                source_mac,
+                0xc633_6400 | (id as u32 + 2),
+                IP4,
+                port,
+                123,
+                &payload,
+            ),
+        };
+        requests.push(request);
+    }
+    // The receive MAC, including when it belongs to a router, identifies
+    // the return Ethernet hop. No extra neighbor discovery is expected.
+    let frames = requests.iter().map(|q| with_fcs(q)).collect();
+    giga_expect_reply_ids(&requests, frames, (0..requests.len()).collect());
+}
+
+#[test]
 fn gigabit_limiter_and_kod_while_polling_both_upstreams() {
     // At 1000x the burst spans ~0.51 NTP seconds, within one rate-limit
     // second starting at CLOCK_START (~.25). Slot 1 starts 250 ms after
