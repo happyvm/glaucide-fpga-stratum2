@@ -37,7 +37,7 @@
 // filter), the servo's step register and the clock's accumulator.
 use ntp_fpga::clock::{PipelinedDisciplinedClock as DisciplinedClock, INCR};
 use ntp_fpga::clocks::{ClkRx, ClkTx};
-use ntp_fpga::config::{eui64_link_local, ConfigSet, Test};
+use ntp_fpga::config::{eui64_link_local, BoardAconet, ConfigSet, Test};
 use ntp_fpga::phy_init;
 use ntp_fpga::refid::refid_ipv4;
 use ntp_fpga::stream::FrameByte;
@@ -1287,6 +1287,78 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
         "timed out waiting for stratum {} and LI {}",
         target.0, target.1
     );
+}
+
+#[test]
+fn aconet_upstream_through_gateway_serves_stratum_2() {
+    const GATEWAY_MAC: u64 = 0x0200_0000_00fe;
+    const UPSTREAM: u32 = u32::from_be_bytes([193, 171, 23, 163]);
+    let gateway = BoardAconet::GATEWAY_IP4;
+    let local_ip = BoardAconet::LOCAL_IP4;
+    let local_mac = BoardAconet::LOCAL_MAC;
+    let gateway_reply = eth(
+        local_mac,
+        GATEWAY_MAC,
+        0x0806,
+        &arp(2, GATEWAY_MAC, gateway, local_mac, local_ip),
+    );
+    let probe = udp4_frame(
+        local_mac,
+        GATEWAY_MAC,
+        gateway,
+        local_ip,
+        30123,
+        123,
+        &build_request(POLL, PREC, 100 << 32),
+    );
+    let mut board = pins::<BoardAconet, WarpClock<A_PINS>>();
+    let mut replies = 0;
+    let mut saw_gateway = false;
+    let mut queried = false;
+    for _ in 0..85_000 {
+        if !queried && board.p.servo_st.get().raw() == ntp_fpga::servo::FREQ as u128 {
+            board.send(&probe, 200);
+            queried = true;
+        }
+        let frame = board.cycle();
+        board.times.0.clear();
+        let Some(frame) = frame else { continue };
+        match kind(&frame.bytes) {
+            Kind::ArpReq(ip) => {
+                assert_eq!(ip, gateway, "resolve the next hop, not the public address");
+                board.send(&gateway_reply, 12);
+                saw_gateway = true;
+            }
+            Kind::Req(false, origin) => {
+                assert!(saw_gateway);
+                assert_eq!(&frame.bytes[..6], &mac6(GATEWAY_MAC));
+                assert_eq!(be32(&frame.bytes[26..30]), local_ip);
+                assert_eq!(be32(&frame.bytes[30..34]), UPSTREAM);
+                if queried {
+                    continue;
+                }
+                let offset = 100 << 32;
+                let processing = replies * ((1u64 << 32) / 1000);
+                let rx = board
+                    .up_time(frame.sfd_tick, offset)
+                    .wrapping_sub(processing / 2);
+                let sfd = 2 * (board.n + board.queue.len() as u64 + 12 + 15);
+                let tx = board.up_time(sfd, offset).wrapping_add(processing / 2);
+                let payload = build_reply(1, u32::from_be_bytes(*b"MRS\0"), origin, rx, tx);
+                let reply = udp4_frame(local_mac, GATEWAY_MAC, UPSTREAM, local_ip, 123, 123, &payload);
+                assert_eq!(board.send(&reply, 12), sfd);
+                replies += 1;
+            }
+            Kind::Reply(false, 2, 0, ref_id) => {
+                assert_eq!(ref_id, UPSTREAM);
+                assert_eq!(replies, 4);
+                return;
+            }
+            Kind::Reply(false, 16, 3, _) => {}
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+    panic!("did not reach stratum 2 after {replies} upstream replies");
 }
 
 // ------------------------------------------------------------ clocks bench

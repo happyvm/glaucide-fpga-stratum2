@@ -169,6 +169,32 @@ impl ConfigSet for Board {
     const ENTROPY_SEED: u64 = 0x6E74_705F_7365_6564;
 }
 
+/// Bring-up image with one Internet upstream, ts1.aco.net (ACOnet stratum 1).
+/// The bench router at 192.0.2.254 must route and NAT the board's traffic.
+#[derive(Default)]
+pub struct BoardAconet;
+impl ConfigSet for BoardAconet {
+    const LOCAL_MAC: u64 = Board::LOCAL_MAC;
+    const LOCAL_IP4: u32 = Board::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = Board::GATEWAY_IP4;
+    const NETMASK4: u32 = Board::NETMASK4;
+    const GATEWAY_IP6: u128 = Board::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = Board::LOCAL_GUA;
+    const GUA_ENABLED: bool = Board::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = [
+        (false, u32::from_be_bytes([193, 171, 23, 163]) as u128, true),
+        (false, 0, false),
+        (false, 0, false),
+        (false, 0, false),
+    ];
+    const POLL_LOG2: u8 = Board::POLL_LOG2;
+    const PRECISION_LOG2: i8 = Board::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = Board::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = Board::KOD_ENABLE;
+    const RATE_SECRET: u64 = Board::RATE_SECRET;
+    const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
+}
+
 /// The Python model (`tools/golden/vectors.py`): the addresses of the
 /// golden vectors. The server is 02:00:00:00:00:01, 192.0.2.1, the upstream
 /// is 192.0.2.99 / 2001:db8::99 (the golden Reference ID).

@@ -1056,12 +1056,14 @@ pub fn fix_rst_clash(v: &str) -> String {
 }
 
 /// Three clock islands: time100, native network50, discipline25MHz.
-pub type ArtyBoardSplit32 = ArtyTopOf<
+pub type ArtyBoardSplit32Of<C> = ArtyTopOf<
     crate::phy_init::Board,
     crate::top_split32::ArtyCoreSplit32<
         ClkRx,
         ClkTx,
-        crate::config::Board,
+        C,
         crate::clock::MaskedPipelinedClock,
     >,
 >;
+
+pub type ArtyBoardSplit32 = ArtyBoardSplit32Of<crate::config::Board>;

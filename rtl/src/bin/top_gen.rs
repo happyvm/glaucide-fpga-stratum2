@@ -15,9 +15,11 @@
 //! the server and the NTP client wired, task T1.14,
 //! `docs/top-client-hooks.md`), with the same file names (one module tree
 //! `arty_top.v` plus the same wrapper).
+//! `--aconet-upstream` selects the fixed ACOnet IPv4 source for the split-clock build.
+use ntp_fpga::config::BoardAconet;
 use ntp_fpga::top::{
-    fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32, ArtyBoardWithClient,
-    ArtyBoardWithClient32, ArtyBoardWithClientUdp32,
+    fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32, ArtyBoardSplit32Of,
+    ArtyBoardWithClient, ArtyBoardWithClient32, ArtyBoardWithClientUdp32,
 };
 use std::path::PathBuf;
 
@@ -32,6 +34,8 @@ fn main() {
     let udp32 = args.iter().any(|a| a == "--udp32");
     let split = args.iter().any(|a| a == "--split-clocks");
     let native32 = args.iter().any(|a| a == "--native32");
+    let aconet = args.iter().any(|a| a == "--aconet-upstream");
+    assert!(!aconet || split, "--aconet-upstream requires --split-clocks");
     assert!(
         !split || (native32 && with_client),
         "--split-clocks requires --with-client --native32"
@@ -54,7 +58,9 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("out").join("top"));
     std::fs::create_dir_all(&out).expect("create the output directory");
-    let v = if split {
+    let v = if aconet {
+        fix_rst_clash(&ArtyBoardSplit32Of::<BoardAconet>::verilog("arty_top"))
+    } else if split {
         fix_rst_clash(&ArtyBoardSplit32::verilog("arty_top"))
     } else if native32 {
         fix_rst_clash(&ArtyBoardNative32::verilog("arty_top"))

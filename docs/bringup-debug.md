@@ -75,3 +75,23 @@ Démarrez l'amont avant de programmer ou redémarrer la carte. Observez les
 échanges avec `sudo tcpdump -ni eth0 -vv 'arp or udp port 123'`. Après la
 salve initiale et la discipline, une requête `ntpdate -qu 192.0.2.10` doit
 recevoir une réponse avec stratum 2, LI 0 et RefID `192.0.2.1`.
+
+## Utiliser le serveur stratum 1 public d'ACOnet
+
+L'option `--aconet-upstream` compile un seul amont IPv4, `193.171.23.163`
+(`ts1.aco.net`), le serveur public GPS/Galileo d'ACOnet. C'est l'adresse
+résolue lors de la préparation de cet essai. Elle est intégrée au bitstream
+et utilisée directement, sans résolution DNS sur la carte.
+[Service NTP public d'ACOnet](https://www.aco.net/en/services/timeserver/)
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --aconet-upstream out/aconet_rtl
+vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/aconet_rtl out/vivado_bringup_aconet
+```
+
+Le réseau de banc conserve la carte à `192.0.2.10/24`. Pour joindre
+l'amont, la passerelle `192.0.2.254` doit fournir le routage et la
+traduction d'adresses IPv4 vers Internet, avec UDP 123 autorisé. La
+capture réseau doit montrer un ARP pour la passerelle et des requêtes
+NTP adressées à `193.171.23.163`. Après synchronisation, le résultat
+attendu est stratum 2, LI 0 et RefID `193.171.23.163`.
