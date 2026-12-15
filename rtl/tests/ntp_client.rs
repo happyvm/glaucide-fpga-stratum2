@@ -7,13 +7,15 @@
 //! two slots in flight, a disabled slot, era wrap, and the Verilog lowering.
 use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::ntp_client::{NtpClient, DEADLINE_S, RES_TRIES};
+use ntp_fpga::ntp_client32::NtpClient32;
 use ntp_fpga::ntp_types::{Sample, PHI_Q32};
 use ntp_fpga::stream::{FrameByte, Meta};
+use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use txhdl::comp::{chan, signal, DefaultClock, In, Out, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Running, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -129,6 +131,8 @@ struct Bench<F: Future<Output = ()>> {
     hold_pay: bool,
     /// Keep miss notifications queued to exercise scheduler backpressure.
     hold_miss: bool,
+    /// Keep the sample consumer stalled while the receive path is active.
+    hold_samples: bool,
     /// When set, `rnd` is driven with `rnd_of(t)` in bench cycle `t`.
     rnd_seq: bool,
 }
@@ -139,6 +143,10 @@ fn rnd_of(t: usize) -> u64 {
 }
 
 fn bench() -> Bench<impl Future<Output = ()>> {
+    bench_with_width::<false>()
+}
+
+fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
     let mut up = vec![];
     let mut up_in = vec![];
     for _ in 0..4 {
@@ -177,20 +185,50 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (p6_t, pay6) = chan::<FrameByte, DefaultClock>();
     let (s_t, samples) = chan::<Sample, DefaultClock>();
     let (m_t, miss) = chan::<U<2>, DefaultClock>();
-    let c: &'static mut NtpClient = Box::leak(Box::default());
     let mut it = up_in.into_iter();
     let (a0, v0, e0) = it.next().unwrap();
     let (a1, v1, e1) = it.next().unwrap();
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
-    let sim = Running::new(c.run(
-        (
-            a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
-            gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_r, arp_rsp_r,
-            nd_rsp_r,
-        ),
-        (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
-    ));
+    let sim = Running::new(async move {
+        if WIDE {
+            // Share the byte-level scoreboard while the DUT receives and
+            // emits native words, including the final keep and err bits.
+            let (rep_word_t, rep_word_r) = chan::<FrameWord32, DefaultClock>();
+            let (p4_word_t, p4_word_r) = chan::<FrameWord32, DefaultClock>();
+            let (p6_word_t, p6_word_r) = chan::<FrameWord32, DefaultClock>();
+            let mut input = Pack32::<DefaultClock>::default();
+            let mut output4 = Unpack32::<DefaultClock>::default();
+            let mut output6 = Unpack32::<DefaultClock>::default();
+            let mut client = NtpClient32::default();
+            join2(
+                client.run(
+                    (
+                        a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
+                        ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
+                        meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
+                    ),
+                    (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
+                ),
+                join2(
+                    input.run(rep_r, rep_word_t),
+                    join2(output4.run(p4_word_r, p4_t), output6.run(p6_word_r, p6_t)),
+                ),
+            )
+            .await;
+        } else {
+            NtpClient::default()
+                .run(
+                    (
+                        a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
+                        ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
+                        meta_r, rep_r, arp_rsp_r, nd_rsp_r,
+                    ),
+                    (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
+                )
+                .await;
+        }
+    });
     local_mac.set(U::<48>::from(0x0200_0000_0001u64));
     let b = Bench {
         sim,
@@ -241,6 +279,7 @@ fn bench() -> Bench<impl Future<Output = ()>> {
         inq: VecDeque::new(),
         hold_pay: false,
         hold_miss: false,
+        hold_samples: false,
         rnd_seq: false,
     };
     b.local_ip4.set(U::<32>::from(LOCAL4));
@@ -374,8 +413,10 @@ impl<F: Future<Output = ()>> Bench<F> {
                 }
             }
         }
-        if let Some(s) = self.samples.recv() {
-            self.samples_got.push((s, t));
+        if !self.hold_samples {
+            if let Some(s) = self.samples.recv() {
+                self.samples_got.push((s, t));
+            }
         }
         if !self.hold_miss {
             if let Some(m) = self.miss.recv() {
@@ -1678,6 +1719,106 @@ fn duplicate_ipv6_rate_only_backs_off_its_own_slot_once() {
 }
 
 #[test]
+fn native_replies_check_all_tail_masks_across_the_ntp_era() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for extra in [0, 1, 2, 3, 127, 1404] {
+            let mut b = bench_with_width::<true>();
+            b.set_ntp(u64::MAX - SEC / 1000);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            let mut reply = good_reply(&q, peer, 0);
+            assert!(reply.rx_ts < q.t1(), "T4 must cross the era boundary");
+            for len in 44..48 {
+                let mut short = reply.clone();
+                short.pay.truncate(len);
+                b.feed(short);
+            }
+            reply.pay.extend(std::iter::repeat_n(0xa6, extra));
+            let mut corrupt = reply.clone();
+            corrupt.err = true;
+            b.feed(corrupt);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty());
+            b.feed(reply.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &q, &reply, 0);
+        }
+    }
+}
+
+#[test]
+fn native_samples_resume_in_reply_order_after_output_backpressure() {
+    let peers = [
+        (PEER4 as u128, false),
+        (PEER6, true),
+        (PEER4_OFF as u128, false),
+        (PEER6_LL, true),
+    ];
+    let mut b = bench_with_width::<true>();
+    for (slot, (peer, v6)) in peers.into_iter().enumerate() {
+        b.slot(slot, peer, v6, true);
+    }
+    b.wait_reqs(peers.len());
+    let expected: Vec<_> = [2usize, 1, 3, 0]
+        .into_iter()
+        .map(|slot| {
+            let request = b.reqs.iter().find(|q| q.dst_ip == peers[slot].0).unwrap().clone();
+            let reply = good_reply(&request, peers[slot].0, (slot as u64 + 1) * SEC / 8);
+            (slot as u8, request, reply)
+        })
+        .collect();
+    b.hold_samples = true;
+    for (_, _, reply) in &expected {
+        b.reply(reply.clone());
+    }
+    b.run(500);
+    assert!(b.samples_got.is_empty());
+    // The sample channel has two slots. With four replies offered, the
+    // fourth packet must still be queued at the bench while the third waits.
+    assert!(!b.inq.is_empty(), "stimulus did not reach sample backpressure");
+
+    b.hold_samples = false;
+    b.run(1000);
+    assert!(b.inq.is_empty() && b.misses.is_empty());
+    assert_eq!(b.samples_got.len(), expected.len());
+    for ((sample, _), (slot, request, reply)) in b.samples_got.iter().zip(&expected) {
+        check_good(sample, request, reply, *slot);
+    }
+    for (_, _, reply) in &expected {
+        b.feed(reply.clone());
+    }
+    assert_eq!(b.samples_got.len(), expected.len());
+    assert!(b.misses.is_empty());
+}
+
+#[test]
+fn native_duplicate_rate_without_backpressure_recovers_after_one_interval() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let mut b = bench_with_width::<true>();
+        b.poll.set(U::from(4u8));
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let first = b.reqs[0].clone();
+        let rate = kod_reply(&first, peer, b"RATE");
+        b.feed(rate.clone());
+        b.feed(rate);
+        assert_eq!(b.misses.len(), 1);
+        assert!(b.samples_got.is_empty());
+        b.advance(31 * SEC, 31, 100);
+        assert_eq!(b.reqs.len(), 1);
+        b.advance(SEC, 4, 100);
+        b.until_reqs(2, 300);
+        let retry = b.reqs[1].clone();
+        assert_eq!(retry.sec - first.sec, 32);
+        let good = good_reply(&retry, peer, 0);
+        b.feed(good.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &retry, &good, 0);
+        assert_eq!(b.misses.len(), 1);
+    }
+}
+
+#[test]
 fn kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for code in [b"RATE", b"DENY", b"RSTR"] {
@@ -1738,8 +1879,8 @@ fn corrupt_and_short_kisses_do_not_close_a_poll() {
     }
 }
 
-fn next_poll_after_stalled_miss(code: &[u8; 4]) -> u32 {
-    let mut b = bench();
+fn next_poll_after_stalled_miss<const WIDE: bool>(code: &[u8; 4]) -> u32 {
+    let mut b = bench_with_width::<WIDE>();
     b.poll.set(U::from(4u8));
     for (slot, (peer, v6)) in [(PEER4 as u128, false), (PEER6, true), (PEER6_LL, true)]
         .into_iter()
@@ -1774,13 +1915,24 @@ fn next_poll_after_stalled_miss(code: &[u8; 4]) -> u32 {
 
 #[test]
 fn unknown_kiss_preserves_iburst_after_a_stalled_miss() {
-    assert_eq!(next_poll_after_stalled_miss(b"INIT"), 2);
+    assert_eq!(next_poll_after_stalled_miss::<false>(b"INIT"), 2);
+}
+
+#[test]
+fn native_unknown_kiss_preserves_iburst_after_a_stalled_miss() {
+    assert_eq!(next_poll_after_stalled_miss::<true>(b"INIT"), 2);
 }
 
 #[test]
 #[ignore = "RATE reapplies its interval change on each stalled MISS cycle"]
 fn rate_backs_off_once_when_miss_output_is_blocked() {
-    assert_eq!(next_poll_after_stalled_miss(b"RATE"), 32);
+    assert_eq!(next_poll_after_stalled_miss::<false>(b"RATE"), 32);
+}
+
+#[test]
+#[ignore = "the native client also reapplies RATE while MISS is stalled"]
+fn native_rate_backs_off_once_when_miss_output_is_blocked() {
+    assert_eq!(next_poll_after_stalled_miss::<true>(b"RATE"), 32);
 }
 
 #[test]
