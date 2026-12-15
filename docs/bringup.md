@@ -3,6 +3,9 @@
 Procédure pas à pas pour construire le bitstream, le charger sur une Arty A7-100T, vérifier le lien,
 les réponses du serveur, la synchronisation en stratum 2, puis mesurer la précision.
 
+Pour le bitstream d'essai à horloges séparées, voir le
+[diagnostic USB-série](bringup-debug.md).
+
 **Avertissement : rien de ce document n'a été exécuté sur une carte.** Le projet est simulé de bout en
 bout ; le script Vivado, le timing à 100 MHz, les croisements d'horloge, le comportement du PHY et les
 mesures de précision n'ont jamais été vérifiés. Les « observations attendues » viennent de la simulation et de
@@ -155,12 +158,12 @@ Le lien ne peut donc apparaître que **plus de 0,2 s après la programmation**, 
 broche MDIO), `id_ok` reste bas, BMCR n'est jamais écrit et la carte continue de lire l'identifiant : rien
 d'autre ne se produit.
 
-### Pas de LED, pas de sortie de diagnostic
+### Diagnostic du bitstream standard
 
 **Aucune LED d'état n'est câblée** : les signaux `link_up`, `id_ok` et `phy_ready` de `phy_init` sortent du
 module `arty_top` mais l'enveloppe ne les relie à aucune broche (le XDC ne contient pas de LED), et il n'y a pas
-d'UART de diagnostic (T5.1 non fait). L'état interne n'est pas observable sans ajouter un analyseur logique
-interne (ILA) ou un câblage de LED, qui ne sont pas fournis. Si la prise RJ45 de votre carte a des LED, elles
+d'UART de diagnostic dans le bitstream standard. Le [bitstream de diagnostic](bringup-debug.md) expose ces
+signaux et des compteurs via le port USB-série. Si la prise RJ45 de votre carte a des LED, elles
 sont pilotées par le PHY et non par le FPGA (à vérifier sur la fiche de la carte). Les moyens d'observation
 minimaux sont donc ceux de l'hôte :
 
