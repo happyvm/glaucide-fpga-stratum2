@@ -102,8 +102,8 @@
 //! 4. Jitter. `m <= 1`: 0. Else, for every rank r in 1..m: the true
 //!    difference of the two signed offsets `|offset_r - offset_0|` (computed
 //!    without wrap: both values are signed 64-bit, the difference is below
-//!    2^64) saturated at MAXDISP, squared exactly (< 2^72), summed
-//!    (`jsum` < 7 x 2^72 < 2^75), then `jitter = isqrt(jsum // (m - 1))`:
+//!    2^64) saturated at MAXDISP, squared exactly (<= 2^72), summed
+//!    (`jsum` <= 7 x 2^72 < 2^75), then `jitter = isqrt(jsum // (m - 1))`:
 //!    unsigned floor division by m-1 (restoring divider, 75 steps) then the
 //!    floor integer square root (digit by digit, 38 steps; equal to
 //!    `math.isqrt`). RFC 5905 §10: RMS of the differences to the best sample
@@ -420,14 +420,13 @@ pub struct ClockFilter {
     pub off0: Reg<U<64>>,
     pub dly0: Reg<U<64>>,
     pub t40: Reg<U<64>>,
-    /// Divider (dividend shifted left, quotient, remainder, divisor) and
-    /// square root (radicand in `q`, root, bit) state, iteration counter.
+    /// Divider (dividend in `dv`, quotient in `q`, remainder, divisor) and
+    /// square root (radicand in `dv`, root in `q`, remainder) state.
     pub dv: Reg<U<80>>,
     pub q: Reg<U<80>>,
     pub rem: Reg<U<5>>,
     pub dnm: Reg<U<5>>,
-    pub sres: Reg<U<80>>,
-    pub sbit: Reg<U<80>>,
+    pub sq_rem: Reg<U<40>>,
     pub it: Reg<U<7>>,
     // Monitors (only read by check!/cover!; pruned in synthesis). Captured at
     // the intake of an event: the event, and the state of its peer before it.
@@ -497,7 +496,7 @@ pub struct ClockFilter {
     pub m_t4: Mem<U<64>, 32, DefaultClock>,
     /// Aged dispersion of the stage of age j (scratch of the current run).
     #[distributed]
-    pub m_eff: Mem<U<64>, 8, DefaultClock>,
+    pub m_eff: Mem<U<37>, 8, DefaultClock>,
     // Per peer state.
     #[distributed]
     pub p_head: Mem<U<3>, 4, DefaultClock>,
@@ -554,8 +553,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let q = self.q.get();
             let rem = self.rem.get();
             let dnm = self.dnm.get();
-            let sres = self.sres.get();
-            let sbit = self.sbit.get();
+            let sq_rem = self.sq_rem.get();
             let it = self.it.get();
 
             let s_idle = Bit::from(st == S_IDLE);
@@ -573,7 +571,6 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let s_acc = Bit::from(st == S_ACC);
             let s_out = Bit::from(st == S_OUT);
 
-            let max80 = U::<80>::from(MAXDISP);
             let sign64 = U::<64>::from(1u64 << 63);
 
             // ------------------------------------------------ event intake
@@ -604,13 +601,14 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let tlast = self.p_tlast.read(cp);
             let hv = self.p_hv.read(cp).bit(0);
             let jj3 = jj.slice::<0, 3>();
+            let sx_j = sidx(cp, head, jj3);
+            let sx_b = sidx(cp, head, bj);
+            let t4_stage = self.m_t4.read(mux(s_pick, sx_b, sx_j));
 
             // ------------------------------------------------ S_AGE
             let age_done = Bit::from(jj == 8);
             let has_bit = rm.bit(0);
-            let sx_j = sidx(cp, head, jj3);
-            let t4_j = self.m_t4.read(sx_j);
-            let d0 = tnow - t4_j;
+            let d0 = tnow - t4_stage;
             let d = mux(d0.bit(63), U::<64>::from(0u8), d0);
             let age_load = s_age & !age_done & has_bit;
             let age_skip = s_age & !age_done & !has_bit;
@@ -623,8 +621,12 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
 
             // ------------------------------------------------ S_AGEF
             let dsp_j = self.m_dsp.read(sx_j);
-            let eff = dsp_j.zext::<80>() + (macc >> 32u32);
-            let eff_ok = Bit::from(eff < max80);
+            let eff = dsp_j.slice::<0, 36>().zext::<37>()
+                + macc.slice::<32, 36>().zext::<37>();
+            let eff_ok = Bit::from(dsp_j.slice::<36, 28>() == 0)
+                & Bit::from(macc.slice::<68, 12>() == 0)
+                & !eff.bit(36);
+            let eff_stored = mux(eff_ok, eff, U::<37>::from(MAXDISP));
 
             // ------------------------------------------------ S_RANK
             let cand = um & !pm;
@@ -639,17 +641,23 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let scan_last = Bit::from((cm >> 1u32) == 0);
 
             // ------------------------------------------------ S_PICK
-            let sx_b = sidx(cp, head, bj);
             let off_b = self.m_off.read(sx_b);
-            let t4_b = self.m_t4.read(sx_b);
             let eff_b = self.m_eff.read(bj);
-            // True |off_b - off0| of two signed 64-bit values, saturated at MAXDISP.
-            let ge_o = Bit::from((off_b ^ sign64) >= (off0 ^ sign64));
-            let dd0 = mux(ge_o, off_b - off0, off0 - off_b);
+            let rank_disp = mux(s_pick, eff_b, U::<37>::from(MAXDISP));
+            let dsum_n = dsum + shr_rank(rank_disp.zext::<64>(), r);
+            // Widen the signed difference before checking saturation. Within
+            // [-MAXDISP, MAXDISP) the high bits are all sign bits.
+            let delta = off_b.sext::<65>() - off0.sext::<65>();
+            let neg = delta.bit(64);
+            let upper = delta.slice::<36, 29>();
+            let in_range = Bit::from(
+                upper == mux(neg, U::<29>::from((1u32 << 29) - 1), U::<29>::from(0u8)),
+            );
+            let low = delta.slice::<0, 37>();
             let dd = mux(
-                Bit::from(dd0 >= U::<64>::from(MAXDISP)),
-                U::<64>::from(MAXDISP),
-                dd0,
+                in_range,
+                mux(neg, U::<37>::from(0u8) - low, low),
+                U::<37>::from(MAXDISP),
             );
             let pick0 = s_pick & Bit::from(r == 0);
             let pick_j = s_pick & !Bit::from(r == 0);
@@ -667,11 +675,13 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let div_last = Bit::from(it == 74);
 
             // ------------------------------------------------ S_SQ
-            // `sres` is a multiple of `2 sbit` (it is shifted right by one when
-            // `sbit` is shifted by two, and only `sbit` is ever added), so
-            // `sres + sbit` has no carry: an OR (task T5.3, same value).
-            let sq_t = sres | sbit;
-            let sq_ge = Bit::from(q >= sq_t);
+            // The divider leaves a 75-bit quotient. Consume it as 38 pairs
+            // with a leading zero, growing the root and a bounded remainder.
+            let sq_pair = dv.slice::<78, 2>();
+            let sq_trial = (q.slice::<0, 38>().zext::<40>() << 2u32) | U::<40>::from(1u8);
+            let sq_shifted = (sq_rem << 2u32) | sq_pair.zext::<40>();
+            let sq_diff = sq_shifted.zext::<41>() - sq_trial.zext::<41>();
+            let sq_ge = !sq_diff.bit(40);
             let sq_last = Bit::from(it == 37);
 
             // ------------------------------------------------ S_OUT
@@ -731,14 +741,14 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let dw = self.m_dly.read(sidx(cp, head, w));
             let cand_w = shr8v(cand, w4).bit(0);
             let um_w = shr8v(um, w4).bit(0);
-            let ek0 = self.m_eff.read(U::<3>::from(0u8));
-            let ek1 = self.m_eff.read(U::<3>::from(1u8));
-            let ek2 = self.m_eff.read(U::<3>::from(2u8));
-            let ek3 = self.m_eff.read(U::<3>::from(3u8));
-            let ek4 = self.m_eff.read(U::<3>::from(4u8));
-            let ek5 = self.m_eff.read(U::<3>::from(5u8));
-            let ek6 = self.m_eff.read(U::<3>::from(6u8));
-            let ek7 = self.m_eff.read(U::<3>::from(7u8));
+            let ek0 = self.m_eff.read(U::<3>::from(0u8)).zext::<64>();
+            let ek1 = self.m_eff.read(U::<3>::from(1u8)).zext::<64>();
+            let ek2 = self.m_eff.read(U::<3>::from(2u8)).zext::<64>();
+            let ek3 = self.m_eff.read(U::<3>::from(3u8)).zext::<64>();
+            let ek4 = self.m_eff.read(U::<3>::from(4u8)).zext::<64>();
+            let ek5 = self.m_eff.read(U::<3>::from(5u8)).zext::<64>();
+            let ek6 = self.m_eff.read(U::<3>::from(6u8)).zext::<64>();
+            let ek7 = self.m_eff.read(U::<3>::from(7u8)).zext::<64>();
             check!(
                 Bit::from(st <= S_OUT),
                 "the sequencer is in one of its 14 states"
@@ -808,11 +818,11 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                         & Bit::from(self.p_rdly.read(cp) == dly0)
                         & Bit::from(tlast == t40)
                         & Bit::from(self.p_rdsp.read(cp) == dsum)
-                        & Bit::from(self.p_rjit.read(cp) == sres.slice::<0, 64>())),
+                        & Bit::from(self.p_rjit.read(cp) == q.slice::<0, 64>())),
                 "an accepted update stores the rank 0 stage, the dispersion sum and the jitter"
             );
             check!(
-                !(m_acc & Bit::from(mcnt == 1)) | Bit::from(sres == 0),
+                !(m_acc & Bit::from(mcnt == 1)) | Bit::from(q == 0),
                 "one usable stage: jitter 0"
             );
             // Ageing pass.
@@ -928,7 +938,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 "the jitter is computed only with two usable stages or more"
             );
             check!(
-                !(s_acc & Bit::from(mcnt == 1)) | Bit::from(sres == 0),
+                !(s_acc & Bit::from(mcnt == 1)) | Bit::from(q == 0),
                 "one usable stage: the jitter stored is 0"
             );
             check!(!s_div | Bit::from(it <= 74), "division: at most 75 steps");
@@ -1077,11 +1087,11 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                     jj: jj + U::<4>::from(1u8),
                     st: U::<4>::from(S_AGE),
                 },
-                s_agef ? m_eff.at(jj3): eff.slice::<0, 64>(),
+                s_agef ? m_eff.at(jj3): eff_stored,
                 // Ranks.
                 rank_end ? st: U::<4>::from(S_FIN),
                 rank_empty ? {
-                    dsum: dsum + shr_rank(U::<64>::from(MAXDISP), r),
+                    dsum: dsum_n,
                     r: r + U::<4>::from(1u8),
                 },
                 rank_scan ? {
@@ -1105,19 +1115,19 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 s_scan & scan_last ? st: U::<4>::from(S_PICK),
                 s_pick ? {
                     pm: pm | bm,
-                    dsum: dsum + shr_rank(eff_b, r),
+                    dsum: dsum_n,
                     mcnt: mcnt + U::<4>::from(1u8),
                     r: r + U::<4>::from(1u8),
                 },
                 pick0 ? {
                     off0: off_b,
                     dly0: bdly,
-                    t40: t4_b,
+                    t40: t4_stage,
                     st: U::<4>::from(S_RANK),
                 },
                 pick_j ? {
                     ma: dd.zext::<80>(),
-                    mb: dd,
+                    mb: dd.zext::<64>(),
                     macc: U::<80>::from(0u8),
                     mk: Bit::One,
                     st: U::<4>::from(S_MUL),
@@ -1129,7 +1139,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 // Finish: accept or not.
                 s_fin ? st: U::<4>::from(S_OUT),
                 fin_one ? {
-                    sres: U::<80>::from(0u8),
+                    q: U::<80>::from(0u8),
                     st: U::<4>::from(S_ACC),
                 },
                 fin_jit ? {
@@ -1150,15 +1160,16 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 s_div & div_last ? st: U::<4>::from(S_SQ0),
                 // Square root, digit by digit.
                 s_sq0 ? {
-                    sres: U::<80>::from(0u8),
-                    sbit: U::<80>::from(1u128 << 74),
+                    dv: q << 4u32,
+                    q: U::<80>::from(0u8),
+                    sq_rem: U::<40>::from(0u8),
                     it: U::<7>::from(0u8),
                     st: U::<4>::from(S_SQ),
                 },
                 s_sq ? {
-                    q: mux(sq_ge, q - sq_t, q),
-                    sres: (sres >> 1u32) | mux(sq_ge, sbit, U::<80>::from(0u8)),
-                    sbit: sbit >> 2u32,
+                    dv: dv << 2u32,
+                    q: (q << 1u32) | sq_ge.zext::<80>(),
+                    sq_rem: mux(sq_ge, sq_diff.slice::<0, 40>(), sq_shifted),
                     it: it + U::<7>::from(1u8),
                 },
                 s_sq & sq_last ? st: U::<4>::from(S_ACC),
@@ -1169,7 +1180,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 s_acc ? p_roff.at(cp): off0,
                 s_acc ? p_rdly.at(cp): dly0,
                 s_acc ? p_rdsp.at(cp): dsum,
-                s_acc ? p_rjit.at(cp): sres.slice::<0, 64>(),
+                s_acc ? p_rjit.at(cp): q.slice::<0, 64>(),
                 s_acc ? p_tlast.at(cp): t40,
                 s_acc ? p_hv.at(cp): U::<1>::from(1u8),
                 send_o ? st: U::<4>::from(S_IDLE),

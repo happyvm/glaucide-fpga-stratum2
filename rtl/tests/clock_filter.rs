@@ -384,6 +384,23 @@ fn extreme_offsets() {
 }
 
 #[test]
+fn jitter_saturates_at_maxdisp_in_both_directions() {
+    for magnitude in [MAXDISP - 1, MAXDISP, MAXDISP + 1] {
+        for sign in [-1, 1] {
+            let first = -19;
+            let second = first + sign * magnitude as i64;
+            let events = [
+                Ev::S(Smp::new(0, first, 5 * MS, 0, T0)),
+                Ev::S(Smp::new(0, second, 3 * MS, 0, T0 + SEC)),
+            ];
+            let result = run(&events, true, |_| true);
+            assert_eq!(result[1].stat.offset, second as u64);
+            assert_eq!(result[1].stat.jitter, magnitude.min(MAXDISP));
+        }
+    }
+}
+
+#[test]
 fn four_peers_interleaved_are_independent() {
     let mut evs = vec![];
     for k in 0..6u64 {
