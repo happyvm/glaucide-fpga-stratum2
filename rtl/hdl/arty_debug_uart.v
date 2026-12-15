@@ -10,16 +10,19 @@ module arty_debug_uart #(
     input wire rst,
     input wire [2:0] phy,
     input wire [EVENTS-1:0] events,
+    input wire [31:0] status,
     output wire tx
 );
     localparam integer BIT_CYCLES = (CLOCK_HZ + BAUD / 2) / BAUD;
     localparam integer TIMER_BITS = $clog2(REPORT_CYCLES + 1);
     localparam integer BAUD_BITS = $clog2(BIT_CYCLES + 1);
-    localparam integer LINE_BYTES = 4 + 9 * EVENTS;
+    localparam integer FIELDS = EVENTS + 1;
+    localparam integer LINE_BYTES = 4 + 9 * FIELDS;
     localparam integer INDEX_BITS = $clog2(LINE_BYTES);
 
     reg [EVENTS-1:0] events_q;
     reg [2:0] phy_q, phy_snapshot;
+    reg [31:0] status_q;
     wire [32 * EVENTS-1:0] counts;
     genvar i;
     generate for (i = 0; i < EVENTS; i = i + 1) begin : counters
@@ -32,14 +35,14 @@ module arty_debug_uart #(
     end endgenerate
 
     reg [TIMER_BITS-1:0] timer;
-    reg [32 * EVENTS-1:0] remaining;
+    reg [32 * FIELDS-1:0] remaining;
     reg [INDEX_BITS-1:0] index;
     reg [3:0] column;
     reg active;
     reg [BAUD_BITS-1:0] baud_timer;
     reg [3:0] bits_left;
     reg [9:0] serial;
-    wire [3:0] digit = index == 2 ? {1'b0, phy_snapshot} : remaining[32 * EVENTS-1 -: 4];
+    wire [3:0] digit = index == 2 ? {1'b0, phy_snapshot} : remaining[32 * FIELDS-1 -: 4];
     wire [7:0] hex = digit < 10 ? 8'h30 + digit : 8'h41 + digit - 8'd10;
     reg [7:0] next_byte;
     always @* begin
@@ -55,6 +58,7 @@ module arty_debug_uart #(
         if (rst) begin
             events_q <= 0;
             phy_q <= 0;
+            status_q <= 0;
             phy_snapshot <= 0;
             timer <= 0;
             remaining <= 0;
@@ -67,10 +71,11 @@ module arty_debug_uart #(
         end else begin
             events_q <= events;
             phy_q <= phy;
+            status_q <= status;
             if (timer == REPORT_CYCLES-1) begin
                 timer <= 0;
                 if (!active && bits_left == 0) begin
-                    remaining <= counts;
+                    remaining <= {counts, status_q};
                     phy_snapshot <= phy_q;
                     active <= 1;
                     index <= 0;

@@ -25,7 +25,7 @@ Le signal FPGA TX est câblé sur D10. [Contraintes de référence Digilent](htt
 ## Lire le diagnostic
 
 ```text
-D 7 00000002 00000001 00000001 00000000 00000000 00000000 00000000 00000000 00000001 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+D 7 00000002 00000001 00000001 00000000 00000000 00000000 00000000 00000000 00000001 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
 ```
 
 Le premier chiffre regroupe l'état PHY. Le bit 2 indique le lien, le bit 1
@@ -48,6 +48,18 @@ avec retour à zéro après `FFFFFFFF`.
 | 14 | En-têtes de réponses NTP IPv4 remis au client |
 | 15 | Échantillons NTP validés et remis au filtre |
 | 16 | Interrogations signalées manquées par le client |
+
+Le dernier champ décrit la discipline. Les bits 0 à 11 indiquent la dernière
+dispersion d'un pair valide publiée par le filtre, en unités de 1/256 s.
+Les bits suivants mémorisent les événements depuis le reset.
+
+| Bit | Observation |
+|---|---|
+| 12–15 | Publication du filtre, pair valide, changement de son horodatage après la première publication valide, dispersion publiée sous 1,5 s |
+| 16–18 | Sélection valide, sélection valide livrée au servo, commande de saut émise par le servo |
+| 19–20 | État courant de synchronisation du servo et du serveur à 25 MHz |
+| 21–23 | État courant du servo |
+| 31 | Saut appliqué par l'horloge à 100 MHz |
 
 Un en-tête peut être livré avant le verdict de fin de trame. Le compteur TX
 inclut tout le trafic remis au chemin d'émission interne, y compris les
@@ -101,3 +113,40 @@ La capture réseau doit montrer un ARP pour la passerelle et des requêtes
 NTP adressées à `193.171.23.163` sur UDP 123. Interrogez la carte avec
 `ntpdate -qu 192.168.0.250`. Après synchronisation, le résultat attendu
 est stratum 2, LI 0 et RefID `193.171.23.163`.
+
+## Identifier un stratum 16 après acquisition
+
+Sur l'Arty du banc ACOnet, les compteurs série ont confirmé douze réponses
+acceptées sans timeout après résolution de la passerelle. L'heure de
+transmission de la carte est passée du compteur de démarrage à l'heure
+civile, alors même que la carte continuait d'annoncer le stratum 16.
+
+Le filtre ne reçoit aucun signal de saut de l'horloge. Une reproduction
+avec l'époque réelle du banc montre qu'après le premier saut depuis un
+compteur proche de zéro, le test modulo 64 bits considère les nouveaux
+horodatages comme antérieurs à l'ancienne époque. Le filtre continue de
+publier le résultat d'avant le saut, même après remplacement des huit
+échantillons. Pour la sélection, la contribution de l'âge de cet ancien
+résultat atteint alors environ 3,93 s, au-dessus du seuil de 1,5 s à elle
+seule. Le diagnostic distingue cette situation d'une absence de réponse
+NTP ou d'une commande de saut jamais appliquée.
+
+Le test de régression est isolé de la suite normale tant que le filtre
+ne gère pas le changement d'époque. Pour reproduire le défaut sur le RTL
+actuel, lancez le test explicitement.
+
+```sh
+cargo test --release -p ntp_fpga --test clock_filter cold_step_releases_the_old_filter_epoch -- --ignored
+```
+
+Une seconde reproduction concerne l'attente avant le saut. Si le premier
+aller-retour est le plus court, la version actuelle conserve aussi sa
+dispersion initiale de 7,9375 s jusqu'à ce qu'une mesure de délai
+inférieur soit retenue ou que ce premier échantillon quitte la fenêtre.
+Le seuil d'éligibilité de la sélection est à 1,5 s.
+
+Le correctif doit séparer les échantillons des deux époques au moment où
+le saut est appliqué à 100 MHz. Il faut vider l'historique du filtre et
+écarter les mesures et sélections encore en file qui portent l'ancienne
+époque. Le servo doit conserver la correction déjà appliquée et reprendre
+sur les mesures acquises après le saut.

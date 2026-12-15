@@ -487,6 +487,29 @@ fn filter_accepts_new_era_and_rejects_delayed_old_era_sample() {
 }
 
 #[test]
+#[ignore = "the filter has no epoch reset when the servo steps the clock"]
+fn cold_step_releases_the_old_filter_epoch() {
+    let before = 477u64;
+    let after = 4_006_330_756u64;
+    let old_offset = ((after - before) << 32) as i64;
+    let events: Vec<_> = (0..20u64)
+        .map(|i| {
+            let (seconds, offset) = if i < 8 {
+                (before + 64 * i, old_offset)
+            } else {
+                (after + 64 * (i - 8), 0)
+            };
+            Ev::S(Smp::new(0, offset, (80 - i) * MS, 0, seconds * SEC))
+        })
+        .collect();
+    let reports = run(&events, true, |_| true);
+    // The window now contains only measurements from the corrected clock.
+    let last = &reports[19].stat;
+    assert_eq!(last.t4, (after + 64 * 11) * SEC);
+    assert_eq!(last.offset, 0);
+}
+
+#[test]
 fn reachable_peer_recovers_with_fresh_statistics_after_eight_misses() {
     let former = Smp::new(1, -8 * MS as i64, MS, 1 << 20, T0);
     let continuing = Smp::new(2, 4 * MS as i64, 5 * MS, 0, T0 + SEC);

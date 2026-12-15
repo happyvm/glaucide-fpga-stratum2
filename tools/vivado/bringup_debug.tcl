@@ -50,6 +50,62 @@ set top [replace_one $top {module arty_top_core(
   input [2:0] debug_phy,
   output debug_uart_tx,
 }]
+set top [replace_one $top {  arty_top_core_sync sync(
+} {
+  wire [30:0] debug_discipline;
+  reg debug_step_applied;
+  always @(posedge clk) begin
+    if (rst) debug_step_applied <= 1'b0;
+    else if (stepped_o) debug_step_applied <= 1'b1;
+  end
+  arty_top_core_sync sync(
+    .debug_discipline(debug_discipline),
+}]
+set top [replace_one $top {module arty_top_core_sync(
+} {module arty_top_core_sync(
+  output [30:0] debug_discipline,
+}]
+set top [replace_one $top {  arty_top_core_sync_engine engine(
+} {  arty_top_core_sync_engine engine(
+    .debug_discipline(debug_discipline),
+}]
+set top [replace_one $top {module arty_top_core_sync_engine(
+} {module arty_top_core_sync_engine(
+  output [30:0] debug_discipline,
+}]
+set top [replace_one $top {  arty_top_core_sync_engine_filter filter(
+} {
+  // Observe the accepted PeerStat and Selected handshakes in their own clock.
+  wire debug_stat = st_rx_valid & st_rx_ready;
+  wire debug_peer_valid = st_rx_data[434];
+  wire [63:0] debug_peer_disp = st_rx_data[305:242];
+  reg [63:0] debug_last_t4;
+  reg [11:0] debug_disp_q8;
+  reg [6:0] debug_seen;
+  always @(posedge clk_sync) begin
+    if (rst_sync) begin
+      debug_last_t4 <= 0;
+      debug_disp_q8 <= 0;
+      debug_seen <= 0;
+    end else begin
+      if (debug_stat) debug_seen[0] <= 1'b1;
+      if (debug_stat && debug_peer_valid) begin
+        debug_seen[1] <= 1'b1;
+        if (debug_seen[1] && st_rx_data[63:0] != debug_last_t4)
+          debug_seen[2] <= 1'b1;
+        if (debug_peer_disp < 64'h0000000180000000)
+          debug_seen[3] <= 1'b1;
+        debug_last_t4 <= st_rx_data[63:0];
+        debug_disp_q8 <= debug_peer_disp[35:24];
+      end
+      if (sel_rx_valid && sel_rx_ready && sel_rx_data[492]) debug_seen[4] <= 1'b1;
+      if (sv_rx_valid && sv_rx_ready && sv_rx_data[492]) debug_seen[5] <= 1'b1;
+      if (step_en) debug_seen[6] <= 1'b1;
+    end
+  end
+  assign debug_discipline = {7'b0, state_o, synced, ssync, debug_seen, debug_disp_q8};
+  arty_top_core_sync_engine_filter filter(
+}]
 set top [replace_one $top {  arty_top_core_server server(
 } {
   // FrameWord32 is packed {data[31:0], keep[3:0], last, err}.
@@ -59,6 +115,7 @@ set top [replace_one $top {  arty_top_core_server server(
     .clk(clk_net),
     .rst(rst_net),
     .phy(debug_phy),
+    .status({debug_step_applied, debug_discipline}),
     .events({
       debug_rx_end,
       debug_fcs_error,

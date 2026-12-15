@@ -3,15 +3,16 @@
 module arty_debug_uart_tb;
     localparam integer BIT_NS = 434 * 20;
     localparam integer EVENTS = 16;
-    localparam integer LINE_BYTES = 4 + 9 * EVENTS;
+    localparam integer LINE_BYTES = 4 + 9 * (EVENTS + 1);
     reg clk = 0;
     reg rst = 1;
     reg [2:0] phy = 3'b101;
     reg [EVENTS-1:0] events = 0;
+    reg [31:0] status = 32'h10203040;
     wire tx;
     always #10 clk = ~clk;
     arty_debug_uart #(.REPORT_CYCLES(750_000), .EVENTS(EVENTS)) dut (
-        .clk(clk), .rst(rst), .phy(phy), .events(events), .tx(tx)
+        .clk(clk), .rst(rst), .phy(phy), .events(events), .status(status), .tx(tx)
     );
 
     task receive_byte(output reg [7:0] value);
@@ -55,15 +56,16 @@ module arty_debug_uart_tb;
         events = 0;
         expect_line({"D 5 00000001 00000002 00000003 00000004 00000005",
                     " 00000006 00000007 00000008 00000009 0000000A",
-                    " 0000000B 0000000C 0000000D 0000000E 0000000F 00000010", 8'h0a});
+                    " 0000000B 0000000C 0000000D 0000000E 0000000F 00000010 10203040", 8'h0a});
         @(negedge clk);
         phy = 3'b111;
+        status = 32'ha1b2c3d4;
         events = 16'h8001;
         @(negedge clk);
         events = 0;
         expect_line({"D 7 00000002 00000002 00000003 00000004 00000005",
                     " 00000006 00000007 00000008 00000009 0000000A",
-                    " 0000000B 0000000C 0000000D 0000000E 0000000F 00000011", 8'h0a});
+                    " 0000000B 0000000C 0000000D 0000000E 0000000F 00000011 A1B2C3D4", 8'h0a});
         $display("PASS: UART framing, PHY state and cumulative counters");
         $finish;
     end
