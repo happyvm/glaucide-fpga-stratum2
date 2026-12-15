@@ -27,3 +27,24 @@ Le fichier de clés, le Verilog généré, les checkpoints Vivado et le bitstrea
 Dans la simulation MII à 100 Mbit/s sans trafic concurrent, le temps du SFD de la requête au SFD de la réponse augmente de **7,40 à 7,44 µs** en IPv4 et en IPv6. Pour la réception de la réponse complète, les 20 octets supplémentaires en émission ajoutent encore 1,60 µs.
 
 Le serveur compense le coût déterministe de signature dans T3. L’erreur absolue de T3 signé par rapport au SFD émis reste au plus à **31 ns** sur les deux paires de phases testées par famille. Les mesures sont prises à l’interface MII. Sous charge, l’attente derrière une autre trame reste possible. Le débit soutenu avec authentification doit être mesuré séparément.
+
+## Mode entrelacé `xleave`
+
+Le serveur NTPv4 à horloges séparées peut fournir l’horodatage du SFD TX
+de l’échange précédent. Dans Chrony, ajouter `xleave` à la directive
+`server`. Les clients authentifiés ajoutent aussi `key <identifiant>`.
+Les deux formats fonctionnent en IPv4 et en IPv6. [RFC 9769, §2](https://www.rfc-editor.org/rfc/rfc9769.html#section-2)
+
+Le T2 de la réponse précédente sert de cookie. Le serveur l’associe à
+l’adresse du client et à son mode d’authentification, puis complète
+l’entrée avec le SFD d’une trame confirmée en émission. Le port UDP du
+client peut changer entre deux requêtes. Le cache de 256 emplacements
+écarte les cookies consommés, remplacés, invalidés par un saut d’horloge
+ou âgés d’au moins 1 024 secondes. En l’absence d’une entrée utilisable,
+le serveur répond en mode classique. Une réponse signée couvre le T3
+entrelacé dans son tag AES-CMAC.
+
+Le test `server_xleave_uses_confirmed_tx_sfd_under_icmp_load` contrôle ce
+T3 par rapport au SFD MII de la réponse précédente, sous rafale ICMP avec
+et sans CMAC. Le test `server_t3_error_during_mixed_icmp_burst_at_mii_100mbit`
+mesure l’écart du mode classique par rapport au SFD de la réponse courante.

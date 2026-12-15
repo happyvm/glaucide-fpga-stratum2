@@ -3,7 +3,7 @@
 //! Hash = key_low32*m + ((key_high32*m mod2^32)<<32) + additive, mod2^64.
 //! Two radix4 lanes take16 cycles; one registered merge precedes the BRAM read.
 //! Positions remain byte offsets but advance by the number of valid lanes.
-use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit};
 use super::ntp_reply_route32::ps_to_ntp;
 pub use super::ntp_server::NtpReplyMeta;
 use super::ntp_server::{KOD_RATE, NTP_LEN, NTP_PORT, RNG_WEYL};
@@ -31,8 +31,37 @@ const AUTH_TX_DELAY: u64 = ps_to_ntp(131 * super::CLOCK_PERIOD_PS);
 
 pub type NtpServer32 = NtpServer32Of<Board>;
 
+/// Fast-to-network completion has already crossed through a registered channel.
+#[derive(Trace, Default)]
+pub struct TxStampInput {}
+
+#[lower]
+impl Unit<Rx<U<128>>, (Out<U<128>>, Out<Bit>)> for TxStampInput {
+    async fn run(&mut self, input: Rx<U<128>>, (output, present): (Out<U<128>>, Out<Bit>)) {
+        loop {
+            DefaultClock::rising().await;
+            let valid = Bit::from(input.peek().is_some());
+            output.set(input.head());
+            present.set(valid);
+            let _ = input.recv();
+        }
+    }
+}
+
+#[lower]
+fn xl_index(cookie: U<64>) -> U<8> {
+    cookie.slice::<0, 8>() ^ cookie.slice::<8, 8>() ^
+        cookie.slice::<16, 8>() ^ cookie.slice::<24, 8>()
+}
+
+#[lower]
+fn newer(a: U<64>, b: U<64>) -> Bit {
+    let d = a - b;
+    !d.bit(63) & Bit::from(d != 0u64)
+}
+
 #[derive(Trace)]
-pub struct NtpServer32Of<C: ConfigSet> {
+pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     pub profile: PhantomData<C>,
     pub st: Reg<U<3>>,
     pub valid: Reg<Bit>,
@@ -116,6 +145,29 @@ pub struct NtpServer32Of<C: ConfigSet> {
     pub aes_column: Reg<U<2>>,
     /// Block 0 derives K1 from AES(key, 0). Blocks 1-3 process the header.
     pub aes_block: Reg<U<2>>,
+    /// Cache context {receive cookie, family, signed, key slot}.
+    #[ram_style("block")]
+    pub xl_ctx: Mem<U<76>, 256, DefaultClock>,
+    #[ram_style("block")]
+    pub xl_peer: Mem<U<128>, 256, DefaultClock>,
+    /// Confirmed {receive cookie, transmit SFD} from the wire.
+    #[ram_style("block")]
+    pub xl_stamps: Mem<U<128>, 256, DefaultClock>,
+    pub xl_ctx_q: Reg<U<76>>,
+    pub xl_peer_q: Reg<U<128>>,
+    pub xl_stamps_q: Reg<U<128>>,
+    pub xl_lookup_slot: Reg<U<8>>,
+    pub xl_lookup: Reg<U<64>>,
+    pub xl_client_rx: Reg<U<64>>,
+    pub xl_t3: Reg<U<64>>,
+    pub xl_used: Reg<Bit>,
+    pub xl_floor: Reg<U<64>>,
+    pub xl_have_floor: Reg<Bit>,
+    /// After a backwards step, old cookies must remain unusable even if
+    /// the clock eventually recovers. No new cookie is saved below floor.
+    pub xl_barrier: Reg<U<64>>,
+    pub xl_barred: Reg<Bit>,
+    pub xl_epoch: Reg<Bit>,
     // Monitors (only read by check!/cover!; pruned in synthesis): the raw first byte of the
     // request, and whether the request in progress was accepted (reply or KoD).
     pub m_b0: Reg<U<8>>,
@@ -130,7 +182,7 @@ pub struct NtpServer32Of<C: ConfigSet> {
     pub m_t: Reg<U<6>>,
 }
 
-impl<C: ConfigSet> Default for NtpServer32Of<C> {
+impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
     fn default() -> Self {
         Self {
             profile: Default::default(),
@@ -187,6 +239,22 @@ impl<C: ConfigSet> Default for NtpServer32Of<C> {
             aes_round: Default::default(),
             aes_column: Default::default(),
             aes_block: Default::default(),
+            xl_ctx: Default::default(),
+            xl_peer: Default::default(),
+            xl_stamps: Default::default(),
+            xl_ctx_q: Default::default(),
+            xl_peer_q: Default::default(),
+            xl_stamps_q: Default::default(),
+            xl_lookup_slot: Default::default(),
+            xl_lookup: Default::default(),
+            xl_client_rx: Default::default(),
+            xl_t3: Default::default(),
+            xl_used: Default::default(),
+            xl_floor: Default::default(),
+            xl_have_floor: Default::default(),
+            xl_barrier: Default::default(),
+            xl_barred: Default::default(),
+            xl_epoch: Default::default(),
             m_b0: Default::default(),
             m_go: Default::default(),
             m_ra: Default::default(),
@@ -199,7 +267,7 @@ impl<C: ConfigSet> Default for NtpServer32Of<C> {
 }
 
 #[lower]
-impl<C: ConfigSet>
+impl<C: ConfigSet, const XL: bool>
     Unit<
         (
             Rx<Meta>,
@@ -220,9 +288,11 @@ impl<C: ConfigSet>
             In<Bit>,
             In<U<64>>,
             In<U<16>>,
+            In<U<128>>,
+            In<Bit>,
         ),
         (Tx<NtpReplyMeta>, Tx<FrameWord32>),
-    > for NtpServer32Of<C>
+    > for NtpServer32Of<C, XL>
 {
     async fn run(
         &mut self,
@@ -245,6 +315,8 @@ impl<C: ConfigSet>
             kod_enable,
             hash_key,
             leak,
+            tx_stamp,
+            stamp_present,
         ): (
             Rx<Meta>,
             Rx<FrameWord32>,
@@ -264,6 +336,8 @@ impl<C: ConfigSet>
             In<Bit>,
             In<U<64>>,
             In<U<16>>,
+            In<U<128>>,
+            In<Bit>,
         ),
         (reply_meta, reply): (Tx<NtpReplyMeta>, Tx<FrameWord32>),
     ) {
@@ -436,11 +510,49 @@ impl<C: ConfigSet>
                 | (root_disp.get().zext::<128>() << 32u32)
                 | rid.zext::<128>();
             let n_rts = mux(go_k, U::<64>::from(0u64), ref_ts.get());
-            let n_rb = (n_rts.zext::<128>() << 64u32) | org_now.zext::<128>();
-            let n_rc = mux(go_k, org_now, self.m_rxts.get());
+            let xl_on = Bit::from(XL);
+            let rx = self.m_rxts.get();
+            let cookie = self.xl_lookup.get();
+            let client_rx = self.xl_client_rx.get();
+            let ctx = self.xl_ctx_q.get();
+            let stamps = self.xl_stamps_q.get();
+            let previous_tx = stamps.slice::<0, 64>();
+            let client_key = mux(signed, self.key_slot.get(), U::<10>::from(0u8));
+            let peer = self.m_src.get();
+            let ctx_key = sel6.zext::<12>() << 11u32 | signed.zext::<12>() << 10u32
+                | client_key.zext::<12>();
+            let same_peer = Bit::from(self.xl_peer_q.get() == peer)
+                & Bit::from(ctx.slice::<0, 12>() == ctx_key);
+            let matching = Bit::from(cookie != 0u64)
+                & Bit::from(ctx.slice::<12, 64>() == cookie)
+                & Bit::from(stamps.slice::<64, 64>() == cookie);
+            let floor = self.xl_floor.get();
+            let monotonic = !self.xl_have_floor.get() | newer(rx, floor);
+            let epoch = now.bit(0);
+            let clock_step = epoch ^ self.xl_epoch.get();
+            let age = rx - cookie;
+            let fresh = Bit::from(age != 0u64) & Bit::from(age < (1024u64 << 32))
+                & (!self.xl_barred.get() | newer(cookie, self.xl_barrier.get()));
+            let xl_version = Bit::from(self.vn.get() == 4u8);
+            let xl_reply = xl_on & xl_version & go_n & monotonic & !clock_step & same_peer & matching & fresh
+                & Bit::from(client_rx != org_now) & Bit::from(client_rx != 0u64)
+                & Bit::from(previous_tx != rx);
+            let origin = mux(xl_reply, client_rx, org_now);
+            let n_rb = (n_rts.zext::<128>() << 64u32) | origin.zext::<128>();
+            let n_rc = mux(go_k, org_now, rx);
+            let rx_ctx = rx.concat::<12,76>(ctx_key);
+            let completion = tx_stamp.get();
+            let tx_cookie = completion.slice::<64,64>();
+            let record_stamp = xl_on & stamp_present.get() & Bit::from(tx_cookie != 0u64);
+            let lookup_slot = self.xl_lookup_slot.get();
+            let ctx_read = if XL {self.xl_ctx.read(lookup_slot)} else {U::<76>::from(0u8)};
+            let peer_read = if XL {self.xl_peer.read(lookup_slot)} else {U::<128>::from(0u8)};
+            let stamps_read = if XL {self.xl_stamps.read(lookup_slot)} else {U::<128>::from(0u8)};
 
             // ---------------------------------------------------- META
             let send_m = is_meta & reply_meta.ready();
+            let save_ctx = xl_on & xl_version & send_m & !kod & monotonic & !clock_step
+                & Bit::from(rx != 0u64);
             if send_m.to_bool() {
                 reply_meta.send(NtpReplyMeta {
                     family: sel6,
@@ -454,10 +566,10 @@ impl<C: ConfigSet>
             }
 
             // ---------------------------------------------------- OUT
-            let rx = self.m_rxts.get();
             let t3p = self.t3p.get();
-            let t3c = mux(Bit::from(t3p < rx), rx, t3p);
-            let t3 = mux(kod, org, t3c);
+            let basic_t3 = mux(Bit::from(t3p < rx), rx, t3p);
+            let distinct_t3 = mux(xl_on & Bit::from(basic_t3 == rx), basic_t3 + 1u8, basic_t3);
+            let t3 = mux(kod, org, mux(self.xl_used.get(), self.xl_t3.get(), distinct_t3));
             let at40 = Bit::from(k == 40);
             let o_last = Bit::from(k == length - 4u8);
             let send_o = is_out & reply.ready();
@@ -539,7 +651,25 @@ impl<C: ConfigSet>
                 !send_o | Bit::from((k & 3u8) == 0u8),
                 "native32 reply word offsets are aligned"
             );
+            let lookup_next = self.xl_lookup.get().concat::<32,64>(data);
+            let client_rx_next = self.xl_client_rx.get().concat::<32,64>(data);
+            let consume = done & xl_reply;
+            let ctx_addr = mux(save_ctx, xl_index(rx), lookup_slot);
+            let ctx_data = mux(save_ctx, rx_ctx, U::<76>::from(0u8));
             with!(self <= {
+                xl_on ? { xl_ctx_q: ctx_read, xl_peer_q: peer_read, xl_stamps_q: stamps_read, xl_epoch: epoch },
+                xl_on & take & (Bit::from(pos == 24u8) | Bit::from(pos == 28u8)) ?
+                    xl_lookup: lookup_next,
+                xl_on & take & Bit::from(pos == 28u8) ? xl_lookup_slot: xl_index(lookup_next),
+                xl_on & take & (Bit::from(pos == 32u8) | Bit::from(pos == 36u8)) ?
+                    xl_client_rx: client_rx_next,
+                done ? { xl_used: xl_reply, xl_t3: previous_tx },
+                save_ctx | consume ? xl_ctx.at(ctx_addr): ctx_data,
+                save_ctx ? xl_peer.at(ctx_addr): peer,
+                save_ctx ? { xl_floor: rx, xl_have_floor: Bit::One },
+                xl_on & self.xl_have_floor.get() & (clock_step | done & go_n & !monotonic) ?
+                    { xl_barrier: floor, xl_barred: Bit::One },
+                record_stamp ? xl_stamps.at(xl_index(tx_cookie)): completion.slice::<0,128>(),
                 t3p: now.slice::<32, 64>() + tx_latency.get() + mux(signed, U::<64>::from(AUTH_TX_DELAY), zero64),
                 hash_ready:self.bucket_ready.get(),
                 combine ? {bix:combined_hi.slice::<20,12>(),bucket_ready:Bit::One},

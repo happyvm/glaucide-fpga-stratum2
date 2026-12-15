@@ -184,6 +184,7 @@ fn exercise_with_status(
             tie(Bit::from_bool(kod_enabled)),
             tie(U::<64>::from(rl_mult(secret))),
             tie(U::<16>::from(0u8)),
+            tie(U::<128>::from(0u8)), tie(Bit::Zero),
         ),
         (mt, pt),
     ));

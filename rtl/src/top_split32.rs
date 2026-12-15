@@ -28,7 +28,7 @@ use crate::net50::ntp_reply_route32::{
     NtpReplyRoute32 as NtpReplyRoute, TX_LATENCY_V4, TX_LATENCY_V6,
 };
 use crate::net50::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
-use crate::net50::ntp_server32::NtpServer32Of;
+use crate::net50::ntp_server32::{NtpServer32Of, TxStampInput};
 use crate::net50::ip_rx32::IpDesc32;
 use crate::net50::rx_layers32::{
     Ipv4Datagrams32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, UdpDatagrams32,
@@ -41,7 +41,6 @@ use crate::ntp_types::Sample;
 use crate::split_clock::{ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed};
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
-use crate::top::Drain as FastDrain;
 use crate::top::TopCore;
 use crate::top_client::ClockSource;
 use txhdl::comp::DefaultClock as Fast;
@@ -76,7 +75,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub client: NtpClient32Of<true, C>,
     pub entropy: Entropy,
     pub nbr: NbrCache,
-    pub server: NtpServer32Of<C>,
+    pub server: NtpServer32Of<C, true>,
     pub route: NtpReplyRoute,
     pub lat: LatAdj,
     pub uarb4: UdpArb4,
@@ -89,13 +88,14 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub ipv6_tx: Ipv6Tx,
     pub tx_arb: TxArbOf,
     pub eth_tx: EthTx,
-    pub tx_path: TxNative32<Fast, T>,
+    pub tx_path: TxNative32<Fast, T, 128>,
     pub cfg: Config<C>,
     pub clock: K,
     pub sync: SlowDiscipline<C>,
     pub idle_h3: Idle<EthHdr>,
     pub idle_p3: Idle<FrameWord32>,
-    pub drain_stamps: FastDrain<Ts>,
+    pub stamp_tx_cross: Cross<U<128>, Fast, DefaultClock>,
+    pub stamp_input: TxStampInput,
 }
 
 impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit32<R, T, C, K> {
@@ -144,7 +144,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit
             sync: Default::default(),
             idle_h3: Default::default(),
             idle_p3: Default::default(),
-            drain_stamps: Default::default(),
+            stamp_tx_cross: Default::default(),
+            stamp_input: Default::default(),
         }
     }
 }
@@ -314,7 +315,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (eh_tx, eh_rx) = chan::<EthHdr, DefaultClock>();
         let (ep_tx, ep_rx) = chan::<FrameWord32, DefaultClock>();
         let (ef_tx, ef_rx) = chan::<FrameWord32, DefaultClock>();
-        let (st_tx, st_rx) = chan::<Ts, Fast>();
+        let (st_tx, st_rx) = chan::<U<128>, Fast>();
+        let (net_st_tx, net_st_rx) = chan::<U<128>, DefaultClock>();
+        let (tx_stamp_o, tx_stamp) = signal::<U<128>, DefaultClock>();
+        let (stamp_present_o, stamp_present) = signal::<Bit, DefaultClock>();
 
         // Address resolution and client outputs.
         let (res_tx, res_rx) = chan::<U<32>, DefaultClock>();
@@ -499,6 +503,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                         tie(Bit::from_bool(C::KOD_ENABLE)),
                                         tie(U::<64>::new(rl_mult(C::RATE_SECRET) as u128)),
                                         tie(U::<16>::from(RL_LEAK_Q16)),
+                                        tx_stamp,
+                                        stamp_present,
                                     ),
                                     (rm_tx, rp_tx),
                                 ),
@@ -603,7 +609,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             self.idle_h3.run((), h3_tx),
                             join2(
                                 self.idle_p3.run((), p3_tx),
-                                self.drain_stamps.run(st_rx, ()),
+                                join2(
+                                    self.stamp_tx_cross.run(st_rx, net_st_tx),
+                                    self.stamp_input.run(net_st_rx, (tx_stamp_o, stamp_present_o)),
+                                ),
                             ),
                         ),
                     ),

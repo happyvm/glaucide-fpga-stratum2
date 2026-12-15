@@ -331,6 +331,117 @@ fn server_t3_error_during_mixed_icmp_burst_at_mii_100mbit() {
     }
 }
 
+fn xleave_icmp<R: Clock, T: Clock>(v6: bool, signed: bool) -> (f64, [f64; 2]) {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const ORIGIN: u64 = 0x0182_7364_5500_0000;
+    const CLIENT_RX: u64 = 0xc653_2410_2435_4678;
+    const IFG: usize = 24;
+    let request = |attempt: u16, cookie: u64| {
+        let mut header = build_request(6, 0xec, ORIGIN + u64::from(attempt));
+        if cookie != 0 {
+            header[24..32].copy_from_slice(&cookie.to_be_bytes());
+            header[32..40].copy_from_slice(&(CLIENT_RX + u64::from(attempt)).to_be_bytes());
+        }
+        let payload = if signed { signed_request(&header, 1, CMAC_KEY) } else { header };
+        // The association is keyed by peer address and authentication, not port.
+        let port = 32123 + attempt;
+        if v6 {
+            udp6_frame(MAC, UP6_MAC, UP6, LL, port, 123, &payload)
+        } else {
+            udp4_frame(MAC, UP4_MAC, UP4, IP4, port, 123, &payload)
+        }
+    };
+    let echo_pairs: Vec<_> = (0..8)
+        .map(|id| giga_echo_pair(v6, if v6 { 1452 } else { 1472 }, id))
+        .collect();
+    let burst = |attempt: u16, cookie| {
+        let first = 2 * usize::from(attempt);
+        vec![
+            (echo_pairs[first].0.clone(), IFG),
+            (echo_pairs[first + 1].0.clone(), IFG),
+            (request(attempt, cookie), IFG),
+        ]
+    };
+    let mut echo_seen = [None; 8];
+    let mut attempt = 0u16;
+    let mut previous_sfd = 0;
+    let mut used_cookie = 0;
+    let mut baseline = 0.0;
+    let mut interleaved = Vec::new();
+    let received = clocks_with_keys::<R, T, Mixed, DisciplinedClock>(
+        &burst(0, 0),
+        500_000,
+        &[U::from(CMAC_KEY)],
+        |frame, sfd, _, _| {
+            let payload = body(frame, frame.len() - 4, "xleave burst reply");
+            let Kind::Reply(family, _, _, _) = kind(frame) else {
+                let id = echo_pairs.iter().position(|(_, echo)| echo == &payload)
+                    .expect("unexpected control frame");
+                assert!(echo_seen[id].replace(sfd).is_none());
+                return (vec![], false);
+            };
+            assert_eq!(family, v6);
+            let offset = if v6 { 62 } else { 42 };
+            let ntp = &payload[offset..];
+            assert_eq!(ntp.len(), if signed { 68 } else { 48 });
+            assert_eq!(&payload[offset - 6..offset - 4], &(32123 + attempt).to_be_bytes());
+            if signed {
+                assert_eq!(&ntp[48..52], &1u32.to_be_bytes());
+                assert_eq!(&ntp[52..], &cmac48(&ntp[..48]));
+            }
+            let origin = be64(&ntp[24..32]);
+            let t2 = be64(&ntp[32..40]);
+            let t3 = be64(&ntp[40..48]);
+            assert_ne!(t2, t3);
+            let seq = u64::from(attempt);
+            if attempt == 0 {
+                assert_eq!(origin, ORIGIN);
+                baseline = diff_ns(t3, ntp_at(sfd));
+            } else if attempt <= 2 {
+                assert_eq!(origin, CLIENT_RX + seq, "xleave attempt {attempt} fell back to basic");
+                let error = diff_ns(t3, ntp_at(previous_sfd));
+                assert!(error.abs() <= 45.0, "xleave T3 error {error:+.1} ns");
+                interleaved.push(error);
+            } else {
+                assert_eq!(origin, ORIGIN + seq, "a consumed cookie was used twice");
+                return (vec![], true);
+            }
+            previous_sfd = sfd;
+            attempt += 1;
+            if attempt < 3 {
+                used_cookie = t2;
+            }
+            (burst(attempt, used_cookie), false)
+        },
+    );
+    assert_eq!(received.len(), 12, "one of four bursts was not received");
+    assert!(echo_seen.iter().all(Option::is_some));
+    assert_eq!(attempt, 3);
+    // At least the opening probe arrived while an echo already occupied TX.
+    let end = received[2] + (2 * (request(0, 0).len() as u64 + 4) + 1) * R::PERIOD;
+    assert!(echo_seen.iter().zip(&echo_pairs).any(|(sfd, (_, echo))| {
+        let start = sfd.unwrap();
+        (start..start + 2 * (echo.len() as u64 + 4) * T::PERIOD).contains(&end)
+    }));
+    (baseline, interleaved.try_into().unwrap())
+}
+
+#[test]
+fn server_xleave_uses_confirmed_tx_sfd_under_icmp_load() {
+    for (v6, signed) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (basic, interleaved) in [
+            xleave_icmp::<Rx40a, Tx40a>(v6, signed),
+            xleave_icmp::<Rx40b, Tx40b>(v6, signed),
+        ] {
+            println!(
+                "IPv{} {}: basic T3 error {basic:+.1} ns, xleave T3 errors {interleaved:?} ns",
+                if v6 { 6 } else { 4 },
+                if signed { "CMAC" } else { "plain" },
+            );
+        }
+    }
+}
+
 #[test]
 fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {
     let clients: usize = std::env::var("NTP_LOAD_CLIENTS")

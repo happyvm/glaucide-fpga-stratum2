@@ -223,11 +223,11 @@ impl<R: Clock, S: Clock>
     }
 }
 #[derive(Trace)]
-pub struct TxNative32<S: Clock, T: Clock> {
-    pub store: TxWords32G<10, 1024, 11, S, T>,
+pub struct TxNative32<S: Clock, T: Clock, const W: usize = 64> {
+    pub store: TxWords32G<10, 1024, 11, S, T, W>,
     pub unpack: Unpack32<T>,
 }
-impl<S: Clock, T: Clock> Default for TxNative32<S, T> {
+impl<S: Clock, T: Clock, const W: usize> Default for TxNative32<S, T, W> {
     fn default() -> Self {
         Self {
             store: Default::default(),
@@ -236,14 +236,14 @@ impl<S: Clock, T: Clock> Default for TxNative32<S, T> {
     }
 }
 #[lower]
-impl<S: Clock, T: Clock>
-    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<Ts, S>, Tx<FrameByte, T>)>
-    for TxNative32<S, T>
+impl<S: Clock, T: Clock, const W: usize>
+    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<U<W>, S>, Tx<FrameByte, T>)>
+    for TxNative32<S, T, W>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>),
-        (stamps, out): (Tx<Ts, S>, Tx<FrameByte, T>),
+        (stamps, out): (Tx<U<W>, S>, Tx<FrameByte, T>),
     ) {
         let (wt, wr) = chan::<FrameWord32, T>();
         join2(
