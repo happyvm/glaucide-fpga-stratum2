@@ -195,13 +195,12 @@
 //!
 //! # Rate limiter (T2.4/T2.5, hardened by findings F1 and F2)
 //!
-//! **Table.** [`RL_ENTRIES`] = 4096 words (12-bit index) in distributed RAM
-//! (`#[distributed]`, 512 RAM256X1S = about 2 050 LUT-RAM; the read is
-//! asynchronous and Yosys refuses to map this memory to block RAM even with a
-//! dedicated address register, so block RAM (4 RAMB36) is left to a later
-//! change that makes the read synchronous. Estimate for the whole unit with
-//! `tools/estimate_resources.py`: about 1 800 LUT of logic, 2 050 LUT-RAM,
-//! 1 200 FF, against 1 224 LUT, 32 LUT-RAM, 866 FF before: about +2 600 LUTs, 4 % of the device).
+//! **Table.** [`RL_ENTRIES`] = 4096 words (12-bit index) in block RAM
+//! (`#[ram_style("block")]`, four RAMB36E1 on 7-series). The read feeds
+//! [`NtpServer::rlq`] on every clock; synthesis absorbs that register into
+//! the synchronous memory port. The bucket is ready well before cycle L,
+//! so this implementation adds no request or reply cycles. Read-during-write
+//! returns the old word (READ_FIRST), as in the registered RTL read.
 //! Each word is `{sec: U<16>, cnt: U<16>}`: the low 16 bits of the NTP
 //! seconds of the window it counts, and the replies counted in it. The table
 //! starts at zero (bitstream initial value) and has no reset.
@@ -327,7 +326,10 @@
 use crate::stream::{FrameByte, Meta};
 use txhdl::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{assume, check, cover, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
+use txhdl::{
+    assume, check, cover, lower, with, Trace, Transaction as TransactionDerive,
+    Value as ValueDerive,
+};
 
 /// UDP port of NTP.
 pub const NTP_PORT: u16 = 123;
@@ -440,8 +442,12 @@ pub const fn rl_index(key: u64, secret: u64) -> usize {
 /// fn: `config::Checks` runs it at compile time, `tools/gen_rate_secret.py` is the same
 /// test in Python to pick a value. About 4 secrets in 10 pass.
 pub const fn rl_secret_ok(secret: u64) -> bool {
-    const CASES: [(u64, usize, usize); 4] =
-        [(1, 4096, 2330), (2, 4096, 2330), (256, 2048, 1450), (65536, 2048, 1450)];
+    const CASES: [(u64, usize, usize); 4] = [
+        (1, 4096, 2330),
+        (2, 4096, 2330),
+        (256, 2048, 1450),
+        (65536, 2048, 1450),
+    ];
     let mut c = 0;
     while c < CASES.len() {
         let (stride, n, min) = CASES[c];
@@ -525,10 +531,15 @@ pub struct NtpServer {
     pub k: Reg<U<6>>,
     /// `(time >> 32) + tx_latency` of the previous cycle.
     pub t3p: Reg<U<64>>,
-    /// Rate limiter: `{sec[31:16], cnt[15:0]}` per bucket (distributed RAM:
-    /// the read is asynchronous; Yosys 0.5x refuses to map it to block RAM,
-    /// see the header).
-    #[distributed]
+    /// Registered read of the rate-limiter table: `rl[bix]` of the previous
+    /// cycle. `bix` is final 33 cycles after a request is taken and the
+    /// request's last byte comes at least 47 cycles after that, so in cycle L
+    /// this register holds `rl[bix]`. It cuts the path
+    /// `bix` -> table read -> compare -> table write into two.
+    pub rlq: Reg<U<32>>,
+    /// Rate limiter: `{sec[15:0], cnt[15:0]}` per bucket. The registered
+    /// read through `rlq` permits block RAM; keep bitstream zero initialization.
+    #[ram_style("block")]
     pub rl: Mem<U<32>, 4096, DefaultClock>,
     // Monitors (only read by check!/cover!; pruned in synthesis): the raw first byte of the
     // request, and whether the request in progress was accepted (reply or KoD).
@@ -540,6 +551,8 @@ pub struct NtpServer {
     pub m_rc: Reg<U<64>>,
     /// T3 as sent in byte 40 (check!/cover! only).
     pub m_t3: Reg<U<64>>,
+    /// Cycles since the last request was taken, saturating at 63.
+    pub m_t: Reg<U<6>>,
 }
 
 #[lower]
@@ -712,7 +725,8 @@ impl
 
             // Rate limiter (cycle L).
             let sec = now.slice::<64, 16>();
-            let word = self.rl.read(bucket);
+            let word_rd = self.rl.read(bucket);
+            let word = self.rlq.get();
             let same = Bit::from(word.slice::<16, 16>() == sec);
             let cnt = mux(same, word.slice::<0, 16>(), U::<16>::from(0u16));
             let lim = rate_limit.get();
@@ -788,46 +802,148 @@ impl
             let rb_sh = (rb << 8u32) | rc.slice::<56, 8>().zext::<128>();
 
             // ---- formal properties (orchestrator; docs/formal.md, row "NTP serveur") ----
-            assume!(!(have & is_recv) | !err | last, "payload: err only together with last (stream contract 2)");
+            assume!(
+                !(have & is_recv) | !err | last,
+                "payload: err only together with last (stream contract 2)"
+            );
             let m_b0 = self.m_b0.get();
             let m_go = self.m_go.get();
             let ok0 = self.ok0.get();
             let vn_r = self.vn.get();
             // Which requests are answered (N1-N3, F8), restated from the raw first byte.
-            check!(!(done & go) | (Bit::from(pos >= 47) & !err & sp_ok), "answered only if at least 48 bytes, no err, source port not reserved (N1, F8)");
-            check!(!(done & go) | (Bit::from((m_b0 & 7u8) == 3u8) & (Bit::from(((m_b0 >> 3u32) & 7u8) == 3u8) | Bit::from(((m_b0 >> 3u32) & 7u8) == 4u8))), "answered only if mode 3 and version 3 or 4 (N2, N3)");
-            check!(!ok0 | (Bit::from((m_b0 & 7u8) == 3u8) & Bit::from(vn_r.zext::<8>() == ((m_b0 >> 3u32) & 7u8)) & (Bit::from(vn_r == 3u8) | Bit::from(vn_r == 4u8))), "ok0 reflects the raw first byte");
-            check!(!(done & go_k) | (!allowed & !leaked), "a KoD only when the request is limited and not leaked");
-            check!(!(done & go_n & go_k), "a request gets a normal reply or a KoD, not both");
+            check!(
+                !(done & go) | (Bit::from(pos >= 47) & !err & sp_ok),
+                "answered only if at least 48 bytes, no err, source port not reserved (N1, F8)"
+            );
+            check!(
+                !(done & go)
+                    | (Bit::from((m_b0 & 7u8) == 3u8)
+                        & (Bit::from(((m_b0 >> 3u32) & 7u8) == 3u8)
+                            | Bit::from(((m_b0 >> 3u32) & 7u8) == 4u8))),
+                "answered only if mode 3 and version 3 or 4 (N2, N3)"
+            );
+            check!(
+                !ok0 | (Bit::from((m_b0 & 7u8) == 3u8)
+                    & Bit::from(vn_r.zext::<8>() == ((m_b0 >> 3u32) & 7u8))
+                    & (Bit::from(vn_r == 3u8) | Bit::from(vn_r == 4u8))),
+                "ok0 reflects the raw first byte"
+            );
+            check!(
+                !(done & go_k) | (!allowed & !leaked),
+                "a KoD only when the request is limited and not leaked"
+            );
+            // Why the registered read is current: `bix` is final once 34 cycles passed since the
+            // request was taken (hs = 32), a request is judged only at byte 47 or later (so
+            // after at least 47 cycles) and the table is written only when a request is judged.
+            let m_t = self.m_t.get();
+            check!(
+                Bit::from(self.pos.get() <= m_t) | !is_recv,
+                "bytes taken never exceed the cycles since the request was taken"
+            );
+            check!(Bit::from(hs == mux(Bit::from(m_t < U::<6>::from(32u8)), m_t, U::<6>::from(32u8))), "the hash step counter is the number of cycles since the request was taken, up to 32");
+            check!(
+                !(Bit::from(m_t >= U::<6>::from(34u8)) & is_recv)
+                    | Bit::from(hs == U::<6>::from(32u8)),
+                "the hash is complete 34 cycles after the request was taken"
+            );
+            check!(
+                !(Bit::from(m_t >= U::<6>::from(36u8)) & is_recv) | Bit::from(word == word_rd),
+                "the registered table read is current from cycle 36 of a request"
+            );
+            check!(
+                !(done & valid) | Bit::from(word == word_rd),
+                "the registered table read is current when a request is judged (cycle L)"
+            );
+            check!(
+                !(done & go_n & go_k),
+                "a request gets a normal reply or a KoD, not both"
+            );
             check!(!(done & go_k) | kod_enable.get(), "a KoD only when enabled");
             check!(!(done & go) | valid, "nothing is answered unless valid");
             // Reply image (cycle L), RFC 5905 7.3 / RFC 8633.
-            check!(!(done & go) | Bit::from((n_ra.slice::<120, 8>() & 7u8) == 4u8), "the reply is mode 4 (server)");
-            check!(!(done & go) | Bit::from(n_ra.slice::<123, 3>() == vn_r), "the reply version is the request's (3 or 4)");
-            check!(!(done & go & sync & !go_k) | (Bit::from(n_ra.slice::<126, 2>() == 0u8) & Bit::from(s_out == s_in) & Bit::from(s_in >= 1) & Bit::from(s_in <= 15)), "synchronised: LI 0 and the configured stratum 1..15 (N4, N6)");
-            check!(!(done & go & !sync & !go_k) | (Bit::from(n_ra.slice::<126, 2>() == 3u8) & Bit::from(s_out == 16u8)), "not synchronised: LI 3 and stratum 16 (N4, N6)");
-            check!(!(done & go_k) | (Bit::from(n_ra.slice::<126, 2>() == 3u8) & Bit::from(s_out == 0u8) & Bit::from(rid == KOD_RATE) & Bit::from(n_rts == 0u64) & Bit::from(n_rc == org_now)), "KoD RATE: LI 3, stratum 0, RATE, no reference time, receive = origin");
-            check!(!(done & go) | Bit::from(n_rb.slice::<0, 64>() == org_now), "origin timestamp = the request's transmit timestamp (N9)");
-            check!(!(done & go) | Bit::from(n_ra.slice::<104, 8>() == self.poll.get()), "poll echoed (N7)");
-            check!(!(done & go & !go_k) | Bit::from(n_rc == self.m_rxts.get()), "receive timestamp = the frame's hardware receive stamp");
+            check!(
+                !(done & go) | Bit::from((n_ra.slice::<120, 8>() & 7u8) == 4u8),
+                "the reply is mode 4 (server)"
+            );
+            check!(
+                !(done & go) | Bit::from(n_ra.slice::<123, 3>() == vn_r),
+                "the reply version is the request's (3 or 4)"
+            );
+            check!(
+                !(done & go & sync & !go_k)
+                    | (Bit::from(n_ra.slice::<126, 2>() == 0u8)
+                        & Bit::from(s_out == s_in)
+                        & Bit::from(s_in >= 1)
+                        & Bit::from(s_in <= 15)),
+                "synchronised: LI 0 and the configured stratum 1..15 (N4, N6)"
+            );
+            check!(
+                !(done & go & !sync & !go_k)
+                    | (Bit::from(n_ra.slice::<126, 2>() == 3u8) & Bit::from(s_out == 16u8)),
+                "not synchronised: LI 3 and stratum 16 (N4, N6)"
+            );
+            check!(
+                !(done & go_k)
+                    | (Bit::from(n_ra.slice::<126, 2>() == 3u8)
+                        & Bit::from(s_out == 0u8)
+                        & Bit::from(rid == KOD_RATE)
+                        & Bit::from(n_rts == 0u64)
+                        & Bit::from(n_rc == org_now)),
+                "KoD RATE: LI 3, stratum 0, RATE, no reference time, receive = origin"
+            );
+            check!(
+                !(done & go) | Bit::from(n_rb.slice::<0, 64>() == org_now),
+                "origin timestamp = the request's transmit timestamp (N9)"
+            );
+            check!(
+                !(done & go) | Bit::from(n_ra.slice::<104, 8>() == self.poll.get()),
+                "poll echoed (N7)"
+            );
+            check!(
+                !(done & go & !go_k) | Bit::from(n_rc == self.m_rxts.get()),
+                "receive timestamp = the frame's hardware receive stamp"
+            );
             // Sequencing: one request at a time, one meta then exactly 48 bytes.
-            check!(!take_m | is_idle, "a request is taken only between requests");
-            check!(!(is_meta | is_out) | m_go, "a reply is sent only for an answered request");
+            check!(
+                !take_m | is_idle,
+                "a request is taken only between requests"
+            );
+            check!(
+                !(is_meta | is_out) | m_go,
+                "a reply is sent only for an answered request"
+            );
             check!(!is_out | Bit::from(k <= 47), "the reply has 48 bytes");
-            check!(!(send_o & o_last) | Bit::from(k == 47), "last on the 48th byte");
-            check!(!(send_o & Bit::from(k == 47)) | o_last, "the 48th byte carries last");
+            check!(
+                !(send_o & o_last) | Bit::from(k == 47),
+                "last on the 48th byte"
+            );
+            check!(
+                !(send_o & Bit::from(k == 47)) | o_last,
+                "the 48th byte carries last"
+            );
             check!(!send_o | is_out, "reply bytes only in the OUT state");
             check!(!send_m | is_meta, "the reply meta only in the META state");
             // Transmit timestamp: never before the receive timestamp (RFC 5905: T3 >= T2).
-            check!(!(send_o & at40 & !kod) | (Bit::from(t3 >= self.m_rxts.get()) & (Bit::from(t3 == t3p) | Bit::from(t3 == self.m_rxts.get()))), "T3 >= T2, the sampled time or the receive stamp");
-            check!(!(send_o & at40 & kod) | Bit::from(t3 == org), "KoD: transmit = origin");
+            check!(
+                !(send_o & at40 & !kod)
+                    | (Bit::from(t3 >= self.m_rxts.get())
+                        & (Bit::from(t3 == t3p) | Bit::from(t3 == self.m_rxts.get()))),
+                "T3 >= T2, the sampled time or the receive stamp"
+            );
+            check!(
+                !(send_o & at40 & kod) | Bit::from(t3 == org),
+                "KoD: transmit = origin"
+            );
             // Shift registers against the image (never shifted): after k sends, byte i of
             // (ra, rb, rc) is byte k + i of the image, and byte k sent is byte k of the image.
             let mra = self.m_ra.get();
             let mrb = self.m_rb.get();
             let mrc = self.m_rc.get();
             let inv = is_out & Bit::from(k <= 40);
-            check!(!is_meta | (Bit::from(ra == mra) & Bit::from(rb == mrb) & Bit::from(rc == mrc)), "before the first byte the shift registers hold the image");
+            check!(
+                !is_meta | (Bit::from(ra == mra) & Bit::from(rb == mrb) & Bit::from(rc == mrc)),
+                "before the first byte the shift registers hold the image"
+            );
             check!(!inv | Bit::from(ra.slice::<120, 8>() == mux(Bit::from(k == 0), mra.slice::<120, 8>(), mux(Bit::from(k == 1), mra.slice::<112, 8>(), mux(Bit::from(k == 2), mra.slice::<104, 8>(), mux(Bit::from(k == 3), mra.slice::<96, 8>(), mux(Bit::from(k == 4), mra.slice::<88, 8>(), mux(Bit::from(k == 5), mra.slice::<80, 8>(), mux(Bit::from(k == 6), mra.slice::<72, 8>(), mux(Bit::from(k == 7), mra.slice::<64, 8>(), mux(Bit::from(k == 8), mra.slice::<56, 8>(), mux(Bit::from(k == 9), mra.slice::<48, 8>(), mux(Bit::from(k == 10), mra.slice::<40, 8>(), mux(Bit::from(k == 11), mra.slice::<32, 8>(), mux(Bit::from(k == 12), mra.slice::<24, 8>(), mux(Bit::from(k == 13), mra.slice::<16, 8>(), mux(Bit::from(k == 14), mra.slice::<8, 8>(), mux(Bit::from(k == 15), mra.slice::<0, 8>(), mux(Bit::from(k == 16), mrb.slice::<120, 8>(), mux(Bit::from(k == 17), mrb.slice::<112, 8>(), mux(Bit::from(k == 18), mrb.slice::<104, 8>(), mux(Bit::from(k == 19), mrb.slice::<96, 8>(), mux(Bit::from(k == 20), mrb.slice::<88, 8>(), mux(Bit::from(k == 21), mrb.slice::<80, 8>(), mux(Bit::from(k == 22), mrb.slice::<72, 8>(), mux(Bit::from(k == 23), mrb.slice::<64, 8>(), mux(Bit::from(k == 24), mrb.slice::<56, 8>(), mux(Bit::from(k == 25), mrb.slice::<48, 8>(), mux(Bit::from(k == 26), mrb.slice::<40, 8>(), mux(Bit::from(k == 27), mrb.slice::<32, 8>(), mux(Bit::from(k == 28), mrb.slice::<24, 8>(), mux(Bit::from(k == 29), mrb.slice::<16, 8>(), mux(Bit::from(k == 30), mrb.slice::<8, 8>(), mux(Bit::from(k == 31), mrb.slice::<0, 8>(), mux(Bit::from(k == 32), mrc.slice::<56, 8>(), mux(Bit::from(k == 33), mrc.slice::<48, 8>(), mux(Bit::from(k == 34), mrc.slice::<40, 8>(), mux(Bit::from(k == 35), mrc.slice::<32, 8>(), mux(Bit::from(k == 36), mrc.slice::<24, 8>(), mux(Bit::from(k == 37), mrc.slice::<16, 8>(), mux(Bit::from(k == 38), mrc.slice::<8, 8>(), mux(Bit::from(k == 39), mrc.slice::<0, 8>(), mux(Bit::from(k == 40), U::<8>::from(0u8), U::<8>::from(0u8))))))))))))))))))))))))))))))))))))))))))), "shift register byte 0 is image byte k + 0");
             check!(!inv | Bit::from(ra.slice::<112, 8>() == mux(Bit::from(k == 0), mra.slice::<112, 8>(), mux(Bit::from(k == 1), mra.slice::<104, 8>(), mux(Bit::from(k == 2), mra.slice::<96, 8>(), mux(Bit::from(k == 3), mra.slice::<88, 8>(), mux(Bit::from(k == 4), mra.slice::<80, 8>(), mux(Bit::from(k == 5), mra.slice::<72, 8>(), mux(Bit::from(k == 6), mra.slice::<64, 8>(), mux(Bit::from(k == 7), mra.slice::<56, 8>(), mux(Bit::from(k == 8), mra.slice::<48, 8>(), mux(Bit::from(k == 9), mra.slice::<40, 8>(), mux(Bit::from(k == 10), mra.slice::<32, 8>(), mux(Bit::from(k == 11), mra.slice::<24, 8>(), mux(Bit::from(k == 12), mra.slice::<16, 8>(), mux(Bit::from(k == 13), mra.slice::<8, 8>(), mux(Bit::from(k == 14), mra.slice::<0, 8>(), mux(Bit::from(k == 15), mrb.slice::<120, 8>(), mux(Bit::from(k == 16), mrb.slice::<112, 8>(), mux(Bit::from(k == 17), mrb.slice::<104, 8>(), mux(Bit::from(k == 18), mrb.slice::<96, 8>(), mux(Bit::from(k == 19), mrb.slice::<88, 8>(), mux(Bit::from(k == 20), mrb.slice::<80, 8>(), mux(Bit::from(k == 21), mrb.slice::<72, 8>(), mux(Bit::from(k == 22), mrb.slice::<64, 8>(), mux(Bit::from(k == 23), mrb.slice::<56, 8>(), mux(Bit::from(k == 24), mrb.slice::<48, 8>(), mux(Bit::from(k == 25), mrb.slice::<40, 8>(), mux(Bit::from(k == 26), mrb.slice::<32, 8>(), mux(Bit::from(k == 27), mrb.slice::<24, 8>(), mux(Bit::from(k == 28), mrb.slice::<16, 8>(), mux(Bit::from(k == 29), mrb.slice::<8, 8>(), mux(Bit::from(k == 30), mrb.slice::<0, 8>(), mux(Bit::from(k == 31), mrc.slice::<56, 8>(), mux(Bit::from(k == 32), mrc.slice::<48, 8>(), mux(Bit::from(k == 33), mrc.slice::<40, 8>(), mux(Bit::from(k == 34), mrc.slice::<32, 8>(), mux(Bit::from(k == 35), mrc.slice::<24, 8>(), mux(Bit::from(k == 36), mrc.slice::<16, 8>(), mux(Bit::from(k == 37), mrc.slice::<8, 8>(), mux(Bit::from(k == 38), mrc.slice::<0, 8>(), mux(Bit::from(k == 39), U::<8>::from(0u8), mux(Bit::from(k == 40), U::<8>::from(0u8), U::<8>::from(0u8))))))))))))))))))))))))))))))))))))))))))), "shift register byte 1 is image byte k + 1");
             check!(!inv | Bit::from(ra.slice::<104, 8>() == mux(Bit::from(k == 0), mra.slice::<104, 8>(), mux(Bit::from(k == 1), mra.slice::<96, 8>(), mux(Bit::from(k == 2), mra.slice::<88, 8>(), mux(Bit::from(k == 3), mra.slice::<80, 8>(), mux(Bit::from(k == 4), mra.slice::<72, 8>(), mux(Bit::from(k == 5), mra.slice::<64, 8>(), mux(Bit::from(k == 6), mra.slice::<56, 8>(), mux(Bit::from(k == 7), mra.slice::<48, 8>(), mux(Bit::from(k == 8), mra.slice::<40, 8>(), mux(Bit::from(k == 9), mra.slice::<32, 8>(), mux(Bit::from(k == 10), mra.slice::<24, 8>(), mux(Bit::from(k == 11), mra.slice::<16, 8>(), mux(Bit::from(k == 12), mra.slice::<8, 8>(), mux(Bit::from(k == 13), mra.slice::<0, 8>(), mux(Bit::from(k == 14), mrb.slice::<120, 8>(), mux(Bit::from(k == 15), mrb.slice::<112, 8>(), mux(Bit::from(k == 16), mrb.slice::<104, 8>(), mux(Bit::from(k == 17), mrb.slice::<96, 8>(), mux(Bit::from(k == 18), mrb.slice::<88, 8>(), mux(Bit::from(k == 19), mrb.slice::<80, 8>(), mux(Bit::from(k == 20), mrb.slice::<72, 8>(), mux(Bit::from(k == 21), mrb.slice::<64, 8>(), mux(Bit::from(k == 22), mrb.slice::<56, 8>(), mux(Bit::from(k == 23), mrb.slice::<48, 8>(), mux(Bit::from(k == 24), mrb.slice::<40, 8>(), mux(Bit::from(k == 25), mrb.slice::<32, 8>(), mux(Bit::from(k == 26), mrb.slice::<24, 8>(), mux(Bit::from(k == 27), mrb.slice::<16, 8>(), mux(Bit::from(k == 28), mrb.slice::<8, 8>(), mux(Bit::from(k == 29), mrb.slice::<0, 8>(), mux(Bit::from(k == 30), mrc.slice::<56, 8>(), mux(Bit::from(k == 31), mrc.slice::<48, 8>(), mux(Bit::from(k == 32), mrc.slice::<40, 8>(), mux(Bit::from(k == 33), mrc.slice::<32, 8>(), mux(Bit::from(k == 34), mrc.slice::<24, 8>(), mux(Bit::from(k == 35), mrc.slice::<16, 8>(), mux(Bit::from(k == 36), mrc.slice::<8, 8>(), mux(Bit::from(k == 37), mrc.slice::<0, 8>(), mux(Bit::from(k == 38), U::<8>::from(0u8), mux(Bit::from(k == 39), U::<8>::from(0u8), mux(Bit::from(k == 40), U::<8>::from(0u8), U::<8>::from(0u8))))))))))))))))))))))))))))))))))))))))))), "shift register byte 2 is image byte k + 2");
@@ -869,31 +985,98 @@ impl
             check!(!inv | Bit::from(rc.slice::<8, 8>() == mux(Bit::from(k == 0), mrc.slice::<8, 8>(), mux(Bit::from(k == 1), mrc.slice::<0, 8>(), mux(Bit::from(k == 2), U::<8>::from(0u8), mux(Bit::from(k == 3), U::<8>::from(0u8), mux(Bit::from(k == 4), U::<8>::from(0u8), mux(Bit::from(k == 5), U::<8>::from(0u8), mux(Bit::from(k == 6), U::<8>::from(0u8), mux(Bit::from(k == 7), U::<8>::from(0u8), mux(Bit::from(k == 8), U::<8>::from(0u8), mux(Bit::from(k == 9), U::<8>::from(0u8), mux(Bit::from(k == 10), U::<8>::from(0u8), mux(Bit::from(k == 11), U::<8>::from(0u8), mux(Bit::from(k == 12), U::<8>::from(0u8), mux(Bit::from(k == 13), U::<8>::from(0u8), mux(Bit::from(k == 14), U::<8>::from(0u8), mux(Bit::from(k == 15), U::<8>::from(0u8), mux(Bit::from(k == 16), U::<8>::from(0u8), mux(Bit::from(k == 17), U::<8>::from(0u8), mux(Bit::from(k == 18), U::<8>::from(0u8), mux(Bit::from(k == 19), U::<8>::from(0u8), mux(Bit::from(k == 20), U::<8>::from(0u8), mux(Bit::from(k == 21), U::<8>::from(0u8), mux(Bit::from(k == 22), U::<8>::from(0u8), mux(Bit::from(k == 23), U::<8>::from(0u8), mux(Bit::from(k == 24), U::<8>::from(0u8), mux(Bit::from(k == 25), U::<8>::from(0u8), mux(Bit::from(k == 26), U::<8>::from(0u8), mux(Bit::from(k == 27), U::<8>::from(0u8), mux(Bit::from(k == 28), U::<8>::from(0u8), mux(Bit::from(k == 29), U::<8>::from(0u8), mux(Bit::from(k == 30), U::<8>::from(0u8), mux(Bit::from(k == 31), U::<8>::from(0u8), mux(Bit::from(k == 32), U::<8>::from(0u8), mux(Bit::from(k == 33), U::<8>::from(0u8), mux(Bit::from(k == 34), U::<8>::from(0u8), mux(Bit::from(k == 35), U::<8>::from(0u8), mux(Bit::from(k == 36), U::<8>::from(0u8), mux(Bit::from(k == 37), U::<8>::from(0u8), mux(Bit::from(k == 38), U::<8>::from(0u8), mux(Bit::from(k == 39), U::<8>::from(0u8), mux(Bit::from(k == 40), U::<8>::from(0u8), U::<8>::from(0u8))))))))))))))))))))))))))))))))))))))))))), "shift register byte 38 is image byte k + 38");
             check!(!inv | Bit::from(rc.slice::<0, 8>() == mux(Bit::from(k == 0), mrc.slice::<0, 8>(), mux(Bit::from(k == 1), U::<8>::from(0u8), mux(Bit::from(k == 2), U::<8>::from(0u8), mux(Bit::from(k == 3), U::<8>::from(0u8), mux(Bit::from(k == 4), U::<8>::from(0u8), mux(Bit::from(k == 5), U::<8>::from(0u8), mux(Bit::from(k == 6), U::<8>::from(0u8), mux(Bit::from(k == 7), U::<8>::from(0u8), mux(Bit::from(k == 8), U::<8>::from(0u8), mux(Bit::from(k == 9), U::<8>::from(0u8), mux(Bit::from(k == 10), U::<8>::from(0u8), mux(Bit::from(k == 11), U::<8>::from(0u8), mux(Bit::from(k == 12), U::<8>::from(0u8), mux(Bit::from(k == 13), U::<8>::from(0u8), mux(Bit::from(k == 14), U::<8>::from(0u8), mux(Bit::from(k == 15), U::<8>::from(0u8), mux(Bit::from(k == 16), U::<8>::from(0u8), mux(Bit::from(k == 17), U::<8>::from(0u8), mux(Bit::from(k == 18), U::<8>::from(0u8), mux(Bit::from(k == 19), U::<8>::from(0u8), mux(Bit::from(k == 20), U::<8>::from(0u8), mux(Bit::from(k == 21), U::<8>::from(0u8), mux(Bit::from(k == 22), U::<8>::from(0u8), mux(Bit::from(k == 23), U::<8>::from(0u8), mux(Bit::from(k == 24), U::<8>::from(0u8), mux(Bit::from(k == 25), U::<8>::from(0u8), mux(Bit::from(k == 26), U::<8>::from(0u8), mux(Bit::from(k == 27), U::<8>::from(0u8), mux(Bit::from(k == 28), U::<8>::from(0u8), mux(Bit::from(k == 29), U::<8>::from(0u8), mux(Bit::from(k == 30), U::<8>::from(0u8), mux(Bit::from(k == 31), U::<8>::from(0u8), mux(Bit::from(k == 32), U::<8>::from(0u8), mux(Bit::from(k == 33), U::<8>::from(0u8), mux(Bit::from(k == 34), U::<8>::from(0u8), mux(Bit::from(k == 35), U::<8>::from(0u8), mux(Bit::from(k == 36), U::<8>::from(0u8), mux(Bit::from(k == 37), U::<8>::from(0u8), mux(Bit::from(k == 38), U::<8>::from(0u8), mux(Bit::from(k == 39), U::<8>::from(0u8), mux(Bit::from(k == 40), U::<8>::from(0u8), U::<8>::from(0u8))))))))))))))))))))))))))))))))))))))))))), "shift register byte 39 is image byte k + 39");
             check!(!(send_o & Bit::from(k < 40)) | Bit::from(data_o == mux(Bit::from(k == 0), mra.slice::<120, 8>(), mux(Bit::from(k == 1), mra.slice::<112, 8>(), mux(Bit::from(k == 2), mra.slice::<104, 8>(), mux(Bit::from(k == 3), mra.slice::<96, 8>(), mux(Bit::from(k == 4), mra.slice::<88, 8>(), mux(Bit::from(k == 5), mra.slice::<80, 8>(), mux(Bit::from(k == 6), mra.slice::<72, 8>(), mux(Bit::from(k == 7), mra.slice::<64, 8>(), mux(Bit::from(k == 8), mra.slice::<56, 8>(), mux(Bit::from(k == 9), mra.slice::<48, 8>(), mux(Bit::from(k == 10), mra.slice::<40, 8>(), mux(Bit::from(k == 11), mra.slice::<32, 8>(), mux(Bit::from(k == 12), mra.slice::<24, 8>(), mux(Bit::from(k == 13), mra.slice::<16, 8>(), mux(Bit::from(k == 14), mra.slice::<8, 8>(), mux(Bit::from(k == 15), mra.slice::<0, 8>(), mux(Bit::from(k == 16), mrb.slice::<120, 8>(), mux(Bit::from(k == 17), mrb.slice::<112, 8>(), mux(Bit::from(k == 18), mrb.slice::<104, 8>(), mux(Bit::from(k == 19), mrb.slice::<96, 8>(), mux(Bit::from(k == 20), mrb.slice::<88, 8>(), mux(Bit::from(k == 21), mrb.slice::<80, 8>(), mux(Bit::from(k == 22), mrb.slice::<72, 8>(), mux(Bit::from(k == 23), mrb.slice::<64, 8>(), mux(Bit::from(k == 24), mrb.slice::<56, 8>(), mux(Bit::from(k == 25), mrb.slice::<48, 8>(), mux(Bit::from(k == 26), mrb.slice::<40, 8>(), mux(Bit::from(k == 27), mrb.slice::<32, 8>(), mux(Bit::from(k == 28), mrb.slice::<24, 8>(), mux(Bit::from(k == 29), mrb.slice::<16, 8>(), mux(Bit::from(k == 30), mrb.slice::<8, 8>(), mux(Bit::from(k == 31), mrb.slice::<0, 8>(), mux(Bit::from(k == 32), mrc.slice::<56, 8>(), mux(Bit::from(k == 33), mrc.slice::<48, 8>(), mux(Bit::from(k == 34), mrc.slice::<40, 8>(), mux(Bit::from(k == 35), mrc.slice::<32, 8>(), mux(Bit::from(k == 36), mrc.slice::<24, 8>(), mux(Bit::from(k == 37), mrc.slice::<16, 8>(), mux(Bit::from(k == 38), mrc.slice::<8, 8>(), mux(Bit::from(k == 39), mrc.slice::<0, 8>(), mux(Bit::from(k == 40), U::<8>::from(0u8), U::<8>::from(0u8))))))))))))))))))))))))))))))))))))))))))), "reply byte k (k < 40) is byte k of the image");
-            check!(!(is_out & Bit::from(k >= 40)) | (Bit::from(rb == 0u8) & Bit::from(rc == 0u8)), "after byte 39 nothing but T3 is left to shift out");
-            check!(!(is_out & Bit::from(k == 41)) | Bit::from(ra == (self.m_t3.get().zext::<128>() << 72u32)), "after byte 40 the shift register holds the rest of T3 (1)");
-            check!(!(send_o & Bit::from(k == 41)) | Bit::from(data_o == self.m_t3.get().slice::<48, 8>()), "reply byte 41 is byte 1 of T3");
-            check!(!(is_out & Bit::from(k == 42)) | Bit::from(ra == (self.m_t3.get().zext::<128>() << 80u32)), "after byte 40 the shift register holds the rest of T3 (2)");
-            check!(!(send_o & Bit::from(k == 42)) | Bit::from(data_o == self.m_t3.get().slice::<40, 8>()), "reply byte 42 is byte 2 of T3");
-            check!(!(is_out & Bit::from(k == 43)) | Bit::from(ra == (self.m_t3.get().zext::<128>() << 88u32)), "after byte 40 the shift register holds the rest of T3 (3)");
-            check!(!(send_o & Bit::from(k == 43)) | Bit::from(data_o == self.m_t3.get().slice::<32, 8>()), "reply byte 43 is byte 3 of T3");
-            check!(!(is_out & Bit::from(k == 44)) | Bit::from(ra == (self.m_t3.get().zext::<128>() << 96u32)), "after byte 40 the shift register holds the rest of T3 (4)");
-            check!(!(send_o & Bit::from(k == 44)) | Bit::from(data_o == self.m_t3.get().slice::<24, 8>()), "reply byte 44 is byte 4 of T3");
-            check!(!(is_out & Bit::from(k == 45)) | Bit::from(ra == (self.m_t3.get().zext::<128>() << 104u32)), "after byte 40 the shift register holds the rest of T3 (5)");
-            check!(!(send_o & Bit::from(k == 45)) | Bit::from(data_o == self.m_t3.get().slice::<16, 8>()), "reply byte 45 is byte 5 of T3");
-            check!(!(is_out & Bit::from(k == 46)) | Bit::from(ra == (self.m_t3.get().zext::<128>() << 112u32)), "after byte 40 the shift register holds the rest of T3 (6)");
-            check!(!(send_o & Bit::from(k == 46)) | Bit::from(data_o == self.m_t3.get().slice::<8, 8>()), "reply byte 46 is byte 6 of T3");
-            check!(!(is_out & Bit::from(k == 47)) | Bit::from(ra == (self.m_t3.get().zext::<128>() << 120u32)), "after byte 40 the shift register holds the rest of T3 (7)");
-            check!(!(send_o & Bit::from(k == 47)) | Bit::from(data_o == self.m_t3.get().slice::<0, 8>()), "reply byte 47 is byte 7 of T3");
+            check!(
+                !(is_out & Bit::from(k >= 40)) | (Bit::from(rb == 0u8) & Bit::from(rc == 0u8)),
+                "after byte 39 nothing but T3 is left to shift out"
+            );
+            check!(
+                !(is_out & Bit::from(k == 41))
+                    | Bit::from(ra == (self.m_t3.get().zext::<128>() << 72u32)),
+                "after byte 40 the shift register holds the rest of T3 (1)"
+            );
+            check!(
+                !(send_o & Bit::from(k == 41))
+                    | Bit::from(data_o == self.m_t3.get().slice::<48, 8>()),
+                "reply byte 41 is byte 1 of T3"
+            );
+            check!(
+                !(is_out & Bit::from(k == 42))
+                    | Bit::from(ra == (self.m_t3.get().zext::<128>() << 80u32)),
+                "after byte 40 the shift register holds the rest of T3 (2)"
+            );
+            check!(
+                !(send_o & Bit::from(k == 42))
+                    | Bit::from(data_o == self.m_t3.get().slice::<40, 8>()),
+                "reply byte 42 is byte 2 of T3"
+            );
+            check!(
+                !(is_out & Bit::from(k == 43))
+                    | Bit::from(ra == (self.m_t3.get().zext::<128>() << 88u32)),
+                "after byte 40 the shift register holds the rest of T3 (3)"
+            );
+            check!(
+                !(send_o & Bit::from(k == 43))
+                    | Bit::from(data_o == self.m_t3.get().slice::<32, 8>()),
+                "reply byte 43 is byte 3 of T3"
+            );
+            check!(
+                !(is_out & Bit::from(k == 44))
+                    | Bit::from(ra == (self.m_t3.get().zext::<128>() << 96u32)),
+                "after byte 40 the shift register holds the rest of T3 (4)"
+            );
+            check!(
+                !(send_o & Bit::from(k == 44))
+                    | Bit::from(data_o == self.m_t3.get().slice::<24, 8>()),
+                "reply byte 44 is byte 4 of T3"
+            );
+            check!(
+                !(is_out & Bit::from(k == 45))
+                    | Bit::from(ra == (self.m_t3.get().zext::<128>() << 104u32)),
+                "after byte 40 the shift register holds the rest of T3 (5)"
+            );
+            check!(
+                !(send_o & Bit::from(k == 45))
+                    | Bit::from(data_o == self.m_t3.get().slice::<16, 8>()),
+                "reply byte 45 is byte 5 of T3"
+            );
+            check!(
+                !(is_out & Bit::from(k == 46))
+                    | Bit::from(ra == (self.m_t3.get().zext::<128>() << 112u32)),
+                "after byte 40 the shift register holds the rest of T3 (6)"
+            );
+            check!(
+                !(send_o & Bit::from(k == 46))
+                    | Bit::from(data_o == self.m_t3.get().slice::<8, 8>()),
+                "reply byte 46 is byte 6 of T3"
+            );
+            check!(
+                !(is_out & Bit::from(k == 47))
+                    | Bit::from(ra == (self.m_t3.get().zext::<128>() << 120u32)),
+                "after byte 40 the shift register holds the rest of T3 (7)"
+            );
+            check!(
+                !(send_o & Bit::from(k == 47))
+                    | Bit::from(data_o == self.m_t3.get().slice::<0, 8>()),
+                "reply byte 47 is byte 7 of T3"
+            );
             cover!(done & go_n, "a normal reply is built");
             cover!(done & go_k, "a KoD is built");
             cover!(done & !go & valid, "a limited request gets silence");
-            cover!(done & !valid & Bit::from(pos >= 47), "an invalid request is ignored");
+            cover!(
+                done & !valid & Bit::from(pos >= 47),
+                "an invalid request is ignored"
+            );
             cover!(send_o & o_last, "a reply is completed");
             cover!(done & go_n & !sync, "an unsynchronised reply is built");
-            cover!(send_o & at40 & Bit::from(t3p < self.m_rxts.get()) & !kod, "the receive stamp clamps T3");
+            cover!(
+                send_o & at40 & Bit::from(t3p < self.m_rxts.get()) & !kod,
+                "the receive stamp clamps T3"
+            );
 
             with!(self <= {
                 t3p: now.slice::<32, 64>() + tx_latency.get(),
+                rlq: word_rd,
+                m_t: mux(take_m, U::<6>::from(0u8), mux(Bit::from(self.m_t.get() == U::<6>::from(63u8)), U::<6>::from(63u8), self.m_t.get() + U::<6>::from(1u8))),
                 take_m ? {
                     st: U::<2>::from(RECV),
                     sel6: pick6,

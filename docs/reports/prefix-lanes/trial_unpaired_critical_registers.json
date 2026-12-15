@@ -1,0 +1,98 @@
+[
+  {
+    "clock": "core.a4p_chan.clk",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$99426",
+        "port": "Q",
+        "fields": [
+          "core.client.st[1]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$98820",
+        "port": "D",
+        "fields": [
+          "core.client.sc_fire[0]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$105738",
+        "port": "Q",
+        "fields": [
+          "core.clock.step_en[0]",
+          "core.command_receive.pulse[0]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$106184",
+        "port": "D",
+        "fields": [
+          "core.clock.acc[44]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk_rx",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$83859",
+        "port": "Q",
+        "fields": [
+          "mii_rx.cnt[6]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$83857",
+        "port": "D",
+        "fields": [
+          "mii_rx.cnt[4]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk_sync",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$115697",
+        "port": "Q",
+        "fields": [
+          "core.sync.engine.filter.cp[1]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$116425",
+        "port": "CE",
+        "fields": [
+          "core.sync.engine.filter.q[61]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk_tx",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$84146",
+        "port": "Q",
+        "fields": [
+          "mii_tx.cnt[3]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$84129",
+        "port": "CE",
+        "fields": [
+          "mii_tx.state[2]"
+        ]
+      }
+    ]
+  }
+]

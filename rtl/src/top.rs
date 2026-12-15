@@ -148,19 +148,13 @@
 //!
 //! # Reset
 //!
-//! One `rst` net reaches every module (TxHDL netlist), synchronous to each
-//! module's clock edge. The board wrapper (`rtl/hdl/arty_top_board.v`)
-//! generates it in `clk_sys` from the MMCM `locked` (two-flop synchroniser
-//! and a counter) and makes it safe for the two MII domains by stopping
-//! their clocks (`BUFGCE`) around the release: reset is asserted with the
-//! MII clocks running (their registers see it for many edges), the clocks
-//! are gated off, the reset is released in `clk_sys`, then the clocks are
-//! re-enabled; each `BUFGCE` enable is synchronised (two flops) in its own
-//! ungated clock. So no MII-domain register sees the reset edge near a
-//! clock edge. See the wrapper's header.
+//! TxHDL emits one synchronous reset. For the board, `top_gen` assigns a
+//! local reset to each clock domain. The wrapper captures a reset request
+//! even if the PHY clock is stopped. Fully synchronous output stages drive
+//! the MII memory controls, and the related MMCM domains use one registered
+//! reset leaf per clock.
 use crate::arp::{Arp, ArpEntry};
 use crate::clock::DisciplinedClock;
-use crate::clock_filter::ClockFilter;
 use crate::clocks::{ClkRx, ClkTx};
 use crate::config::{Config, ConfigSet};
 use crate::eth_rx::{EthMeta, EthRx};
@@ -176,26 +170,21 @@ use crate::ipv6_tx::{Ip6TxReq, Ipv6Tx};
 use crate::mii_rx::MiiRxG;
 use crate::mii_tx::MiiTxG;
 use crate::ntp_reply_route::NtpReplyRoute;
-use crate::ntp_server::{NtpReplyMeta, NtpServer, rl_mult, RL_LEAK_Q16};
-use crate::ntp_types::{PeerStat, Sample, Selected};
+use crate::ntp_server::{rl_mult, NtpReplyMeta, NtpServer, RL_LEAK_Q16};
+use crate::ntp_types::Sample;
 use crate::phy_init::{PhyInit, PhyTiming};
 use crate::refid::{refid_ipv4, refid_ipv6};
 use crate::rx_path::RxPath;
-use crate::selection::Selection;
-use crate::servo::Servo;
 use crate::stream::{FrameByte, Meta, Ts};
-use crate::sync_state::SyncState;
 use crate::tx_path::TxPathG;
 use crate::udp4_rx::Udp4Rx;
 use crate::udp4_tx::{Udp4Tx, UdpTxReq};
 use crate::udp6_rx::Udp6Rx;
 use crate::udp6_tx::{Udp6Tx, Udp6TxReq};
-use std::marker::PhantomData;
 use txhdl::comp::trace::Traceable;
-use txhdl::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Rx, Tx, Unit};
 use txhdl::netlist::{Lower, Port};
 use txhdl::types::{Bit, U};
-use txhdl::types::{Transaction, Value};
 use txhdl::{lower, Trace};
 
 /// Reference ID of the golden IPv4 replies (192.0.2.99).
@@ -212,60 +201,7 @@ pub const GOLDEN_ROOT_DISP: u32 = 0x0000_0666;
 // Small helper units
 // ---------------------------------------------------------------------
 
-/// A channel source that never sends: the `valid` of its output is
-/// constant 0 (a register that stays 0; synthesis removes it). Feeds the
-/// inputs that have no producer yet.
-#[derive(Trace)]
-pub struct Idle<T: Transaction + Value> {
-    /// Always 0.
-    pub off: Reg<Bit>,
-    /// Never sent; gives the output data a driver.
-    pub v: Reg<T>,
-}
-
-impl<T: Transaction + Value> Default for Idle<T> {
-    fn default() -> Self {
-        Idle {
-            off: Reg::default(),
-            v: Reg::default(),
-        }
-    }
-}
-
-#[lower]
-impl<T: Transaction + Value> Unit<(), Tx<T>> for Idle<T> {
-    async fn run(&mut self, _i: (), out: Tx<T>) {
-        loop {
-            DefaultClock::rising().await;
-            if self.off.get().to_bool() {
-                out.send(self.v.get());
-            }
-        }
-    }
-}
-
-/// A channel sink that takes everything: `ready` constant 1. Ends the
-/// outputs that have no consumer yet.
-#[derive(Trace)]
-pub struct Drain<T> {
-    _t: PhantomData<T>,
-}
-
-impl<T> Default for Drain<T> {
-    fn default() -> Self {
-        Drain { _t: PhantomData }
-    }
-}
-
-#[lower]
-impl<T: Transaction + Value> Unit<Rx<T>, ()> for Drain<T> {
-    async fn run(&mut self, inp: Rx<T>, _o: ()) {
-        loop {
-            DefaultClock::rising().await;
-            let _ = inp.recv();
-        }
-    }
-}
+pub use crate::clocked_helpers::{Drain, Idle};
 
 // ---------------------------------------------------------------------
 // Synchronisation sources
@@ -437,100 +373,6 @@ impl<const SYNCED: bool> SyncSource for Fixed<SYNCED> {}
 // Phase B: the client-side discipline (`WithClient`)
 // ---------------------------------------------------------------------
 
-/// Selected fan-out: one `Selected` in, the same to two consumers. Takes
-/// an element only when both outputs have room and sends it to both in
-/// that cycle (no element is duplicated or lost; a stalled consumer stalls
-/// the producer).
-#[derive(Trace, Default)]
-pub struct ForkSelected {}
-
-#[lower]
-impl Unit<Rx<Selected>, (Tx<Selected>, Tx<Selected>)> for ForkSelected {
-    async fn run(&mut self, inp: Rx<Selected>, (a, b): (Tx<Selected>, Tx<Selected>)) {
-        loop {
-            DefaultClock::rising().await;
-            let go = Bit::from(inp.peek().is_some()) & a.ready() & b.ready();
-            let v = inp.head();
-            let _ = inp.recv_if(go);
-            if go.to_bool() {
-                a.send(v);
-                b.send(v);
-            }
-        }
-    }
-}
-
-/// Glue of [`ClientSync`]: the 32.32 time (`time >> 32`, registered: one
-/// cycle late, irrelevant for the ageing it is used for) for the
-/// selection's `now`, and the one Reference ID of the sync state on both
-/// of the server's `ref_id` / `ref_id6` (RFC 5905: the reference id names
-/// the system peer, whatever the family of the request).
-#[derive(Trace, Default)]
-pub struct ClientGlue {
-    pub now_r: Reg<U<64>>,
-}
-
-#[lower]
-impl Unit<(In<U<96>>, In<U<32>>), (Out<U<64>>, Out<U<32>>, Out<U<32>>)> for ClientGlue {
-    async fn run(
-        &mut self,
-        (time, ref_in): (In<U<96>>, In<U<32>>),
-        (now, ref_id, ref_id6): (Out<U<64>>, Out<U<32>>, Out<U<32>>),
-    ) {
-        loop {
-            DefaultClock::rising().await;
-            now.set(self.now_r.get());
-            ref_id.set(ref_in.get());
-            ref_id6.set(ref_in.get());
-            self.now_r.set(time.get().slice::<32, 64>());
-        }
-    }
-}
-
-/// Phase B sync source (`WithClient`): `samples`/`miss` (from the NTP
-/// client, T4.2) -> `ClockFilter` -> `Selection` -> fork -> { `Servo` ->
-/// `trim`, `step`, `step_en` of the clock; `SyncState` -> `synced`,
-/// `stratum`, `ref_id` (= `ref_id6`), `ref_ts`, `root_delay`,
-/// `root_disp` of the server }. The servo's `synced` is the sync state's
-/// `servo_synced`. `peer_ref0..3` are the reference ids of the
-/// configuration's upstream slots, computed at synthesis
-/// (`refid_ipv4`/`refid_ipv6` of `ConfigSet::UPSTREAM[i]`). Every link is a
-/// registered channel or a register-driven wire (filter, selection, servo
-/// and sync state have registered outputs, their headers).
-///
-/// In `ArtyCoreClient` (`top_client.rs`) `samples`/`miss` come from the
-/// NTP client. In [`ArtyCore`] they are fed by [`Idle`] units: the filter
-/// never gets a sample, the selection never runs, the servo keeps trim 0
-/// and the state stays unsynchronised (stratum 16), i.e. the same
-/// behaviour as [`Standalone`].
-#[derive(Trace)]
-pub struct ClientSync<C: ConfigSet> {
-    pub filter: ClockFilter,
-    pub selection: Selection,
-    pub fork: ForkSelected,
-    pub servo: Servo,
-    pub state: SyncState,
-    pub glue: ClientGlue,
-    _c: PhantomData<C>,
-}
-
-impl<C: ConfigSet> Default for ClientSync<C> {
-    fn default() -> Self {
-        ClientSync {
-            filter: Default::default(),
-            selection: Default::default(),
-            fork: Default::default(),
-            servo: Default::default(),
-            state: Default::default(),
-            glue: Default::default(),
-            _c: PhantomData,
-        }
-    }
-}
-
-/// Number of enabled upstream slots of `C` (`UPSTREAM[i].2`, the
-/// `up<i>_en` wires of `config`): the selection's `n_en` (start-up
-/// majority, security finding F4).
 pub const fn n_enabled<C: ConfigSet>() -> u8 {
     let mut n = 0;
     let mut i = 0;
@@ -553,96 +395,7 @@ pub const fn peer_ref<C: ConfigSet>(i: usize) -> u32 {
     }
 }
 
-#[lower]
-impl<C: ConfigSet>
-    Unit<
-        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
-        (
-            Out<Bit>,
-            Out<U<8>>,
-            Out<U<32>>,
-            Out<U<32>>,
-            Out<U<64>>,
-            Out<U<32>>,
-            Out<U<32>>,
-            Out<U<32>>,
-            Out<U<96>>,
-            Out<Bit>,
-        ),
-    > for ClientSync<C>
-{
-    async fn run(
-        &mut self,
-        (time, precision, poll_log2, samples, miss): (
-            In<U<96>>,
-            In<U<8>>,
-            In<U<8>>,
-            Rx<Sample>,
-            Rx<U<2>>,
-        ),
-        (synced, stratum, ref_id, ref_id6, ref_ts, root_delay, root_disp, trim, step, step_en): (
-            Out<Bit>,
-            Out<U<8>>,
-            Out<U<32>>,
-            Out<U<32>>,
-            Out<U<64>>,
-            Out<U<32>>,
-            Out<U<32>>,
-            Out<U<32>>,
-            Out<U<96>>,
-            Out<Bit>,
-        ),
-    ) {
-        let (st_tx, st_rx) = chan::<PeerStat, DefaultClock>();
-        let (sel_tx, sel_rx) = chan::<Selected, DefaultClock>();
-        let (sv_tx, sv_rx) = chan::<Selected, DefaultClock>();
-        let (ss_tx, ss_rx) = chan::<Selected, DefaultClock>();
-        let (now_o, now) = signal::<U<64>, DefaultClock>();
-        let (ref_o, ref_i) = signal::<U<32>, DefaultClock>();
-        let (state_o, _state) = signal::<U<3>, DefaultClock>();
-        let (ssync_o, ssync) = signal::<Bit, DefaultClock>();
-        let (leap_o, _leap) = signal::<U<2>, DefaultClock>();
-        let time_b = time.clone();
-        let time_c = time.clone();
-        join2(
-            join2(
-                join2(
-                    self.filter.run((samples, miss), st_tx),
-                    self.selection.run(
-                        (st_rx, now, tie(U::<3>::new(n_enabled::<C>() as u128))),
-                        sel_tx,
-                    ),
-                ),
-                join2(
-                    self.fork.run(sel_rx, (sv_tx, ss_tx)),
-                    self.glue.run((time, ref_i), (now_o, ref_id, ref_id6)),
-                ),
-            ),
-            join2(
-                self.servo.run(
-                    (sv_rx, poll_log2, time_b),
-                    (trim, step, step_en, state_o, ssync_o),
-                ),
-                self.state.run(
-                    (
-                        ss_rx,
-                        time_c,
-                        ssync,
-                        precision,
-                        tie(U::<32>::new(peer_ref::<C>(0) as u128)),
-                        tie(U::<32>::new(peer_ref::<C>(1) as u128)),
-                        tie(U::<32>::new(peer_ref::<C>(2) as u128)),
-                        tie(U::<32>::new(peer_ref::<C>(3) as u128)),
-                    ),
-                    (
-                        synced, stratum, ref_o, ref_ts, root_delay, root_disp, leap_o,
-                    ),
-                ),
-            ),
-        )
-        .await;
-    }
-}
+pub use crate::client_sync::{ClientGlue, ClientSync, ForkSelected};
 impl<C: ConfigSet> SyncSource for ClientSync<C> {}
 
 /// The stratum-2 board build (task T1.14): `Board` addresses, the server
@@ -652,6 +405,41 @@ impl<C: ConfigSet> SyncSource for ClientSync<C> {}
 pub type ArtyBoardWithClient = ArtyTopOf<
     crate::phy_init::Board,
     crate::top_client::ArtyCoreClient<
+        ClkRx,
+        ClkTx,
+        crate::config::Board,
+        crate::clock::DisciplinedClock,
+    >,
+>;
+
+/// Stratum-2 board with 32-bit receive CDC and transmit frame store.
+/// The protocol engines still use their byte interfaces (not gigabit ready).
+pub type ArtyBoardWithClient32 = ArtyTopOf<
+    crate::phy_init::Board,
+    crate::top_client::ArtyCoreClient<
+        ClkRx,
+        ClkTx,
+        crate::config::Board,
+        crate::clock::DisciplinedClock,
+        crate::network_transport32::WordNetwork32,
+    >,
+>;
+
+/// Native UDP/checksum engines with byte IP/NTP compatibility boundaries.
+pub type ArtyBoardWithClientUdp32 = ArtyTopOf<
+    crate::phy_init::Board,
+    crate::top_client::ArtyCoreClient<
+        ClkRx,
+        ClkTx,
+        crate::config::Board,
+        crate::clock::DisciplinedClock,
+        crate::network_transport32::WordUdpNetwork32,
+    >,
+>;
+/// Native32 Ethernet/IP/UDP/NTP data path, with MII boundary conversion.
+pub type ArtyBoardNative32 = ArtyTopOf<
+    crate::phy_init::Board,
+    crate::top_native32::ArtyCoreClientNative32<
         ClkRx,
         ClkTx,
         crate::config::Board,
@@ -1120,17 +908,25 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> TopCore<R, T> for ArtyCore
 /// (`Out<Bit, ClkTx>`), `phy_rstn`, `mdc`, `mdio_o`, `mdio_oe`, `link_up`,
 /// `id_ok`, `phy_ready` (`Out<Bit>`, `clk_sys`) out. `txd`/`tx_en` come
 /// straight from `mii_tx`'s registers (IOB-packable); `rxd`/`rx_dv`/`rx_er`
-/// go straight into `mii_rx`. The netlist adds the clock inputs `clk`
+/// use dedicated input capture in the board build. The netlist adds `clk`
 /// (`clk_sys`), `clk_rx`, `clk_tx` and `rst`.
 #[derive(Trace)]
-pub struct ArtyTopG<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>> {
-    pub mii_rx: MiiRxG<R>,
+pub struct ArtyTopG<
+    R: Clock,
+    T: Clock,
+    P: PhyTiming,
+    K: TopCore<R, T>,
+    const CAPTURE_PINS: bool = false,
+> {
+    pub mii_rx: MiiRxG<R, CAPTURE_PINS>,
     pub mii_tx: MiiTxG<T>,
     pub phy: PhyInit<P>,
     pub core: K,
 }
 
-impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>> Default for ArtyTopG<R, T, P, K> {
+impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: bool> Default
+    for ArtyTopG<R, T, P, K, CAPTURE_PINS>
+{
     fn default() -> Self {
         ArtyTopG {
             mii_rx: Default::default(),
@@ -1143,7 +939,7 @@ impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>> Default for ArtyTopG<R,
 
 /// The top at the board's MII clocks `ClkRx`/`ClkTx`; [`ArtyTopG`] takes
 /// them as parameters (the pin-level tests simulate the real 25 MHz ratio).
-pub type ArtyTopOf<P, K> = ArtyTopG<ClkRx, ClkTx, P, K>;
+pub type ArtyTopOf<P, K> = ArtyTopG<ClkRx, ClkTx, P, K, true>;
 
 /// The server-only top: core [`ArtyCore`] with configuration `C` and
 /// synchronisation source `S` (Phase A; the system tests of `top.rs`).
@@ -1157,7 +953,7 @@ pub type ArtyTopClk<R, T, C, S, P> = ArtyTopG<R, T, P, ArtyCore<R, T, C, S>>;
 pub type ArtyBoard = ArtyTop<crate::config::Board, Standalone, crate::phy_init::Board>;
 
 #[lower]
-impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>>
+impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: bool>
     Unit<
         (In<U<4>, R>, In<Bit, R>, In<Bit, R>, In<Bit>),
         (
@@ -1171,7 +967,7 @@ impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>>
             Out<Bit>,
             Out<Bit>,
         ),
-    > for ArtyTopG<R, T, P, K>
+    > for ArtyTopG<R, T, P, K, CAPTURE_PINS>
 {
     async fn run(
         &mut self,
@@ -1258,3 +1054,16 @@ pub fn fix_rst_clash(v: &str) -> String {
     );
     out
 }
+
+/// Three clock islands: time100, native network50, discipline25MHz.
+pub type ArtyBoardSplit32Of<C> = ArtyTopOf<
+    crate::phy_init::Board,
+    crate::top_split32::ArtyCoreSplit32<
+        ClkRx,
+        ClkTx,
+        C,
+        crate::clock::MaskedPipelinedClock,
+    >,
+>;
+
+pub type ArtyBoardSplit32 = ArtyBoardSplit32Of<crate::config::Board>;

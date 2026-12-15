@@ -1,0 +1,74 @@
+NTP NATIF32 : HORODATAGE100 / RESEAU50 / DISCIPLINE25
+
+RESULTAT DU PLACEMENT-ROUTAGE
+La separation des domaines est fonctionnelle, mais ce routage ne valide pas tous les objectifs 100/50/25MHz. Les domaines en FAIL restent a corriger.
+
+Reseau32bits : cible50MHz, Fmax47.50MHz, FAIL, marge-1.053ns
+Horodatage/compteur/PHY : cible100MHz, Fmax100.90MHz, PASS, marge+0.089ns
+MII RX : cible25MHz, Fmax134.44MHz, PASS, marge+32.562ns
+Filtre/selection/servo : cible25MHz, Fmax32.54MHz, PASS, marge+9.269ns
+MII TX : cible25MHz, Fmax133.51MHz, PASS, marge+32.510ns
+Tous les objectifs : False.
+Routage termine : ['34', '1717503', '0', '0', '0'], aucune sur-utilisation ni erreur
+d'architecture. FF principales seulement ; aucun melange CK/CE/SR par slice.
+Repertoire natif : /home/jc/glaucide-fpga-split32-balanced, seed2.
+RTL SHA256 : cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c.
+
+CHEMINS RESTANT EN ECHEC
+core.a4p_chan.clk: core.ipv4_rx.prefix.inp_valid[0], core.v4p_chan.head_v[0] -> core.ipv4_rx.h_chan.tx_data[33]
+
+RESSOURCES
+50054LUT (48246 logiques +1808 memoire distribuee),42095FF,
+5BRAM36,12DSP,766CARRY4 avant empaquetage.
+Cible : xc7a100tcsg324-1, Arty A7-100T.
+Les variantes de placement gardent les memes ports, parametres et logique.
+
+ARCHITECTURE ET CORRECTIONS
+Les trois horloges internes viennent reellement du meme MMCM, a phase zero.
+Le compteur et la capture SFD restent a100MHz ; Ethernet/IP/UDP/NTP et les
+controles ARP/ICMP sont a50MHz ; filtre, selection, servo et etat NTP a25MHz.
+Mesures, temps96bits, commandes et etat traversent des FIFO CDC explicites.
+Les sauts sont des evenements appliques une seule fois dans le domaine rapide.
+Le compteur prepare clamp et increment dans deux registres. Les ticks et les
+sauts gardent leur fonctionnement initial ; les commandes de frequence sont
+retardees de20ns (ecart de phase transitoire au plus20ps pour -500 a+500ppm).
+L'addition96bits utilise des sommes32bits et des retenues precalculees.
+Le compteur Weyl du limiteur utilise aussi les chaines de retenue dediees.
+Le client lit T1 du pair pendant la reception avant ses soustractions.
+La fin du checksum UDP4/6 est coupee en somme, premier pliage et correction.
+Ces trois cycles sont inclus dans la calibration : Net50 IPv4=1.815us,
+IPv6=1.915us ; variante native100 IPv4=1.265us et IPv6=1.315us.
+Le PHY prepare sa fin de diviseur un cycle avant : periode MDC inchangee.
+Les corps des moteurs sont partages via net50/sync25 et des types de canaux
+par horloge ; les variantes historiques restent disponibles.
+
+VALIDATION
+626 tests passent, zero echec, un ignore (66 resultats d'executables/tests).
+8192 requetes IPv4,8192 IPv6,8192 mixtes offertes a1Gb/s :24576 reponses,
+sans perte ni doublon, controles CRC/IP/UDP et debit. Horloges reelles du
+simulateur : temps100, reseau50, discipline25MHz.
+MII25, huit phases : T1 - SFD -24.9..+10.0ns ; T3 - SFD -24.9..+10.2ns.
+Les fenetres historiques n'ont pas ete elargies.
+Compteur :20000 cycles contre modele,50000 additions96bits et cas limites,
+5000 cycles Verilog genere ; evenements de saut uniques, aucun tick perdu.
+Elaboration du coeur et de l'enveloppe MMCM :PASS ; contrats0 erreur,21 avertissements.
+Les six delais entre domaines internes sont compares aux budgets10/20ns de
+leurs horloges liees ; voir physical_metrics.json. Aucune fausse exception
+asynchrone n'est ajoutee entre les horloges MMCM dans le XDC Vivado.
+
+LIMITES ET REPRODUCTION
+nextpnr-xilinx est experimental : coeur seul, sans signoff Vivado hold/IO/MMCM
+ou multicorner de la vraie carte. Les entrees50/25MHz de core.xdc sont
+virtuelles ; la carte utilise le MMCM, pas ces broches supplementaires.
+Le DP83848 reste10/100. Un MAC/PHY gigabit demandera son propre routage IO et
+une nouvelle calibration ; les tests1Gb/s valident le debit interne NTP.
+Commande : top_gen --with-client --native32 --split-clocks.
+REPRODUCTION.txt, source_snapshot, source_identity.json, fpga_changes.patch,
+physical_metrics.json et les journaux identifient les sources et le routage.
+Un extrait autonome est versionne dans docs/reports/split32/ du depot ;
+les grandes netlists et les archives source_snapshot restent locales.
+REFERENCES.txt : inspirations architecturales ; aucun RTL tiers copie.
+Les essais et leurs identites RTL sont conserves dans attempts.csv et les
+repertoires attempt*/. La selection tardive du saut a ete retiree apres
+regression du domaine rapide ; frozen_late/ conserve cette experience.
+Ne pas combiner les frequences de plusieurs placements.

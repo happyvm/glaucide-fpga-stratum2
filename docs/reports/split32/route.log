@@ -1,0 +1,1556 @@
+
+
+Info: Annotating ports with timing budgets for target frequency 100.00 MHz
+Info: Checksum: 0x240f1c9a
+
+Info: Device utilisation:
+Info: 	          SLICE_LUTX: 56190/126800    44%
+Info: 	           SLICE_FFX: 42095/126800    33%
+Info: 	              CARRY4:   784/15850     4%
+Info: 	          PSEUDO_GND:     1/30932     0%
+Info: 	          PSEUDO_VCC:     1/30932     0%
+Info: 	               HARD0:     0/ 2376     0%
+Info: 	            RAMB18E1:     0/  270     0%
+Info: 	            FIFO18E1:     0/  135     0%
+Info: 	        RAMBFIFO36E1:     0/  135     0%
+Info: 	            RAMB36E1:     5/  135     3%
+Info: 	             DSP48E1:    12/  240     5%
+Info: 	                 PAD:    25/  630     3%
+Info: 	       IOB33M_OUTBUF:     0/  144     0%
+Info: 	       IOB33S_OUTBUF:     0/  144     0%
+Info: 	        IOB33_OUTBUF:    12/  300     4%
+Info: 	     IOB33M_INBUF_EN:     0/  144     0%
+Info: 	     IOB33S_INBUF_EN:     0/  144     0%
+Info: 	      IOB33_INBUF_EN:    13/  300     4%
+Info: 	IOB33M_TERM_OVERRIDE:     0/  144     0%
+Info: 	IOB33S_TERM_OVERRIDE:     0/  144     0%
+Info: 	 IOB33_TERM_OVERRIDE:     0/  300     0%
+Info: 	       PULL_OR_KEEP1:     0/  588     0%
+Info: 	            IDELAYE2:     0/  300     0%
+Info: 	        OLOGICE3_TFF:     0/  300     0%
+Info: 	      OLOGICE3_OUTFF:     0/  300     0%
+Info: 	       OLOGICE3_MISR:     0/  300     0%
+Info: 	           OSERDESE2:     0/  300     0%
+Info: 	        ILOGICE3_IFF:     0/  300     0%
+Info: 	ILOGICE3_ZHOLD_DELAY:     0/  300     0%
+Info: 	           ISERDESE2:     0/  300     0%
+Info: 	                BUFR:     0/   24     0%
+Info: 	               BUFIO:     0/   24     0%
+Info: 	          IDELAYCTRL:     0/    6     0%
+Info: 	            BUFGCTRL:     5/   32    15%
+Info: 	            PCIE_2_1:     0/    1     0%
+Info: 	               BSCAN:     0/    4     0%
+Info: 	                BUFG:     0/   32     0%
+Info: 	              BUFHCE:     0/   96     0%
+Info: 	            DCIRESET:     0/    1     0%
+Info: 	            DNA_PORT:     0/    1     0%
+Info: 	           EFUSE_USR:     0/    1     0%
+Info: 	           FRAME_ECC:     0/    1     0%
+Info: 	       GTPE2_CHANNEL:     0/    8     0%
+Info: 	        GTPE2_COMMON:     0/    2     0%
+Info: 	         IBUFDS_GTE2:     0/    4     0%
+Info: 	                ICAP:     0/    2     0%
+Info: 	            INVERTER:     0/  144     0%
+Info: 	          MMCME2_ADV:     0/    6     0%
+Info: 	        OLOGICE2_TFF:     0/  300     0%
+Info: 	      OLOGICE2_OUTFF:     0/  300     0%
+Info: 	           PLLE2_ADV:     0/    6     0%
+Info: 	           SELMUX2_1:     0/48750     0%
+Info: 	             STARTUP:     0/    1     0%
+Info: 	          USR_ACCESS:     0/    1     0%
+Info: 	              BUFFER:     0/   42     0%
+Info: 	        ILOGICE2_IFF:     0/  300     0%
+Info: 	       OLOGICE2_MISR:     0/  300     0%
+
+Info: constraining clock net 'core.clk' to 100.00 MHz
+Info: constraining clock net 'core.a4p_chan.clk' to 50.00 MHz
+Info: constraining clock net 'core.clk_sync' to 25.00 MHz
+Info: constraining clock net 'core.clk_rx' to 25.00 MHz
+Info: constraining clock net 'core.clk_tx' to 25.00 MHz
+Info: Routing global clocks...
+Info:     routing clock 'core.a4p_chan.clk'
+Info:     routing clock 'core.clk'
+Info:     routing clock 'core.clk_rx'
+Info:     routing clock 'core.clk_sync'
+Info:     routing clock 'core.clk_tx'
+Info: Running router2...
+Info: Setting up routing resources...
+Info: Running main router loop...
+Info:     iter=1 wires=1650742 overused=74799 overuse=78101 archfail=NA
+Info:     iter=2 wires=1711715 overused=3793 overuse=3794 archfail=NA
+Info:     iter=3 wires=1715732 overused=525 overuse=525 archfail=NA
+Info:     iter=4 wires=1716466 overused=236 overuse=236 archfail=NA
+Info:     iter=5 wires=1716790 overused=147 overuse=147 archfail=NA
+Info:     iter=6 wires=1717034 overused=103 overuse=103 archfail=NA
+Info:     iter=7 wires=1717169 overused=75 overuse=75 archfail=NA
+Info:     iter=8 wires=1717273 overused=54 overuse=54 archfail=NA
+Info:     iter=9 wires=1717276 overused=42 overuse=42 archfail=NA
+Info:     iter=10 wires=1717335 overused=38 overuse=38 archfail=NA
+Info:     iter=11 wires=1717367 overused=29 overuse=29 archfail=NA
+Info:     iter=12 wires=1717427 overused=21 overuse=21 archfail=NA
+Info:     iter=13 wires=1717446 overused=15 overuse=15 archfail=NA
+Info:     iter=14 wires=1717459 overused=9 overuse=9 archfail=NA
+Info:     iter=15 wires=1717457 overused=6 overuse=6 archfail=NA
+Info:     iter=16 wires=1717469 overused=5 overuse=5 archfail=NA
+Info:     iter=17 wires=1717479 overused=5 overuse=5 archfail=NA
+Info:     iter=18 wires=1717477 overused=5 overuse=5 archfail=NA
+Info:     iter=19 wires=1717472 overused=3 overuse=3 archfail=NA
+Info:     iter=20 wires=1717482 overused=4 overuse=4 archfail=NA
+Info:     iter=21 wires=1717483 overused=2 overuse=2 archfail=NA
+Info:     iter=22 wires=1717485 overused=3 overuse=3 archfail=NA
+Info:     iter=23 wires=1717490 overused=3 overuse=3 archfail=NA
+Info:     iter=24 wires=1717499 overused=4 overuse=4 archfail=NA
+Info:     iter=25 wires=1717493 overused=3 overuse=3 archfail=NA
+Info:     iter=26 wires=1717500 overused=1 overuse=1 archfail=NA
+Info:     iter=27 wires=1717501 overused=1 overuse=1 archfail=NA
+Info:     iter=28 wires=1717501 overused=2 overuse=2 archfail=NA
+Info:     iter=29 wires=1717502 overused=2 overuse=2 archfail=NA
+Info:     iter=30 wires=1717503 overused=2 overuse=2 archfail=NA
+Info:     iter=31 wires=1717499 overused=2 overuse=2 archfail=NA
+Info:     iter=32 wires=1717504 overused=1 overuse=1 archfail=NA
+Info:     iter=33 wires=1717506 overused=1 overuse=1 archfail=NA
+Info:     iter=34 wires=1717503 overused=0 overuse=0 archfail=0
+Info: 1000 slowest nets by runtime:
+                                                                         $PACKER_GND_NET  36725 15106.9ms
+                                                                       core.a4p_chan.rst  17208 8856.9ms
+                                                              $abc$1718428$aiger$o163886     96 3016.4ms
+                                                    core.sync.engine.selection.prev_p[1]    398 2804.7ms
+                                                        core.sync.engine.selection.ia[1]    318 2726.2ms
+                $techmap1778230$auto$abc_ops_reintegrate.cc:772:reintegrate$1728817.A[2]    661 2469.3ms
+                                                               core.ipv6_rx.mu.inp_valid    390 2285.8ms
+                                                    core.sync.engine.selection.prev_p[0]    398 2251.7ms
+                                                          core.udp6_rx.native.core.st[0]    394 1944.8ms
+                                                               $abc$1718428$aiger$o27215    393 1932.3ms
+                                       $techmap1736196$abc$1718428$lut$aiger$o44939.A[2]    406 1772.5ms
+                $techmap1767926$auto$abc_ops_reintegrate.cc:772:reintegrate$1718556.A[2]    193 1597.4ms
+                                                                    core.u6m_chan.head_v    390 1526.0ms
+                                                              $abc$1718428$aiger$o123182    385 1493.1ms
+                                      $techmap1744593$abc$1718428$lut$aiger$o142026.A[1]    322 1466.9ms
+                                                        core.sync.engine.selection.ia[0]    317 1423.0ms
+                                                              $abc$1718428$aiger$o161412    314 1406.0ms
+                $techmap1773805$auto$abc_ops_reintegrate.cc:772:reintegrate$1724400.A[2]    386 1346.8ms
+                $techmap1768401$auto$abc_ops_reintegrate.cc:772:reintegrate$1719030.A[1]    315 1317.7ms
+                                                              $abc$1718428$aiger$o115524    405 1295.0ms
+                                                              $abc$1718428$aiger$o100001    384 1291.6ms
+                                      $techmap1750274$abc$1718428$lut$aiger$o148996.A[2]    334 1272.3ms
+                                                              core.udp6_rx.m_chan.head_v    389 1269.9ms
+                                                               $abc$1718428$aiger$o27211    393 1263.9ms
+                                                                      core.udp6_tx.st[0]    302 1251.2ms
+                                                           core.sync.engine.filter.cp[0]   1140 1249.8ms
+                                                                     core.rm_chan.head_v    328 1240.0ms
+                                                              core.ipv6_rx.i_chan.head_v    335 1229.4ms
+                                                                         $PACKER_VCC_NET  21172 1208.5ms
+                $techmap1775955$auto$abc_ops_reintegrate.cc:772:reintegrate$1726559.A[2]    330 1208.4ms
+                $techmap1779179$auto$abc_ops_reintegrate.cc:772:reintegrate$1729843.A[2]    385 1194.9ms
+                $techmap1775571$auto$abc_ops_reintegrate.cc:772:reintegrate$1726175.A[2]    385 1192.8ms
+                                                              $abc$1718428$aiger$o123816    385 1190.0ms
+                                                               $abc$1718428$aiger$o27402    329 1175.4ms
+                $techmap1770721$auto$abc_ops_reintegrate.cc:772:reintegrate$1721257.A[1]    325 1171.8ms
+                                                              $abc$1718428$aiger$o168530    328 1170.1ms
+                                                              $abc$1718428$aiger$o148996    324 1144.2ms
+                                                              $abc$1718428$aiger$o152556    321 1142.4ms
+                                                               $abc$1718428$aiger$o27457    405 1118.2ms
+                $techmap1783620$auto$abc_ops_reintegrate.cc:772:reintegrate$1734393.A[3]    324 1101.6ms
+                $techmap1782983$auto$abc_ops_reintegrate.cc:772:reintegrate$1733747.A[2]    386 1100.4ms
+                                                              $abc$1718428$aiger$o140656    302 1089.0ms
+                                                          core.udp6_rx.native.core.st[1]    394 1085.9ms
+                                                               $abc$1718428$aiger$o27408    329 1079.1ms
+                $techmap1772116$auto$abc_ops_reintegrate.cc:772:reintegrate$1722289.A[1]    323 1062.6ms
+                                                               $abc$1718428$aiger$o27207    393 1038.4ms
+                                                              $abc$1718428$aiger$o142024    324 1032.1ms
+                                                              $abc$1718428$aiger$o143383    321 1030.1ms
+                                                  core.sync.engine.sel_chan.tx_data[492]    367 1028.1ms
+                                 $techmap1755126$abc$1718428$lut$aiger1718427$92211.A[2]    294 1020.4ms
+                                                          core.udp6_rx.native.core.st[2]    394 1020.1ms
+                                                              $abc$1718428$aiger$o150502    321 1018.4ms
+                $techmap1742949$auto$abc_ops_reintegrate.cc:772:reintegrate$1734696.A[2]    394 1017.3ms
+                                                                    core.a6r_chan.head_v    337 1005.2ms
+                $techmap1748787$auto$abc_ops_reintegrate.cc:772:reintegrate$1734765.A[1]    358 994.0ms
+                                                              $abc$1718428$aiger$o134136    322 987.6ms
+                                                          core.udp4_rx.native.core.st[1]    201 987.3ms
+                $techmap1780685$auto$abc_ops_reintegrate.cc:772:reintegrate$1731409.A[2]    330 978.4ms
+                $techmap1776741$auto$abc_ops_reintegrate.cc:772:reintegrate$1727344.A[2]    115 977.3ms
+                                       $techmap1746771$abc$1718428$lut$aiger$o25502.A[3]     98 970.9ms
+                                                               $abc$1718428$aiger$o82951      1 968.9ms
+                                $techmap1738370$abc$1718428$lut$aiger1718427$122565.A[4]     98 954.1ms
+                $techmap1767867$auto$abc_ops_reintegrate.cc:772:reintegrate$1718485.A[2]    387 945.6ms
+                                                      core.sync.engine.fork_rw.inp_valid    371 924.5ms
+                                                               $abc$1718428$aiger$o27966    322 908.8ms
+                                                              $abc$1718428$aiger$o158899    366 907.8ms
+                                                               $abc$1718428$aiger$o27987    209 905.7ms
+                $techmap1783674$auto$abc_ops_reintegrate.cc:772:reintegrate$1734449.A[2]    324 900.3ms
+                                                               $abc$1718428$aiger$o25402    294 897.9ms
+                                $techmap1742979$abc$1718428$lut$aiger1718427$115386.A[0]    190 893.4ms
+                                                                    core.v4m_chan.head_v    116 890.0ms
+                                      $techmap1740401$abc$1718428$lut$aiger$o139194.A[1]    331 882.6ms
+                                                        core.sync.engine.selection.cp[1]    106 879.5ms
+                                                               $abc$1718428$aiger$o27219    393 877.5ms
+                                       $techmap1746772$abc$1718428$lut$aiger$o25481.A[1]    133 877.2ms
+                                                              $abc$1718428$aiger$o160103    314 869.8ms
+                $techmap1767892$auto$abc_ops_reintegrate.cc:772:reintegrate$1718509.A[0]    367 862.8ms
+                                       $techmap1743019$abc$1718428$lut$aiger$o76374.A[0]    230 860.2ms
+                                                              $abc$1718428$aiger$o100280    384 851.5ms
+                                                                      core.udp6_tx.st[2]    300 846.2ms
+                $techmap1776341$auto$abc_ops_reintegrate.cc:772:reintegrate$1726944.A[2]    295 839.7ms
+                                                  core.sync.engine.selection.stats_valid    401 838.6ms
+                                $techmap1736932$abc$1718428$lut$aiger1718427$151120.A[4]     98 835.9ms
+                                                                      core.udp6_tx.st[1]    301 835.8ms
+                                                                  core.udp6_tx.req_valid    586 834.9ms
+                $techmap1769366$auto$abc_ops_reintegrate.cc:772:reintegrate$1719901.A[1]    322 831.5ms
+                $techmap1770134$auto$abc_ops_reintegrate.cc:772:reintegrate$1720759.A[2]    322 827.5ms
+                $techmap1774882$auto$abc_ops_reintegrate.cc:772:reintegrate$1725480.A[2]    193 826.4ms
+                                $techmap1738370$abc$1718428$lut$aiger1718427$122565.A[5]     98 824.1ms
+                                                                  core.demux6.meta_valid    388 818.5ms
+                                                               $abc$1718428$aiger$o25438    329 816.4ms
+                                                           core.sync.engine.filter.cp[1]   1140 812.7ms
+                                                               $abc$1718428$aiger$o28066    384 810.7ms
+                                                              $abc$1718428$aiger$o135779    385 799.5ms
+                                $techmap1736179$abc$1718428$lut$aiger1718427$117849.A[3]    448 787.1ms
+                $techmap1773806$auto$abc_ops_reintegrate.cc:772:reintegrate$1724401.A[0]    202 780.2ms
+                                                               core.sync.samples.rbin[2]    342 768.7ms
+                                                               $abc$1718428$aiger$o26596    384 761.2ms
+                                                                    core.v6m_chan.head_v    116 761.2ms
+                                $techmap1745648$abc$1718428$lut$aiger1718427$132036.A[1]    100 757.1ms
+                $techmap1742949$auto$abc_ops_reintegrate.cc:772:reintegrate$1734696.A[3]    224 746.2ms
+                $techmap1767928$auto$abc_ops_reintegrate.cc:772:reintegrate$1718558.A[2]    193 745.9ms
+                $techmap1781920$auto$abc_ops_reintegrate.cc:772:reintegrate$1732686.A[0]     98 743.2ms
+                                $techmap1741480$abc$1718428$lut$aiger1718427$105341.A[1]    177 743.2ms
+                $techmap1769461$auto$abc_ops_reintegrate.cc:772:reintegrate$1720501.A[2]    321 741.0ms
+                                                                 core.sync.a_chan.head_v    342 733.2ms
+                                $techmap1736932$abc$1718428$lut$aiger1718427$151120.A[5]     98 732.0ms
+                                                              $abc$1718428$aiger$o113569    140 720.4ms
+                                                              $abc$1718428$aiger$o145769    322 717.4ms
+                $techmap1778488$auto$abc_ops_reintegrate.cc:772:reintegrate$1729106.A[2]    177 717.3ms
+                                                               $abc$1718428$aiger$o28060    384 715.4ms
+                                                          core.sync.status_cross.wbin[0]    344 714.6ms
+                                                               $abc$1718428$aiger$o26599    384 708.7ms
+                $techmap1777331$auto$abc_ops_reintegrate.cc:772:reintegrate$1727899.A[2]     49 698.0ms
+                                                          core.udp4_rx.native.core.st[2]    201 697.8ms
+                                                              $abc$1718428$aiger$o133849     97 688.1ms
+                                                              $abc$1718428$aiger$o156348    192 682.7ms
+                                                         core.sync.engine.ss_chan.head_v    305 679.7ms
+                                                                    core.i6m_chan.head_v    457 677.8ms
+                $techmap1772115$auto$abc_ops_reintegrate.cc:772:reintegrate$1723308.A[2]    128 670.9ms
+                                                              $abc$1718428$aiger$o162620    366 661.4ms
+                $techmap1751677$auto$abc_ops_reintegrate.cc:772:reintegrate$1722792.A[2]     97 657.5ms
+                                                              $abc$1718428$aiger$o132593    322 647.7ms
+                $techmap1767840$auto$abc_ops_reintegrate.cc:772:reintegrate$1718436.A[2]    303 642.9ms
+                $techmap1768740$auto$abc_ops_reintegrate.cc:772:reintegrate$1719367.A[4]    223 638.5ms
+                                                               $abc$1718428$aiger$o25432    329 633.7ms
+                                       $techmap1747274$abc$1718428$lut$aiger$o24378.A[2]    335 626.7ms
+                                                        core.sync.engine.selection.cp[0]    106 620.1ms
+                $techmap1782698$auto$abc_ops_reintegrate.cc:772:reintegrate$1733462.A[2]    210 614.4ms
+                                                              $abc$1718428$aiger$o110650     97 612.8ms
+                $techmap1782451$auto$abc_ops_reintegrate.cc:772:reintegrate$1733215.A[2]    210 607.3ms
+                                                               $abc$1718428$aiger$o25654    113 606.3ms
+                                $techmap1743813$abc$1718428$lut$aiger1718427$115348.A[2]    336 604.8ms
+                $techmap1777331$auto$abc_ops_reintegrate.cc:772:reintegrate$1727899.A[3]     41 600.9ms
+                                                          core.udp4_rx.native.core.st[0]    201 599.2ms
+                                $techmap1748545$abc$1718428$lut$aiger1718427$132302.A[0]    215 596.3ms
+                $techmap1767882$auto$abc_ops_reintegrate.cc:772:reintegrate$1718499.A[2]    193 592.8ms
+                                                              $abc$1718428$aiger$o121414    334 581.5ms
+                $techmap1767911$auto$abc_ops_reintegrate.cc:772:reintegrate$1718538.A[1]    298 581.1ms
+                                                                  core.icmp6.native.gsol    140 580.5ms
+                $techmap1776853$auto$abc_ops_reintegrate.cc:772:reintegrate$1727456.A[2]    193 577.5ms
+                $techmap1780528$auto$abc_ops_reintegrate.cc:772:reintegrate$1731254.A[1]     62 576.4ms
+                $techmap1768084$auto$abc_ops_reintegrate.cc:772:reintegrate$1718715.A[1]     91 568.5ms
+                $techmap1783823$auto$abc_ops_reintegrate.cc:772:reintegrate$1734625.A[0]    109 564.4ms
+                                                              $abc$1718428$aiger$o123216    201 561.1ms
+                $techmap1738183$auto$abc_ops_reintegrate.cc:772:reintegrate$1731059.A[0]     45 560.7ms
+                                                               core.sync.samples.rbin[3]    340 560.2ms
+                                       $techmap1755556$abc$1718428$lut$aiger$o78367.A[2]    335 559.9ms
+                $techmap1767922$auto$abc_ops_reintegrate.cc:772:reintegrate$1718551.A[0]    445 557.3ms
+                $techmap1775366$auto$abc_ops_reintegrate.cc:772:reintegrate$1725970.A[2]    162 556.6ms
+                                                              $abc$1718428$aiger$o168357    632 555.1ms
+                $techmap1774409$auto$abc_ops_reintegrate.cc:772:reintegrate$1725043.A[2]     74 554.7ms
+                                                              $abc$1718428$aiger$o154668    321 554.0ms
+                                                                         core.fcs.crc[5]     13 553.1ms
+                                                          core.sync.status_cross.rbin[3]    208 551.0ms
+                                                        core.sync.engine.selection.cq[1]     67 547.8ms
+                                                                  core.udp4_tx.req_valid    137 547.1ms
+                                                              $abc$1718428$aiger$o171271    448 547.0ms
+                                                              $abc$1718428$aiger$o120415    334 544.8ms
+                                                               $abc$1718428$aiger$o26362     94 544.0ms
+                                                                           core.uarb6.gr     44 540.0ms
+                                       $techmap1748618$abc$1718428$lut$aiger$o26014.A[2]     55 539.2ms
+                $techmap1767963$auto$abc_ops_reintegrate.cc:772:reintegrate$1718594.A[0]     44 538.8ms
+                                                              core.udp4_rx.m_chan.head_v    196 534.1ms
+                $techmap1769239$auto$abc_ops_reintegrate.cc:772:reintegrate$1720411.A[2]     97 532.0ms
+                                $techmap1741485$abc$1718428$lut$aiger1718427$126728.A[1]     87 526.5ms
+                                                                    core.nbr.learn_ready    184 526.3ms
+                                                              $abc$1718428$aiger$o168348    831 525.7ms
+                                                            core.ipv6_rx.core.head_valid    289 524.7ms
+                                                                    core.u4m_chan.head_v    198 524.2ms
+                                                               $abc$1718428$aiger$o26094    385 523.7ms
+                                                               $abc$1718428$aiger$o27993    209 519.9ms
+                                                              $abc$1718428$aiger$o128845    366 516.1ms
+                                                               core.ipv4_rx.mu.inp_valid    198 511.4ms
+                                                              $abc$1718428$aiger$o168698    198 511.0ms
+                                       $techmap1757354$abc$1718428$lut$aiger$o25048.A[2]     66 509.1ms
+                                      $techmap1752930$abc$1718428$lut$aiger$o101430.A[1]    308 504.2ms
+                $techmap1767839$auto$abc_ops_reintegrate.cc:772:reintegrate$1718433.A[2]     86 501.7ms
+                                                           core.time_network.cdc.rbin[2]    102 501.3ms
+                                                               core.rx_path.data.rbin[1]    314 499.6ms
+                                $techmap1748496$abc$1718428$lut$aiger1718427$113058.A[3]     58 499.3ms
+                $techmap1770005$auto$abc_ops_reintegrate.cc:772:reintegrate$1720630.A[2]     99 494.1ms
+                                                              $abc$1718428$aiger$o101489    294 486.7ms
+                                $techmap1741467$abc$1718428$lut$aiger1718427$126731.A[2]    148 486.0ms
+                                                        core.sync.engine.selection.cq[0]     68 485.9ms
+                                                               core.sync.samples.rbin[1]    340 484.2ms
+                                                       core.sync.engine.selection.nn[63]    134 483.3ms
+                                                                      core.udp4_tx.st[0]    108 479.9ms
+                                                               $abc$1718428$aiger$o26054     50 478.3ms
+                                       $techmap1739468$abc$1718428$lut$aiger$o26570.A[1]     70 477.8ms
+                                                                    core.i4m_chan.head_v    100 475.1ms
+                                                               core.sync.samples.rbin[0]    340 475.0ms
+                                       $techmap1758886$abc$1718428$lut$aiger$o22833.A[1]     53 469.7ms
+                                                              $abc$1718428$aiger$o102850    160 461.7ms
+                                                                  core.demux4.meta_valid    196 461.6ms
+                                                                    core.smp_chan.head_v    345 460.0ms
+                                                                    core.c4m_chan.head_v    118 459.8ms
+                                                              $abc$1718428$aiger$o157558    192 459.4ms
+                $techmap1778268$auto$abc_ops_reintegrate.cc:772:reintegrate$1728886.A[4]    163 459.3ms
+                                                                         core.server.kod     65 454.9ms
+                                                                           core.fcs.held    176 449.8ms
+                                                          core.sync.status_cross.rbin[2]    210 448.1ms
+                $techmap1778263$auto$abc_ops_reintegrate.cc:772:reintegrate$1728881.A[4]    177 447.3ms
+                $techmap1748787$auto$abc_ops_reintegrate.cc:772:reintegrate$1734765.A[0]    270 447.2ms
+                                                              core.arp.native.learn_w[1]     82 445.3ms
+                                                              $abc$1718428$aiger$o122671    176 442.5ms
+                                                               $abc$1718428$aiger$o26240    334 439.4ms
+                                $techmap1737400$abc$1718428$lut$aiger1718427$123845.A[4]     99 438.3ms
+                                                              $abc$1718428$aiger$o140048     52 434.5ms
+                                                          core.sync.status_cross.rbin[0]    208 433.0ms
+                                                               $abc$1718428$aiger$o25733    192 426.6ms
+                $techmap1767951$auto$abc_ops_reintegrate.cc:772:reintegrate$1718582.A[2]     53 424.7ms
+                                                              $abc$1718428$aiger$o144442     97 424.1ms
+                                $techmap1763007$abc$1718428$lut$aiger1718427$119347.A[1]     61 423.3ms
+                $techmap1781111$auto$abc_ops_reintegrate.cc:772:reintegrate$1731867.A[0]     65 423.2ms
+                                       $techmap1739468$abc$1718428$lut$aiger$o26570.A[0]     67 421.9ms
+                                                              $abc$1718428$aiger$o137503     96 421.8ms
+                                                               core.rx_path.data.wbin[2]    524 421.7ms
+                $techmap1780362$auto$abc_ops_reintegrate.cc:772:reintegrate$1731086.A[1]    187 420.9ms
+                                                              $abc$1718428$aiger$o151561     97 419.2ms
+                                $techmap1736631$abc$1718428$lut$aiger1718427$131449.A[2]     53 418.5ms
+                                $techmap1738203$abc$1718428$lut$aiger1718427$162840.A[3]      9 418.4ms
+                                                               $abc$1718428$aiger$o26212    177 418.2ms
+                $techmap1748788$auto$abc_ops_reintegrate.cc:772:reintegrate$1734764.A[0]    107 417.9ms
+                                                         core.eth_rx.classify.head_valid    107 414.9ms
+                $techmap1779114$auto$abc_ops_reintegrate.cc:772:reintegrate$1729778.A[0]    121 414.1ms
+                                 $techmap1737398$abc$1718428$lut$aiger1718427$89871.A[1]     97 413.7ms
+                                       $techmap1756964$abc$1718428$lut$aiger$o27441.A[1]     66 413.6ms
+                                                              $abc$1718428$aiger$o154248    108 413.5ms
+                $techmap1768672$auto$abc_ops_reintegrate.cc:772:reintegrate$1719299.A[1]    110 412.7ms
+                                                                  core.rxf_chan.head[23]     10 409.3ms
+                                                        core.sync.engine.selection.ms[0]     68 401.7ms
+                                                              $abc$1718428$aiger$o136930    192 400.7ms
+                $techmap1767859$auto$abc_ops_reintegrate.cc:772:reintegrate$1718459.A[2]     97 399.8ms
+                                                              $abc$1718428$aiger$o148194    192 397.5ms
+                                                          core.command_receive.inp_ready    163 395.4ms
+                                                              $abc$1718428$aiger$o105467    160 394.2ms
+                                                              $abc$1718428$aiger$o137788    192 393.9ms
+                $techmap1784116$auto$abc_ops_reintegrate.cc:772:reintegrate$1734987.A[0]     81 392.8ms
+                                                          core.sync.status_cross.rbin[1]    208 392.1ms
+                                                              $abc$1718428$aiger$o168349    831 391.0ms
+                                                               core.eth_tx.b_chan.head_v     73 388.3ms
+                                                                    core.a4r_chan.head_v    152 388.1ms
+                $techmap1774575$auto$abc_ops_reintegrate.cc:772:reintegrate$1725174.A[2]     66 387.8ms
+                                                               core.sync.samples.wbin[2]    566 384.5ms
+                                                                      core.udp4_tx.st[1]    107 384.3ms
+                                                               core.rx_path.data.wbin[3]    524 383.7ms
+                                                               core.rx_path.data.rbin[0]    313 383.6ms
+                $techmap1738333$auto$abc_ops_reintegrate.cc:772:reintegrate$1731063.A[1]     49 383.4ms
+                                                               core.rx_path.data.wbin[1]    524 380.9ms
+                                                           core.sync.engine.filter.st[1]     50 380.7ms
+                                                              $abc$1718428$aiger$o106452     90 379.9ms
+                                                             core.raw_stamps_chan.head_v     71 376.3ms
+                                $techmap1736195$abc$1718428$lut$aiger1718427$131096.A[2]     76 376.1ms
+                $techmap1778884$auto$abc_ops_reintegrate.cc:772:reintegrate$1729549.A[3]     50 372.7ms
+                $techmap1768673$auto$abc_ops_reintegrate.cc:772:reintegrate$1719300.A[2]    109 369.6ms
+                                                                 core.sync.e_chan.head_v    119 369.4ms
+                                      $techmap1750306$abc$1718428$lut$aiger$o148841.A[2]    130 368.1ms
+                                                              core.ipv4_rx.i_chan.head_v    102 367.0ms
+                                $techmap1742836$abc$1718428$lut$aiger1718427$115554.A[2]     63 366.0ms
+                                                        core.sync.engine.selection.ms[1]     42 363.7ms
+                                                                 core.sync.g_chan.head_v    203 363.7ms
+                $techmap1777129$auto$abc_ops_reintegrate.cc:772:reintegrate$1727731.A[3]    129 362.5ms
+                $techmap1774147$auto$abc_ops_reintegrate.cc:772:reintegrate$1724779.A[1]    226 361.0ms
+                                       $techmap1748789$abc$1718428$lut$aiger$o25908.A[1]    122 360.8ms
+                                                               core.rx_path.data.rbin[4]    313 359.9ms
+                                 $techmap1757114$abc$1718428$lut$aiger1718427$91102.A[2]     99 357.2ms
+                                                              $abc$1718428$aiger$o165188     52 356.1ms
+                                                               core.rx_path.data.rbin[2]    313 354.3ms
+                                                                    core.fcs_chan.head_v     67 353.8ms
+                                                              core.command_cross.rbin[3]    133 351.5ms
+                                                              $abc$1718428$aiger$o110991    146 351.0ms
+                                                                  core.client.meta_valid     73 350.9ms
+                                                                   core.fcs.stamps_valid     70 349.6ms
+                                                               core.sync.engine.servo.sg     99 349.0ms
+                                                                  core.route.reply_valid     41 344.0ms
+                $techmap1768998$auto$abc_ops_reintegrate.cc:772:reintegrate$1719625.A[2]    113 343.9ms
+                                $techmap1738052$abc$1718428$lut$aiger1718427$163425.A[3]     12 343.8ms
+                $techmap1774728$auto$abc_ops_reintegrate.cc:772:reintegrate$1725329.A[2]     60 343.5ms
+                                                              core.command_cross.rbin[0]    133 341.6ms
+                                                              $abc$1718428$aiger$o102362    310 340.5ms
+                                      $techmap1757812$abc$1718428$lut$aiger$o139260.A[1]     66 337.9ms
+                $techmap1770537$auto$abc_ops_reintegrate.cc:772:reintegrate$1721161.A[1]     99 336.5ms
+                                $techmap1736508$abc$1718428$lut$aiger1718427$156720.A[0]     41 333.0ms
+                                                               core.sync.samples.wbin[3]    564 332.5ms
+                                                              $abc$1718428$aiger$o126180    192 332.4ms
+                                                               core.sync.samples.wbin[1]    564 331.4ms
+                                                              $abc$1718428$aiger$o144978    192 330.6ms
+                $techmap1775156$auto$abc_ops_reintegrate.cc:772:reintegrate$1725761.A[0]     97 329.0ms
+                $techmap1767936$auto$abc_ops_reintegrate.cc:772:reintegrate$1718567.A[0]     43 327.2ms
+                                                               core.sync.samples.wbin[0]    564 327.2ms
+                                                              $abc$1718428$aiger$o126753    192 327.1ms
+                                                          core.sync.status_cross.wbin[3]    344 326.1ms
+                                                              $abc$1718428$aiger$o110639    114 326.0ms
+                                                              $abc$1718428$aiger$o168346    552 326.0ms
+                                                               $abc$1718428$aiger$o26200    177 325.1ms
+                $techmap1767839$auto$abc_ops_reintegrate.cc:772:reintegrate$1718433.A[3]    162 322.8ms
+                                                               $abc$1718428$aiger$o28426     64 322.3ms
+                $techmap1780120$auto$abc_ops_reintegrate.cc:772:reintegrate$1734590.A[0]     50 320.9ms
+                                                               $abc$1718428$aiger$o28017    209 320.2ms
+                                                              $abc$1718428$aiger$o118907     96 319.4ms
+                                                                  core.rxf_chan.head[36]      9 319.4ms
+                                                               core.demux6.payload_valid     46 318.9ms
+                                                              $abc$1718428$aiger$o168699    198 318.3ms
+                $techmap1780360$auto$abc_ops_reintegrate.cc:772:reintegrate$1731084.A[3]     46 318.1ms
+                                $techmap1740716$abc$1718428$lut$aiger1718427$184704.A[3]     56 317.9ms
+                $techmap1738130$auto$abc_ops_reintegrate.cc:772:reintegrate$1731057.A[0]     51 315.9ms
+                                                               core.rx_path.data.wbin[0]    524 315.7ms
+                                                                      core.udp4_tx.oc[2]     41 314.8ms
+                                                            core.command_cross.inp_valid    108 314.5ms
+                                                              $abc$1718428$aiger$o107249     48 313.7ms
+                                $techmap1757353$abc$1718428$lut$aiger1718427$107354.A[2]     65 313.5ms
+                                                               core.rx_path.data.wbin[4]    524 312.8ms
+                                                              $abc$1718428$aiger$o140359    100 312.7ms
+                                                                    core.v4p_chan.head_v     66 311.8ms
+                                                                      core.fcs.inp_valid    176 310.3ms
+                                                               $abc$1718428$aiger$o28011    209 309.9ms
+                                                               core.rx_path.data.rbin[3]    313 309.7ms
+                $techmap1774254$auto$abc_ops_reintegrate.cc:772:reintegrate$1724889.A[4]     75 309.3ms
+                                                              core.arp.native.learn_w[2]     82 305.9ms
+                                                              core.command_cross.wbin[1]    224 303.5ms
+                                                              $abc$1718428$aiger$o111609    114 303.4ms
+                                                           core.time_network.cdc.rbin[1]    100 303.0ms
+                                                               core.rx_path.data.rbin[5]    313 301.7ms
+                                                             core.stamp_rx_cross.rbin[3]     70 300.6ms
+                                                              $abc$1718428$aiger$o104894    192 299.8ms
+                                                              $abc$1718428$aiger$o138813     97 298.7ms
+                $techmap1767918$auto$abc_ops_reintegrate.cc:772:reintegrate$1718545.A[2]     60 296.5ms
+                                                               $abc$1718428$aiger$o25715    113 294.4ms
+                                 $techmap1754544$abc$1718428$lut$aiger1718427$91094.A[2]    110 294.0ms
+                                $techmap1739605$abc$1718428$lut$aiger1718427$116365.A[3]     51 293.3ms
+                                                              core.command_cross.rbin[2]    133 293.2ms
+                                                                       core.entropy.init    226 292.4ms
+                                                              $abc$1718428$aiger$o161148     90 291.1ms
+                                                             core.stamp_rx_cross.wbin[0]    111 289.9ms
+                                                              $abc$1718428$aiger$o115538    552 288.3ms
+                                                                      core.clock.inc[39]    170 288.2ms
+                $techmap1769833$auto$abc_ops_reintegrate.cc:772:reintegrate$1720255.A[2]    109 287.0ms
+                                                              $abc$1718428$aiger$o103785    194 286.8ms
+                $techmap1780430$auto$abc_ops_reintegrate.cc:772:reintegrate$1731153.A[1]     49 285.3ms
+                $techmap1772693$auto$abc_ops_reintegrate.cc:772:reintegrate$1722705.A[1]     67 284.3ms
+                $techmap1783857$auto$abc_ops_reintegrate.cc:772:reintegrate$1734662.A[3]     52 284.3ms
+                $techmap1774146$auto$abc_ops_reintegrate.cc:772:reintegrate$1724778.A[0]     77 283.1ms
+                                                      core.sync.engine.selection.cmb_neg     65 283.1ms
+                $techmap1777095$auto$abc_ops_reintegrate.cc:772:reintegrate$1727698.A[0]    130 282.9ms
+                                                               core.rx_path.egress.qh[2]     68 282.5ms
+                                                              $abc$1718428$aiger$o109863     64 282.2ms
+                                                              $abc$1718428$aiger$o172613    272 277.7ms
+                                                              $abc$1718428$aiger$o156015    112 277.0ms
+                                                                    core.v6p_chan.head_v     50 276.1ms
+                                $techmap1740286$abc$1718428$lut$aiger1718427$101215.A[2]    193 275.9ms
+                                                              $abc$1718428$aiger$o168697    198 274.5ms
+                                                               $abc$1718428$aiger$o10993      2 272.6ms
+                                                              $abc$1718428$aiger$o112436     64 271.9ms
+                                                              core.command_cross.wbin[2]    226 271.2ms
+                $techmap1774410$auto$abc_ops_reintegrate.cc:772:reintegrate$1725044.A[1]     71 270.7ms
+                                                              $abc$1718428$aiger$o142993     98 269.8ms
+                $techmap1779749$auto$abc_ops_reintegrate.cc:772:reintegrate$1730415.A[4]     68 269.5ms
+                                                        core.sync.engine.servo.sel_valid    188 267.6ms
+                                                                    core.c6p_chan.head_v     42 266.7ms
+                                                           core.time_network.cdc.rbin[0]    100 265.5ms
+                                $techmap1747008$abc$1718428$lut$aiger1718427$164095.A[3]     50 265.4ms
+                                                               $abc$1718428$aiger$o27583     64 263.6ms
+                $techmap1772701$auto$abc_ops_reintegrate.cc:772:reintegrate$1723164.A[1]    110 263.6ms
+                                                                         core.fcs.crc[7]     17 262.5ms
+                                                               core.demux4.payload_valid     46 261.6ms
+                                                               $abc$1718428$aiger$o26204    177 261.2ms
+                                $techmap1739882$abc$1718428$lut$aiger1718427$116936.A[2]     49 260.6ms
+                                                               $abc$1718428$aiger$o26265     64 260.3ms
+                                                              $abc$1718428$aiger$o115534    552 260.2ms
+                                                               core.rx_path.data.wbin[5]    524 259.1ms
+                                $techmap1741459$abc$1718428$lut$aiger1718427$106591.A[2]     73 258.3ms
+                                                              core.command_cross.wbin[0]    224 257.3ms
+                                $techmap1736491$abc$1718428$lut$aiger1718427$156655.A[2]     42 256.9ms
+                $techmap1783646$auto$abc_ops_reintegrate.cc:772:reintegrate$1734419.A[2]     59 256.8ms
+                $techmap1773303$auto$abc_ops_reintegrate.cc:772:reintegrate$1723864.A[1]    171 255.1ms
+                                       $techmap1746992$abc$1718428$lut$aiger$o28426.A[4]    121 254.7ms
+                                                                      core.udp4_tx.st[2]    106 254.4ms
+                                                         core.time_network.c_chan.head_v    194 253.1ms
+                                                                     core.client.rd1[63]     66 252.9ms
+                $techmap1780122$auto$abc_ops_reintegrate.cc:772:reintegrate$1730787.A[2]     49 252.0ms
+                                                                       core.udp6_tx.n[4]     68 251.6ms
+                                $techmap1739609$abc$1718428$lut$aiger1718427$117067.A[4]     42 249.7ms
+                                                              $abc$1718428$aiger$o131769    129 249.5ms
+                                                          core.sync.status_cross.wbin[2]    346 248.7ms
+                                                            core.ipv4_rx.core.head_valid    124 247.4ms
+                                                                  core.rxf_chan.head[29]     11 247.0ms
+                                                             core.stamp_rx_cross.rbin[2]     72 246.9ms
+                                                         core.time_network.a_chan.head_v    103 245.4ms
+                                                         core.time_network.c_chan.tail_v    100 243.9ms
+                $techmap1774410$auto$abc_ops_reintegrate.cc:772:reintegrate$1725044.A[2]     42 242.0ms
+                $techmap1783952$auto$abc_ops_reintegrate.cc:772:reintegrate$1734775.A[4]     51 241.5ms
+                                 $techmap1753460$abc$1718428$lut$aiger1718427$72163.A[0]      3 241.3ms
+                                                              $abc$1718428$aiger$o157225    112 238.2ms
+                $techmap1780374$auto$abc_ops_reintegrate.cc:772:reintegrate$1731097.A[0]     71 235.2ms
+                                      $techmap1749408$abc$1718428$lut$aiger$o128181.A[1]     98 232.9ms
+                                                               $abc$1718428$aiger$o25501     51 232.0ms
+                                                              core.command_cross.rbin[1]    134 229.9ms
+                $techmap1783921$auto$abc_ops_reintegrate.cc:772:reintegrate$1734733.A[1]     53 229.7ms
+                                                            core.time_sync.a_chan.head_v     73 229.4ms
+                                                           core.time_network.cdc.rbin[3]    100 229.1ms
+                                                               $abc$1718428$aiger$o26208    177 227.3ms
+                                      $techmap1737253$abc$1718428$lut$aiger$o114588.A[2]     65 226.1ms
+                                                               core.rx_path.data.rbin[7]     77 225.1ms
+                                $techmap1743037$abc$1718428$lut$aiger1718427$115463.A[2]     43 225.1ms
+                                      $techmap1741401$abc$1718428$lut$aiger$o115523.A[0]     43 224.5ms
+                                                                       core.server.hx[1]    125 224.3ms
+                                                          core.sync.status_cross.wbin[1]    344 224.1ms
+                $techmap1776739$auto$abc_ops_reintegrate.cc:772:reintegrate$1727342.A[3]     41 222.9ms
+                                                           core.sync.engine.filter.mb[0]    121 222.0ms
+                $techmap1774146$auto$abc_ops_reintegrate.cc:772:reintegrate$1724778.A[1]     58 221.2ms
+                $techmap1767841$auto$abc_ops_reintegrate.cc:772:reintegrate$1718437.A[2]    101 220.1ms
+                                                            core.time_sync.c_chan.tail_v     68 219.9ms
+                                                               $abc$1718428$aiger$o76661      2 219.1ms
+                $techmap1779114$auto$abc_ops_reintegrate.cc:772:reintegrate$1729778.A[1]     45 219.0ms
+                $techmap1772694$auto$abc_ops_reintegrate.cc:772:reintegrate$1722706.A[1]     64 218.3ms
+                                $techmap1738573$abc$1718428$lut$aiger1718427$106101.A[2]      5 217.9ms
+                                                                    core.u4p_chan.head_v     87 217.5ms
+                                                               $abc$1718428$aiger$o26542     64 217.2ms
+                                                                      core.clock.step_en    255 216.2ms
+                                                           core.sync.engine.filter.jj[1]    117 215.6ms
+                                                              $abc$1718428$aiger$o155727     97 215.6ms
+                                                              $abc$1718428$aiger$o167820     88 215.0ms
+                                                               $abc$1718428$aiger$o26530     64 214.8ms
+                                                           core.sync.engine.filter.jj[0]    119 214.2ms
+                                                               $abc$1718428$aiger$o26884     49 214.1ms
+                                                                         core.fcs.crc[2]     11 213.7ms
+                                 $techmap1744668$abc$1718428$lut$aiger1718427$89267.A[3]     60 213.1ms
+                                                              $abc$1718428$aiger$o119192     96 212.6ms
+                                $techmap1738134$abc$1718428$lut$aiger1718427$163235.A[5]      8 212.0ms
+                $techmap1779698$auto$abc_ops_reintegrate.cc:772:reintegrate$1730365.A[0]     41 210.7ms
+                                                               $abc$1718428$aiger$o67367      4 210.2ms
+                                                              core.time_sync.cdc.rbin[1]     70 209.5ms
+                                      $techmap1765486$abc$1718428$lut$aiger$o163827.A[1]     52 209.5ms
+                                                                       core.udp6_tx.n[3]     72 208.8ms
+                $techmap1775215$auto$abc_ops_reintegrate.cc:772:reintegrate$1725819.A[2]    153 208.6ms
+                                 $techmap1744665$abc$1718428$lut$aiger1718427$89263.A[3]     59 207.6ms
+                $techmap1779115$auto$abc_ops_reintegrate.cc:772:reintegrate$1729779.A[3]     64 207.3ms
+                                                              core.arp.native.learn_w[3]     82 206.4ms
+                                                             core.stamp_rx_cross.wbin[1]    112 206.2ms
+                $techmap1783957$auto$abc_ops_reintegrate.cc:772:reintegrate$1734769.A[2]     42 206.0ms
+                $techmap1774582$auto$abc_ops_reintegrate.cc:772:reintegrate$1725184.A[2]    115 205.9ms
+                                $techmap1738173$abc$1718428$lut$aiger1718427$163173.A[4]      4 205.8ms
+                                                                        core.fcs.crc[25]     12 205.7ms
+                                                                           core.uarb4.gr     41 205.1ms
+                                $techmap1747008$abc$1718428$lut$aiger1718427$164095.A[4]     48 204.8ms
+                                      $techmap1759059$abc$1718428$lut$aiger$o110984.A[1]    145 204.4ms
+                                                              $abc$1718428$aiger$o104607     96 203.1ms
+                                 $techmap1744665$abc$1718428$lut$aiger1718427$89263.A[4]     62 203.1ms
+                                                              $abc$1718428$aiger$o153615     97 201.3ms
+                                                              $abc$1718428$aiger$o112889     92 200.0ms
+                                $techmap1739882$abc$1718428$lut$aiger1718427$116936.A[3]     49 199.8ms
+                $techmap1778883$auto$abc_ops_reintegrate.cc:772:reintegrate$1729546.A[1]     50 199.4ms
+                                                            core.time_sync.c_chan.head_v    130 197.9ms
+                $techmap1774254$auto$abc_ops_reintegrate.cc:772:reintegrate$1724889.A[1]     49 195.9ms
+                                $techmap1736636$abc$1718428$lut$aiger1718427$131451.A[1]     53 195.9ms
+                                      $techmap1749434$abc$1718428$lut$aiger$o142993.A[2]    172 195.8ms
+                                                             core.udp4_tx.ip_req_data[2]     71 195.5ms
+                                                                           phy.pin_ready      1 194.8ms
+                $techmap1769146$auto$abc_ops_reintegrate.cc:772:reintegrate$1719772.A[1]     98 194.5ms
+                $techmap1767898$auto$abc_ops_reintegrate.cc:772:reintegrate$1718516.A[1]    138 193.2ms
+                $techmap1769109$auto$abc_ops_reintegrate.cc:772:reintegrate$1719736.A[2]    108 193.0ms
+                $techmap1778479$auto$abc_ops_reintegrate.cc:772:reintegrate$1729097.A[2]    120 191.6ms
+                $techmap1774332$auto$abc_ops_reintegrate.cc:772:reintegrate$1724966.A[2]     72 191.0ms
+                                                              $abc$1718428$aiger$o117954     80 190.0ms
+                                $techmap1737065$abc$1718428$lut$aiger1718427$160556.A[1]      6 189.8ms
+                                                                  core.ipv4_rx.core.held     42 189.6ms
+                                                                     core.server.hi_x[0]     64 188.4ms
+                                                              core.command_cross.wbin[3]    224 188.0ms
+                                                              $abc$1718428$aiger$o112433     64 187.3ms
+                                                               $abc$1718428$aiger$o83146      1 187.1ms
+                                                              $abc$1718428$aiger$o165940     52 186.5ms
+                                                                       core.server.hx[0]    127 185.8ms
+                                $techmap1736191$abc$1718428$lut$aiger1718427$117853.A[2]     43 185.6ms
+                                $techmap1736560$abc$1718428$lut$aiger1718427$159450.A[1]     19 183.7ms
+                                                                      core.arb6.p1_valid     42 182.0ms
+                                                              $abc$1718428$aiger$o166316     52 181.4ms
+                                                           core.time_network.cdc.wbin[1]    162 181.0ms
+                                $techmap1740414$abc$1718428$lut$aiger1718427$101128.A[1]     84 180.6ms
+                                $techmap1747240$abc$1718428$lut$aiger1718427$132128.A[0]     55 180.5ms
+                                                                        core.fcs.crc[15]     14 179.6ms
+                                                               $abc$1718428$aiger$o27574     64 179.4ms
+                                                              $abc$1718428$aiger$o149965     98 179.3ms
+                                                                 core.icmp6.native.sseen     50 178.9ms
+                                $techmap1751464$abc$1718428$lut$aiger1718427$131421.A[2]     68 178.9ms
+                                $techmap1745424$abc$1718428$lut$aiger1718427$132849.A[2]     69 178.5ms
+                                                                          core.cmerge.gr     48 178.4ms
+                $techmap1767880$auto$abc_ops_reintegrate.cc:772:reintegrate$1718497.A[1]     98 178.3ms
+                                                              $abc$1718428$aiger$o106004    152 177.0ms
+                                                              core.time_sync.cdc.rbin[3]     70 176.8ms
+                                $techmap1743037$abc$1718428$lut$aiger1718427$115463.A[3]     43 176.0ms
+                                                                    core.c4p_chan.head_v     42 175.0ms
+                $techmap1780120$auto$abc_ops_reintegrate.cc:772:reintegrate$1734590.A[2]     48 174.6ms
+                                                                       core.udp6_tx.n[5]     68 173.9ms
+                                       $techmap1762924$abc$1718428$lut$aiger$o26822.A[1]     67 173.6ms
+                                                            core.sync.engine.state.p2_ok    100 173.2ms
+                $techmap1783832$auto$abc_ops_reintegrate.cc:772:reintegrate$1734635.A[0]     59 173.1ms
+                                                              $abc$1718428$aiger$o146835     52 173.0ms
+                                                              $abc$1718428$aiger$o114590     68 172.7ms
+                $techmap1778884$auto$abc_ops_reintegrate.cc:772:reintegrate$1729549.A[2]     50 172.5ms
+                                                              $abc$1718428$aiger$o169311    132 172.3ms
+                                                                    core.u6p_chan.head_v     88 172.2ms
+                                                              $abc$1718428$aiger$o169310    132 171.8ms
+                                                                            core.arb6.gr     48 171.5ms
+                                                              core.time_sync.cdc.rbin[2]     70 170.0ms
+                                                              $abc$1718428$aiger$o170215     88 168.8ms
+                $techmap1767884$auto$abc_ops_reintegrate.cc:772:reintegrate$1718501.A[2]     97 168.7ms
+                                                      core.sync.engine.sv_chan.head[489]     61 167.9ms
+                $techmap1784117$auto$abc_ops_reintegrate.cc:772:reintegrate$1734985.A[1]     41 167.3ms
+                                      $techmap1754398$abc$1718428$lut$aiger$o103778.A[1]    176 167.1ms
+                                                                      core.udp6_tx.oc[2]     41 167.0ms
+                                                              $abc$1718428$aiger$o164319    176 166.7ms
+                                                                  core.rxf_chan.head[32]     13 166.6ms
+                                                                        core.fcs.crc[12]     12 166.3ms
+                                                                             phy.pin_mdo      2 165.5ms
+                $techmap1772697$auto$abc_ops_reintegrate.cc:772:reintegrate$1722709.A[1]     62 165.4ms
+                                                         core.fast_commands_chan.head[0]     98 164.7ms
+                                $techmap1737843$abc$1718428$lut$aiger1718427$161207.A[1]      8 163.5ms
+                                                              $abc$1718428$aiger$o108964     81 163.4ms
+                $techmap1774353$auto$abc_ops_reintegrate.cc:772:reintegrate$1724987.A[3]     65 161.3ms
+                $techmap1774332$auto$abc_ops_reintegrate.cc:772:reintegrate$1724966.A[1]     87 161.2ms
+                                                                     core.ef_chan.head_v     49 160.1ms
+                                                               $abc$1718428$aiger$o77925      1 159.9ms
+                                                            core.sync.engine.servo.mb[0]    117 158.7ms
+                                                                      core.arb6.p0_valid     42 158.6ms
+                $techmap1772695$auto$abc_ops_reintegrate.cc:772:reintegrate$1722707.A[1]     63 158.4ms
+                $techmap1768000$auto$abc_ops_reintegrate.cc:772:reintegrate$1718631.A[1]     97 156.6ms
+                                      $techmap1745034$abc$1718428$lut$aiger$o117954.A[2]     79 156.2ms
+                                $techmap1739604$abc$1718428$lut$aiger1718427$117042.A[3]     51 155.9ms
+                                                               $abc$1718428$aiger$o26443     49 155.5ms
+                                                              $abc$1718428$aiger$o150256     51 154.9ms
+                                                              core.time_sync.cdc.rbin[0]     70 154.9ms
+                                                                     core.clock.step[72]      4 153.9ms
+                                                               $abc$1718428$aiger$o83203      1 153.7ms
+                                                               core.rx_path.data.rbin[6]     77 153.3ms
+                                                           core.sync.engine.filter.bj[1]     68 152.8ms
+                                                           core.sync.engine.filter.bj[2]     67 152.1ms
+                                                              $abc$1718428$aiger$o173372    128 152.0ms
+                                                              $abc$1718428$aiger$o168082     88 152.0ms
+                                                              $abc$1718428$aiger$o115965     80 151.5ms
+                                                              $abc$1718428$aiger$o167444     52 151.4ms
+                                                              $abc$1718428$aiger$o127326     96 150.4ms
+                                $techmap1741492$abc$1718428$lut$aiger1718427$110578.A[2]     55 149.1ms
+                                                              $abc$1718428$aiger$o140204     51 148.5ms
+                                                                  core.rxf_chan.head[27]     11 148.5ms
+                                $techmap1738249$abc$1718428$lut$aiger1718427$162940.A[3]     11 148.2ms
+                                                              $abc$1718428$aiger$o127896     96 148.0ms
+                                                              core.arp.native.learn_w[0]     82 147.9ms
+                $techmap1779115$auto$abc_ops_reintegrate.cc:772:reintegrate$1729779.A[0]    166 147.6ms
+                                                                    core.a6p_chan.head_v     50 146.6ms
+                $techmap1772666$auto$abc_ops_reintegrate.cc:772:reintegrate$1722678.A[1]     80 146.4ms
+                                                                      core.arb4.p1_valid     42 145.5ms
+                $techmap1779817$auto$abc_ops_reintegrate.cc:772:reintegrate$1730483.A[4]     32 145.3ms
+                                                              $abc$1718428$aiger$o103327    152 144.7ms
+                                                               $abc$1718428$aiger$o25857     66 144.6ms
+                                                           core.sync.engine.filter.bj[0]     69 143.8ms
+                                                             core.rx_path.data.inp_valid     59 142.8ms
+                $techmap1738582$auto$abc_ops_reintegrate.cc:772:reintegrate$1734923.A[2]      7 142.4ms
+                                 $techmap1754027$abc$1718428$lut$aiger1718427$93366.A[1]     72 142.1ms
+                                                               core.rx_path.egress.qt[2]    113 141.1ms
+                                                               $abc$1718428$aiger$o77165      1 140.1ms
+                                $techmap1745391$abc$1718428$lut$aiger1718427$199740.A[3]     65 140.0ms
+                                                               $abc$1718428$aiger$o77741      1 139.6ms
+                                                           core.time_network.cdc.wbin[0]    161 139.6ms
+                                                              core.rx_path.d_chan.head_v     46 139.4ms
+                $techmap1767929$auto$abc_ops_reintegrate.cc:772:reintegrate$1718559.A[2]     41 138.9ms
+                                                                  core.rxf_chan.head[26]     11 137.8ms
+                                                               $abc$1718428$aiger$o27447     72 137.2ms
+                $techmap1771357$auto$abc_ops_reintegrate.cc:772:reintegrate$1721580.A[1]     54 136.9ms
+                                                               $abc$1718428$aiger$o83620      1 136.7ms
+                $techmap1774184$auto$abc_ops_reintegrate.cc:772:reintegrate$1724816.A[5]     62 136.7ms
+                                                              $abc$1718428$aiger$o165564     52 136.5ms
+                $techmap1774246$auto$abc_ops_reintegrate.cc:772:reintegrate$1724878.A[1]     77 136.0ms
+                                                          core.rx_path.egress.latest[60]      1 135.7ms
+                                                              $abc$1718428$aiger$o164812     52 135.2ms
+                                $techmap1738249$abc$1718428$lut$aiger1718427$162940.A[0]      7 135.0ms
+                                                               $abc$1718428$aiger$o26578     64 134.7ms
+                                       $techmap1752326$abc$1718428$lut$aiger$o27476.A[3]     73 132.2ms
+                $techmap1778083$auto$abc_ops_reintegrate.cc:772:reintegrate$1728651.A[1]      2 132.1ms
+                                                              core.raw_words_chan.head_v     45 130.4ms
+                                $techmap1738308$abc$1718428$lut$aiger1718427$162811.A[1]      7 128.8ms
+                                $techmap1737918$abc$1718428$lut$aiger1718427$161222.A[1]      8 126.4ms
+                $techmap1738865$auto$abc_ops_reintegrate.cc:772:reintegrate$1731073.A[1]     18 125.2ms
+                                $techmap1738165$abc$1718428$lut$aiger1718427$159070.A[0]      6 124.8ms
+                $techmap1772404$auto$abc_ops_reintegrate.cc:772:reintegrate$1731824.A[3]     86 122.0ms
+                                      $techmap1740155$abc$1718428$lut$aiger$o115176.A[4]     41 121.9ms
+                                $techmap1748533$abc$1718428$lut$aiger1718427$113029.A[3]      6 121.4ms
+                                                              $abc$1718428$aiger$o173756     88 119.9ms
+                                                                   core.client.now_s[23]     12 119.9ms
+                                                               $abc$1718428$aiger$o77481      1 119.9ms
+                                                              core.time_sync.cdc.wbin[0]    111 119.8ms
+                                                                  core.rxf_chan.head[16]      9 118.2ms
+                                $techmap1738249$abc$1718428$lut$aiger1718427$162940.A[1]     13 117.5ms
+                                                              $abc$1718428$aiger$o146994    100 117.5ms
+                                                                       core.udp4_tx.n[4]     67 116.9ms
+                                                           core.time_network.cdc.wbin[3]    161 116.6ms
+                                       $techmap1752326$abc$1718428$lut$aiger$o27476.A[4]     73 115.0ms
+                $techmap1781446$auto$abc_ops_reintegrate.cc:772:reintegrate$1732201.A[2]     50 113.6ms
+                                                               $abc$1718428$aiger$o26890     49 113.4ms
+                                                              $abc$1718428$aiger$o108821     85 112.3ms
+                                                                  core.rxf_chan.head[28]     13 112.2ms
+                                                              $abc$1718428$aiger$o167068     52 111.8ms
+                $techmap1780121$auto$abc_ops_reintegrate.cc:772:reintegrate$1730785.A[1]     50 111.4ms
+                                                              $abc$1718428$aiger$o135098     48 110.7ms
+                                                                   core.client.rep_valid     41 110.7ms
+                                                               core.icmp4.native.esrc[8]      3 109.4ms
+                                                                            core.arb4.gr     48 109.4ms
+                                                              $abc$1718428$aiger$o174184     48 109.2ms
+                                                                  core.rxf_chan.head[30]     13 108.6ms
+                                                               $abc$1718428$aiger$o25638     50 107.5ms
+                                                           core.time_network.cdc.wbin[2]    161 107.3ms
+                                                              core.word_tx_cross.rbin[2]     43 107.3ms
+                                                                    core.a4p_chan.head_v     50 107.1ms
+                $techmap1772700$auto$abc_ops_reintegrate.cc:772:reintegrate$1722712.A[1]     59 106.8ms
+                                                              $abc$1718428$aiger$o135241     49 106.7ms
+                                                               $abc$1718428$aiger$o69730      1 106.6ms
+                                                                       core.udp6_tx.n[6]     67 106.3ms
+                                                             core.stamp_rx_cross.rbin[0]     70 105.3ms
+                $techmap1771356$auto$abc_ops_reintegrate.cc:772:reintegrate$1723115.A[4]     50 105.2ms
+                                                               $abc$1718428$aiger$o26440     49 104.1ms
+                                                              core.word_tx_cross.rbin[0]     43 103.3ms
+                                                                        core.fcs.crc[27]      9 103.1ms
+                                $techmap1738213$abc$1718428$lut$aiger1718427$162884.A[3]      5 102.9ms
+                $techmap1781307$auto$abc_ops_reintegrate.cc:772:reintegrate$1732063.A[2]     50 102.3ms
+                                $techmap1738731$abc$1718428$lut$aiger1718427$160515.A[0]      7 101.8ms
+                                                              $abc$1718428$aiger$o169309    132 101.3ms
+                                                              $abc$1718428$aiger$o166692     52 101.1ms
+                                       $techmap1741476$abc$1718428$lut$aiger$o27385.A[0]     56 100.0ms
+                                                               core.rx_path.egress.qh[3]     68 99.9ms
+                                                               core.rx_path.egress.qt[1]    113 99.8ms
+                                                              $abc$1718428$aiger$o161437     49 99.4ms
+                                                           core.ipv4_rx.core.words_valid     44 99.3ms
+                                                                       core.udp4_tx.n[3]     72 99.2ms
+                                $techmap1737930$abc$1718428$lut$aiger1718427$163402.A[4]      5 99.1ms
+                                                                                phy.oe_q      2 98.2ms
+                                                               $abc$1718428$aiger$o27999     38 97.4ms
+                $techmap1778102$auto$abc_ops_reintegrate.cc:772:reintegrate$1728670.A[1]      2 96.9ms
+                                                                        core.fcs.crc[17]     11 96.8ms
+                                $techmap1764771$abc$1718428$lut$aiger1718427$118718.A[1]     61 96.8ms
+                                       $techmap1752326$abc$1718428$lut$aiger$o27476.A[2]     72 96.7ms
+                                                              $abc$1718428$aiger$o112890     80 96.6ms
+                                                                  core.ipv6_rx.core.held     41 96.4ms
+                                                                      core.arb4.p0_valid     42 96.3ms
+                                $techmap1752908$abc$1718428$lut$aiger1718427$177833.A[2]      2 96.1ms
+                                                              core.word_rx_cross.wbin[3]     71 96.1ms
+                                                              $abc$1718428$aiger$o112914     62 96.0ms
+                                                               $abc$1718428$aiger$o26803     32 95.5ms
+                                $techmap1738141$abc$1718428$lut$aiger1718427$163268.A[1]      6 95.5ms
+                                $techmap1736560$abc$1718428$lut$aiger1718427$159450.A[0]      6 95.3ms
+                $techmap1783991$auto$abc_ops_reintegrate.cc:772:reintegrate$1734807.A[1]     53 94.6ms
+                                                              $abc$1718428$aiger$o163766      1 94.2ms
+                                $techmap1738221$abc$1718428$lut$aiger1718427$162898.A[5]      5 93.7ms
+                                                                      core.clock.acc[68]      9 93.3ms
+                                 $techmap1763497$abc$1718428$lut$aiger1718427$85142.A[1]      2 93.2ms
+                                                               $abc$1718428$aiger$o69702      1 93.1ms
+                                                                        core.fcs.crc[22]     16 93.0ms
+                                                              core.word_tx_cross.rbin[1]     44 93.0ms
+                                                                        core.fcs.crc[16]     12 92.4ms
+                                                           core.sync.engine.filter.jj[2]    115 91.8ms
+                                                             core.stamp_rx_cross.rbin[1]     70 91.3ms
+                                      $techmap1739430$abc$1718428$lut$aiger$o139729.A[1]    133 91.0ms
+                                                                     core.server.hi_x[1]     62 90.2ms
+                                                              core.word_tx_cross.wbin[0]     74 89.7ms
+                                                             core.stamp_rx_cross.wbin[3]    111 89.7ms
+                                                              $abc$1718428$aiger$o173089     34 89.6ms
+                                                                   core.rxf_chan.head[4]      5 89.4ms
+                                                                     core.h0_chan.head_v     57 89.4ms
+                                 $techmap1760130$abc$1718428$lut$aiger1718427$65593.A[4]     32 88.9ms
+                $techmap1773409$auto$abc_ops_reintegrate.cc:772:reintegrate$1724008.A[2]     50 88.8ms
+                $techmap1783558$auto$abc_ops_reintegrate.cc:772:reintegrate$1734330.A[1]     14 87.6ms
+                $techmap1779620$auto$abc_ops_reintegrate.cc:772:reintegrate$1730288.A[0]     41 87.5ms
+                                                                        core.fcs.crc[14]     14 87.4ms
+                                                        core.eth_rx.classify.words_valid     41 87.2ms
+                                $techmap1743967$abc$1718428$lut$aiger1718427$115100.A[2]     11 86.6ms
+                                       $techmap1761608$abc$1718428$lut$aiger$o15546.A[2]     10 86.6ms
+                                                              $abc$1718428$aiger$o116026     56 85.3ms
+                                                               core.rx_path.egress.qt[3]    113 85.2ms
+                                                              core.time_sync.cdc.wbin[1]    112 84.9ms
+                                                               core.rx_path.egress.qh[1]     68 83.2ms
+                                                                 core.arp.native.spa[25]     11 83.0ms
+                                $techmap1739497$abc$1718428$lut$aiger1718427$117079.A[3]    130 82.5ms
+                                      $techmap1750534$abc$1718428$lut$aiger$o148843.A[2]     72 82.4ms
+                                 $techmap1746792$abc$1718428$lut$aiger1718427$98367.A[2]     40 82.1ms
+                                                                               mii_tx.en      1 81.7ms
+                                                              $abc$1718428$aiger$o163815     49 81.6ms
+                                                               $abc$1718428$aiger$o76338      1 81.4ms
+                                                              $abc$1718428$aiger$o139208     26 81.1ms
+                                $techmap1743858$abc$1718428$lut$aiger1718427$115287.A[2]     12 80.9ms
+                                                              $abc$1718428$aiger$o174020     48 80.1ms
+                $techmap1781398$auto$abc_ops_reintegrate.cc:772:reintegrate$1732154.A[2]     50 79.8ms
+                                                              $abc$1718428$aiger$o119997     63 79.5ms
+                                                                 core.icmp6.native.st[0]     40 78.9ms
+                                $techmap1738140$abc$1718428$lut$aiger1718427$163258.A[0]      9 78.4ms
+                                                               $abc$1718428$aiger$o26848     32 78.3ms
+                                       $techmap1763504$abc$1718428$lut$aiger$o14542.A[0]      3 77.9ms
+                $techmap1770067$auto$abc_ops_reintegrate.cc:772:reintegrate$1720692.A[1]      4 77.8ms
+                                                                         core.fcs.crc[6]     14 77.4ms
+                                                              core.word_tx_cross.rbin[3]     43 77.3ms
+                                                              $abc$1718428$aiger$o133555     34 77.3ms
+                                                                      core.clock.acc[64]      9 77.3ms
+                                                               $abc$1718428$aiger$o77169      1 76.6ms
+                                                             core.stamp_rx_cross.wbin[2]    111 76.5ms
+                                                           core.ipv6_rx.core.words_valid     44 76.0ms
+                                                               $abc$1718428$aiger$o83272      1 76.0ms
+                                                              $abc$1718428$aiger$o174348     56 75.9ms
+                                                               $abc$1718428$aiger$o11011      2 75.7ms
+                                                              core.word_rx_cross.wbin[0]     71 75.2ms
+                                                               $abc$1718428$aiger$o26479     49 75.1ms
+                                                              $abc$1718428$aiger$o135384     49 74.7ms
+                                                             core.fast_words_chan.head_v     49 74.0ms
+                                                               $abc$1718428$aiger$o26969     64 73.9ms
+                                                               core.rx_path.egress.qt[0]    113 73.8ms
+                                                               $abc$1718428$aiger$o27794     38 72.9ms
+                                                              core.word_rx_cross.rbin[1]     46 72.6ms
+                                                                      core.clock.acc[66]      9 72.3ms
+                                                                       core.nbr.ip2[127]      3 72.3ms
+                                      $techmap1764720$abc$1718428$lut$aiger$o114922.A[3]     32 71.6ms
+                $techmap1768756$auto$abc_ops_reintegrate.cc:772:reintegrate$1719383.A[2]      2 71.5ms
+                                $techmap1738166$abc$1718428$lut$aiger1718427$163158.A[2]      5 71.0ms
+                                $techmap1738256$abc$1718428$lut$aiger1718427$162963.A[1]      6 71.0ms
+                                $techmap1736537$abc$1718428$lut$aiger1718427$162528.A[0]      5 70.7ms
+                                                                core.eth_rx.frames_valid     43 70.6ms
+                                                                  core.arp.native.spa[8]     12 70.6ms
+                                $techmap1738775$abc$1718428$lut$aiger1718427$161400.A[4]      4 70.4ms
+                $techmap1777330$auto$abc_ops_reintegrate.cc:772:reintegrate$1727898.A[1]     39 69.5ms
+                $techmap1780537$auto$abc_ops_reintegrate.cc:772:reintegrate$1731263.A[3]     32 69.5ms
+                $techmap1771356$auto$abc_ops_reintegrate.cc:772:reintegrate$1723115.A[5]     55 69.4ms
+                                                            core.udp6_tx.ip_req_data[10]     71 69.3ms
+                                                                    core.client.now_s[2]     15 69.2ms
+                                                              core.word_rx_cross.rbin[2]     48 69.2ms
+                                                                     core.h2_chan.tail_v     36 68.5ms
+                                                               $abc$1718428$aiger$o28048     38 68.3ms
+                                                               $abc$1718428$aiger$o86610      1 68.1ms
+                $techmap1768411$auto$abc_ops_reintegrate.cc:772:reintegrate$1719039.A[1]     39 67.8ms
+                                                              core.word_rx_cross.rbin[3]     46 67.8ms
+                                                                    core.client.now_s[7]     17 67.5ms
+                                $techmap1757388$abc$1718428$lut$aiger1718427$106619.A[1]     35 67.4ms
+                                                               $abc$1718428$aiger$o83260      1 67.3ms
+                $techmap1779821$auto$abc_ops_reintegrate.cc:772:reintegrate$1730487.A[0]      1 66.9ms
+                                                                    core.client.now_s[6]     15 66.9ms
+                                                              core.icmp6.learn_data[143]     14 66.8ms
+                                                              core.word_rx_cross.rbin[0]     46 66.6ms
+                                $techmap1743904$abc$1718428$lut$aiger1718427$115225.A[3]     12 66.3ms
+                                                                            phy.pin_rstn      1 66.1ms
+                $techmap1783367$auto$abc_ops_reintegrate.cc:772:reintegrate$1734131.A[2]     40 66.0ms
+                                                              $abc$1718428$aiger$o120099      1 65.8ms
+                                $techmap1737267$abc$1718428$lut$aiger1718427$161199.A[1]      7 65.8ms
+                                       $techmap1741501$abc$1718428$lut$aiger$o93626.A[2]      3 65.6ms
+                $techmap1784014$auto$abc_ops_reintegrate.cc:772:reintegrate$1734829.A[1]     28 65.5ms
+                                $techmap1738782$abc$1718428$lut$aiger1718427$161441.A[0]      3 65.3ms
+                                $techmap1743988$abc$1718428$lut$aiger1718427$115048.A[3]     12 65.2ms
+                                                              $abc$1718428$aiger$o141871     52 65.0ms
+                                                              $abc$1718428$aiger$o174512     56 64.9ms
+                                $techmap1738212$abc$1718428$lut$aiger1718427$162871.A[3]      6 64.8ms
+                $techmap1748788$auto$abc_ops_reintegrate.cc:772:reintegrate$1734764.A[1]     24 64.6ms
+                                                                         mii_tx.o_txd[1]      1 64.5ms
+                                                                         core.fcs.crc[9]      9 64.5ms
+                                      $techmap1766087$abc$1718428$lut$aiger$o168343.A[1]     40 64.3ms
+                                                                     core.clock.step[79]      4 64.1ms
+                                                                       core.a4p_chan.clk  31373 63.6ms
+                                                                        core.fcs.crc[18]     13 62.9ms
+                                                              $abc$1718428$aiger$o107437     32 62.8ms
+                                                                  core.rxf_chan.head[33]     12 62.6ms
+                                                              core.word_rx_cross.wbin[1]     72 62.5ms
+                                                               $abc$1718428$aiger$o25477     38 62.5ms
+                                                              core.icmp6.native.mdst[58]      5 62.5ms
+                                                                      core.ipv6_tx.st[1]     38 62.2ms
+                                                               $abc$1718428$aiger$o27981     38 62.1ms
+                $techmap1780400$auto$abc_ops_reintegrate.cc:772:reintegrate$1731123.A[0]     33 62.1ms
+                                                              core.icmp6.native.mdst[84]      5 61.9ms
+                                                               $abc$1718428$aiger$o28078     38 61.8ms
+                $techmap1768705$auto$abc_ops_reintegrate.cc:772:reintegrate$1719332.A[2]     37 61.8ms
+                                                                      core.clock.acc[51]      9 61.6ms
+                                                                        core.fcs.crc[21]     12 61.5ms
+                                                              core.time_sync.cdc.wbin[3]    111 60.4ms
+                                                               $abc$1718428$aiger$o10994      2 60.4ms
+                                                               $abc$1718428$aiger$o26014     36 60.4ms
+                                                                  core.rxf_chan.head[17]     11 60.2ms
+                                                               $abc$1718428$aiger$o82094      4 60.1ms
+                                                              core.icmp6.native.msrc[69]      8 60.0ms
+                                $techmap1743858$abc$1718428$lut$aiger1718427$115287.A[3]     11 59.9ms
+                                $techmap1738555$abc$1718428$lut$aiger1718427$162138.A[2]      3 59.4ms
+                                                                  core.rxf_chan.head[25]     12 59.4ms
+                                                                         mii_tx.o_txd[0]      2 59.4ms
+                                $techmap1747464$abc$1718428$lut$aiger1718427$132862.A[2]     40 59.4ms
+                                                               core.icmp6.learn_data[66]     15 59.4ms
+                                                                    core.client.now_s[3]     17 59.3ms
+                                $techmap1738199$abc$1718428$lut$aiger1718427$160385.A[0]      9 59.2ms
+                                $techmap1745160$abc$1718428$lut$aiger1718427$131506.A[2]     39 58.8ms
+                $techmap1780441$auto$abc_ops_reintegrate.cc:772:reintegrate$1731164.A[1]     31 58.7ms
+                                                                  core.arp.native.spa[0]     13 58.5ms
+                                $techmap1744071$abc$1718428$lut$aiger1718427$114843.A[2]     11 58.5ms
+                                                              $abc$1718428$aiger$o120115      1 58.3ms
+                $techmap1780568$auto$abc_ops_reintegrate.cc:772:reintegrate$1731294.A[2]     33 58.0ms
+                                 $techmap1737679$abc$1718428$lut$aiger1718427$60313.A[0]     39 57.9ms
+                                                               core.rx_path.egress.qh[0]     68 57.8ms
+                $techmap1767872$auto$abc_ops_reintegrate.cc:772:reintegrate$1718490.A[3]     38 57.3ms
+                                                              $abc$1718428$aiger$o163807     49 57.2ms
+                                $techmap1744034$abc$1718428$lut$aiger1718427$114938.A[3]     12 57.2ms
+                                      $techmap1758637$abc$1718428$lut$aiger$o109850.A[1]      2 57.2ms
+                                                                  core.arp.native.spa[9]     11 57.2ms
+                                                                    core.client.now_s[9]     16 57.1ms
+                                                                     core.clock.step[80]      4 57.0ms
+                $techmap1780382$auto$abc_ops_reintegrate.cc:772:reintegrate$1731105.A[0]     31 57.0ms
+                                                                    core.client.now_s[5]     17 56.8ms
+                                                                        core.fcs.crc[10]     13 56.6ms
+                                      $techmap1740378$abc$1718428$lut$aiger$o139160.A[1]     36 56.4ms
+                                                              $abc$1718428$aiger$o140055      4 56.3ms
+                                                               $abc$1718428$aiger$o76773      1 56.3ms
+                                                               core.icmp6.native.msrc[5]      7 56.1ms
+                                $techmap1743887$abc$1718428$lut$aiger1718427$115254.A[3]     12 56.1ms
+                                                                      core.ipv6_tx.st[0]     37 55.9ms
+                                                               core.icmp6.learn_data[49]     17 55.8ms
+                                                               $abc$1718428$aiger$o28029     38 55.8ms
+                                       core.sync.engine.selection.add_phi_sat_phi_i8[27]     21 55.7ms
+                                                                       mii_tx.byte_rw[7]      2 55.6ms
+                                                              $abc$1718428$aiger$o163726      3 55.4ms
+                                                               $abc$1718428$aiger$o26377     32 55.4ms
+                                $techmap1737741$abc$1718428$lut$aiger1718427$163392.A[3]      4 55.2ms
+                                       $techmap1748721$abc$1718428$lut$aiger$o25968.A[2]     30 55.2ms
+                                $techmap1743921$abc$1718428$lut$aiger1718427$115191.A[4]      9 55.2ms
+                $techmap1780682$auto$abc_ops_reintegrate.cc:772:reintegrate$1731407.A[1]     37 55.2ms
+                $techmap1773910$auto$abc_ops_reintegrate.cc:772:reintegrate$1724541.A[0]     39 55.2ms
+                                                                      core.server.hm[25]     10 55.0ms
+                                                              core.icmp6.learn_data[170]     15 55.0ms
+                                                               $abc$1718428$aiger$o27179     34 54.9ms
+                                       core.sync.engine.selection.add_phi_sat_phi_i8[28]     22 54.8ms
+                $techmap1780373$auto$abc_ops_reintegrate.cc:772:reintegrate$1731096.A[0]     39 54.8ms
+                                                                 core.eth_tx.fcs.crc[11]     19 54.8ms
+                                                               core.icmp6.learn_data[73]     16 54.7ms
+                                                       core.udp6_rx.native.c_chan.h1[25]      1 54.6ms
+                                                                        core.fcs.crc[23]     15 54.6ms
+                $techmap1777253$auto$abc_ops_reintegrate.cc:772:reintegrate$1727820.A[1]      9 54.4ms
+                $techmap1782945$auto$abc_ops_reintegrate.cc:772:reintegrate$1733709.A[2]     40 54.3ms
+                                                                 core.arp.native.spa[23]     10 54.2ms
+                $techmap1783893$auto$abc_ops_reintegrate.cc:772:reintegrate$1734703.A[1]      2 54.1ms
+                                $techmap1743879$abc$1718428$lut$aiger1718427$115260.A[3]     12 53.9ms
+                                                               $abc$1718428$aiger$o27183     34 53.9ms
+                                                      core.sync.engine.selection.c64[20]     14 53.7ms
+                                                               $abc$1718428$aiger$o82158      4 53.7ms
+                                                               $abc$1718428$aiger$o85849      2 53.6ms
+                $techmap1738582$auto$abc_ops_reintegrate.cc:772:reintegrate$1734923.A[1]      4 53.4ms
+                                                     core.udp4_rx.native.checksum.active     28 53.3ms
+                $techmap1774826$auto$abc_ops_reintegrate.cc:772:reintegrate$1725426.A[2]     38 53.3ms
+                                                                 core.arp.native.spa[14]     10 53.2ms
+                                $techmap1740758$abc$1718428$lut$aiger1718427$184723.A[2]      9 53.2ms
+                $techmap1779817$auto$abc_ops_reintegrate.cc:772:reintegrate$1730483.A[2]     64 53.1ms
+                $techmap1781720$auto$abc_ops_reintegrate.cc:772:reintegrate$1732479.A[2]     39 53.1ms
+                                                                  core.rxf_chan.head[22]     13 53.1ms
+                $techmap1775533$auto$abc_ops_reintegrate.cc:772:reintegrate$1726137.A[2]     39 53.0ms
+                                $techmap1737741$abc$1718428$lut$aiger1718427$163392.A[1]      4 52.9ms
+                $techmap1779820$auto$abc_ops_reintegrate.cc:772:reintegrate$1730486.A[0]      1 52.8ms
+                                                              core.icmp6.learn_data[157]     14 52.8ms
+                                $techmap1743876$abc$1718428$lut$aiger1718427$115267.A[2]     12 52.8ms
+                $techmap1781263$auto$abc_ops_reintegrate.cc:772:reintegrate$1732019.A[2]     40 52.8ms
+                                                               $abc$1718428$aiger$o93114      2 52.5ms
+                                                               $abc$1718428$aiger$o81994      4 52.5ms
+                                                               $abc$1718428$aiger$o11024      2 52.4ms
+                $techmap1783644$auto$abc_ops_reintegrate.cc:772:reintegrate$1734417.A[2]     35 52.3ms
+                                                              $abc$1718428$aiger$o106760     38 52.1ms
+                                                               $abc$1718428$aiger$o83035      1 52.1ms
+                                 $techmap1736922$abc$1718428$lut$aiger1718427$64746.A[2]     35 52.1ms
+                                                              core.time_sync.cdc.wbin[2]    111 52.0ms
+                                $techmap1740689$abc$1718428$lut$aiger1718427$184697.A[4]      7 51.9ms
+                                                              $abc$1718428$aiger$o145549     38 51.6ms
+                                                              core.icmp6.native.msrc[81]      6 51.5ms
+                                                               $abc$1718428$aiger$o26473     49 51.4ms
+                $techmap1779017$auto$abc_ops_reintegrate.cc:772:reintegrate$1729681.A[2]     51 51.2ms
+                                                             core.command_cross.rgray[3]      2 51.2ms
+                                $techmap1736628$abc$1718428$lut$aiger1718427$143468.A[3]     32 51.2ms
+                                $techmap1745258$abc$1718428$lut$aiger1718427$143117.A[3]     39 51.1ms
+                                 $techmap1754210$abc$1718428$lut$aiger1718427$71558.A[1]      3 51.0ms
+                                       $techmap1762534$abc$1718428$lut$aiger$o86350.A[1]     37 51.0ms
+                                $techmap1743901$abc$1718428$lut$aiger1718427$115221.A[3]     11 50.9ms
+                                $techmap1743943$abc$1718428$lut$aiger1718427$115141.A[2]      9 50.9ms
+                                                               $abc$1718428$aiger$o83524      1 50.9ms
+                                                               $abc$1718428$aiger$o28023     38 50.7ms
+                                 $techmap1747174$abc$1718428$lut$aiger1718427$78194.A[4]      2 50.6ms
+                                $techmap1738201$abc$1718428$lut$aiger1718427$162198.A[0]     11 50.4ms
+                                $techmap1738221$abc$1718428$lut$aiger1718427$162898.A[4]      4 50.4ms
+                                                                 core.arp.native.spa[16]     10 50.4ms
+                                $techmap1764719$abc$1718428$lut$aiger1718427$103009.A[4]     32 50.1ms
+                                                              core.icmp6.learn_data[106]     13 50.0ms
+                                                              core.icmp6.learn_data[112]     16 50.0ms
+                $techmap1774176$auto$abc_ops_reintegrate.cc:772:reintegrate$1724808.A[4]     37 49.8ms
+                                                               $abc$1718428$aiger$o76689      1 49.7ms
+                                                              $abc$1718428$aiger$o133751     34 49.7ms
+                                                                   core.client.now_s[16]     14 49.5ms
+                                $techmap1743846$abc$1718428$lut$aiger1718427$115306.A[3]     12 49.4ms
+                                $techmap1737873$abc$1718428$lut$aiger1718427$117470.A[3]      3 49.3ms
+                                 $techmap1761580$abc$1718428$lut$aiger1718427$87697.A[4]      8 49.3ms
+                                       $techmap1746688$abc$1718428$lut$aiger$o67199.A[1]     32 49.2ms
+                                $techmap1764139$abc$1718428$lut$aiger1718427$211898.A[4]      3 49.2ms
+                                       $techmap1750858$abc$1718428$lut$aiger$o27637.A[1]     40 49.0ms
+                                                                       core.udp4_tx.n[5]     67 48.9ms
+                                $techmap1747996$abc$1718428$lut$aiger1718427$169380.A[3]      3 48.8ms
+                $techmap1777096$auto$abc_ops_reintegrate.cc:772:reintegrate$1727699.A[1]     29 48.8ms
+                                                              $abc$1718428$aiger$o112666     38 48.8ms
+                                      $techmap1739262$abc$1718428$lut$aiger$o134141.A[1]     36 48.8ms
+                                      $techmap1758545$abc$1718428$lut$aiger$o109826.A[1]      2 48.5ms
+                                                               $abc$1718428$aiger$o26255      1 48.5ms
+                                                               $abc$1718428$aiger$o28114     38 48.3ms
+                                $techmap1743975$abc$1718428$lut$aiger1718427$115086.A[5]     12 48.2ms
+                                $techmap1738181$abc$1718428$lut$aiger1718427$163204.A[2]      4 48.2ms
+                                                                       core.server.hm[4]     14 48.2ms
+                         $abc$1718428$auto$rtlil_bufnorm.cc:318:bufNormalize$1426877[14]      2 47.9ms
+                                $techmap1738226$abc$1718428$lut$aiger1718427$106196.A[0]      5 47.8ms
+                                                                        core.fcs.crc[13]     12 47.8ms
+                                                               $abc$1718428$aiger$o83470      1 47.7ms
+                                                        core.sync.engine.selection.mq[9]     18 47.5ms
+                                                              core.icmp6.learn_data[113]     16 47.5ms
+                                                              $abc$1718428$aiger$o118784     38 47.5ms
+                                $techmap1738106$abc$1718428$lut$aiger1718427$156210.A[1]     15 47.4ms
+                                $techmap1738538$abc$1718428$lut$aiger1718427$162286.A[3]      3 47.3ms
+                                                               $abc$1718428$aiger$o27760     38 47.3ms
+                                $techmap1736539$abc$1718428$lut$aiger1718427$163359.A[3]      9 47.3ms
+                                                                     core.server.t3p[32]      3 47.2ms
+                                                                      core.ipv4_tx.st[0]     34 47.2ms
+                                                                    core.client.now_t[0]     10 47.1ms
+                                                              core.word_tx_cross.wbin[2]     76 47.1ms
+                                                               $abc$1718428$aiger$o83245      1 47.0ms
+                                                                      core.ipv4_tx.st[1]     35 47.0ms
+                                $techmap1743969$abc$1718428$lut$aiger1718427$115089.A[3]     12 46.7ms
+                                       core.sync.engine.selection.add_phi_sat_phi_i8[15]     19 46.6ms
+                                                              $abc$1718428$aiger$o165047      8 46.6ms
+                                                               $abc$1718428$aiger$o90887      1 46.6ms
+                                                              core.icmp6.learn_data[171]     16 46.5ms
+                                                                   core.client.now_s[27]      6 46.5ms
+                                                               $abc$1718428$aiger$o69714      1 46.4ms
+                                                              core.n6m_chan.tx_data[366]      6 46.4ms
+                                $techmap1738878$abc$1718428$lut$aiger1718427$160373.A[1]      2 46.4ms
+                $techmap1769956$auto$abc_ops_reintegrate.cc:772:reintegrate$1720581.A[2]     31 46.4ms
+                                        core.sync.engine.selection.add_phi_sat_phi_i8[1]     20 46.3ms
+                                      $techmap1740363$abc$1718428$lut$aiger$o139137.A[1]     36 46.3ms
+                $techmap1772847$auto$abc_ops_reintegrate.cc:772:reintegrate$1723440.A[2]     40 46.3ms
+                                       $techmap1752114$abc$1718428$lut$aiger$o25663.A[0]      6 46.3ms
+                                                              $abc$1718428$aiger$o164871      8 46.1ms
+                                                             core.icmp6.native.msrc[115]      7 46.1ms
+                $techmap1781995$auto$abc_ops_reintegrate.cc:772:reintegrate$1732760.A[1]     35 46.0ms
+                                $techmap1738520$abc$1718428$lut$aiger1718427$162208.A[2]      6 45.9ms
+                                                               core.icmp6.learn_data[55]     17 45.8ms
+                                                              $abc$1718428$aiger$o165104      8 45.8ms
+                                                              core.word_rx_cross.wbin[2]     71 45.8ms
+                                                                  core.rxf_chan.head[12]      9 45.8ms
+                                                              $abc$1718428$aiger$o151462     34 45.8ms
+                                                              $abc$1718428$aiger$o139952     25 45.7ms
+                                                              $abc$1718428$aiger$o165162      8 45.7ms
+                $techmap1780118$auto$abc_ops_reintegrate.cc:772:reintegrate$1731979.A[1]     39 45.6ms
+                                $techmap1736637$abc$1718428$lut$aiger1718427$143472.A[4]     26 45.4ms
+                $techmap1781922$auto$abc_ops_reintegrate.cc:772:reintegrate$1732687.A[2]     35 45.4ms
+                                                                     core.uarb6.p0_valid     38 45.4ms
+                                $techmap1743945$abc$1718428$lut$aiger1718427$115138.A[3]     12 45.2ms
+                                $techmap1743882$abc$1718428$lut$aiger1718427$115257.A[3]     12 45.2ms
+                                                                 core.eth_tx.fcs.crc[12]     17 45.1ms
+                                $techmap1738268$abc$1718428$lut$aiger1718427$163026.A[3]      4 45.1ms
+                                                               $abc$1718428$aiger$o69674      1 45.0ms
+                                                                      core.clock.acc[72]      9 45.0ms
+                                $techmap1748561$abc$1718428$lut$aiger1718427$132381.A[1]      9 45.0ms
+                                                               $abc$1718428$aiger$o83206      1 44.9ms
+                                                               core.icmp6.learn_data[68]     15 44.8ms
+                                $techmap1744074$abc$1718428$lut$aiger1718427$114820.A[3]     11 44.8ms
+                $techmap1761595$auto$abc_ops_reintegrate.cc:772:reintegrate$1735010.A[2]     12 44.7ms
+                                                          core.sync.engine.state.upd[56]      3 44.7ms
+                                $techmap1736349$abc$1718428$lut$aiger1718427$102113.A[4]      6 44.7ms
+                                      $techmap1758460$abc$1718428$lut$aiger$o109775.A[1]      2 44.6ms
+                                $techmap1743990$abc$1718428$lut$aiger1718427$115041.A[3]     11 44.5ms
+                $techmap1774825$auto$abc_ops_reintegrate.cc:772:reintegrate$1725425.A[3]     37 44.2ms
+                                        $techmap1747225$abc$1718428$lut$aiger$o3100.A[2]     17 44.0ms
+                                                               $abc$1718428$aiger$o83116      1 44.0ms
+                                        core.sync.engine.selection.add_phi_sat_phi_i8[3]     20 43.9ms
+                                                              $abc$1718428$aiger$o150675      1 43.8ms
+                                $techmap1743959$abc$1718428$lut$aiger1718427$115113.A[3]     12 43.7ms
+                                      $techmap1741401$abc$1718428$lut$aiger$o115523.A[4]     40 43.6ms
+                                      $techmap1753254$abc$1718428$lut$aiger$o103816.A[1]      5 43.6ms
+                                                                   core.client.now_s[13]     15 43.5ms
+                $techmap1781921$auto$abc_ops_reintegrate.cc:772:reintegrate$1732720.A[2]     32 43.5ms
+                                                             core.icmp6.native.msrc[124]      6 43.5ms
+                                                              $abc$1718428$aiger$o164930      8 43.4ms
+                                                               $abc$1718428$aiger$o30838      1 43.4ms
+                                                               $abc$1718428$aiger$o11031      2 43.4ms
+                                                              $abc$1718428$aiger$o165105      8 43.3ms
+                                      $techmap1765506$abc$1718428$lut$aiger$o163857.A[1]     27 43.3ms
+                                $techmap1743957$abc$1718428$lut$aiger1718427$115109.A[2]     12 43.3ms
+                                                              $abc$1718428$aiger$o144343     34 43.3ms
+                $techmap1780668$auto$abc_ops_reintegrate.cc:772:reintegrate$1731394.A[2]     39 43.2ms
+                                $techmap1743865$abc$1718428$lut$aiger1718427$115293.A[1]     11 43.1ms
+                                                             core.eth_tx.b_chan.head[33]     10 43.1ms
+                                                              core.word_tx_cross.wbin[3]     74 43.1ms
+                                                               $abc$1718428$aiger$o25598     36 43.1ms
+                                $techmap1744002$abc$1718428$lut$aiger1718427$115023.A[5]      9 43.0ms
+                                                               $abc$1718428$aiger$o28072     38 43.0ms
+                                 $techmap1749887$abc$1718428$lut$aiger1718427$95912.A[2]     35 43.0ms
+                                                              core.icmp6.learn_data[174]     15 42.9ms
+                                                               $abc$1718428$aiger$o93134      2 42.9ms
+                                              $auto$xilinx_dffopt.cc:347:execute$1791966      1 42.8ms
+                                $techmap1744002$abc$1718428$lut$aiger1718427$115023.A[4]     11 42.7ms
+                                                               $abc$1718428$aiger$o69626      1 42.7ms
+                                $techmap1743907$abc$1718428$lut$aiger1718427$115218.A[3]     12 42.6ms
+                                                              core.icmp6.native.msrc[23]      5 42.5ms
+                                                               $abc$1718428$aiger$o25962     25 42.3ms
+Info: Router2 time 327.48s
+Info: Running router1 to check that route is legal...
+
+Info: Routing..
+Info: Setting up routing queue.
+Info: Routing 0 arcs.
+Info:            |   (re-)routed arcs  |   delta    | remaining|       time spent     |
+Info:    IterCnt |  w/ripup   wo/ripup |  w/r  wo/r |      arcs| batch(sec) total(sec)|
+Info:          0 |        0          0 |    0     0 |         0|       7.43       7.43|
+Info: Routing complete.
+Info: Router1 time 7.43s
+Info: Checksum: 0x0d9d8cde
+
+Info: Critical path report for clock 'core.a4p_chan.clk' (posedge -> posedge):
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$109900.Q
+Info:  2.0  2.1    Net core.v4p_chan.head_v budget 0.345000 ns (38,190) -> (65,191)
+Info:                Sink $abc$1718428$lut$aiger$o103980.A1
+Info:  0.2  2.2  Source $abc$1718428$lut$aiger$o103980.O5
+Info:  0.8  3.0    Net $techmap1752880$abc$1718428$lut$aiger$o103788.A[1] budget 0.345000 ns (65,191) -> (55,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190122.A2
+Info:  0.1  3.2  Source $abc$1718428$lut$aiger1718427$190122.O6
+Info:  0.3  3.5    Net $techmap1752931$abc$1718428$lut$aiger1718427$190129.A[3] budget 0.291000 ns (55,195) -> (55,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190129.A4
+Info:  0.2  3.6  Source $abc$1718428$lut$aiger1718427$190129.O5
+Info:  0.4  4.0    Net $techmap1752999$abc$1718428$lut$aiger$o103796.A[4] budget 0.291000 ns (55,195) -> (55,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190175.A5
+Info:  0.1  4.2  Source $abc$1718428$lut$aiger1718427$190175.O6
+Info:  0.4  4.6    Net $techmap1753035$abc$1718428$lut$aiger$o103800.A[4] budget 0.345000 ns (55,195) -> (56,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190205.A5
+Info:  0.1  4.7  Source $abc$1718428$lut$aiger1718427$190205.O6
+Info:  0.3  5.0    Net $techmap1753105$abc$1718428$lut$aiger$o103804.A[4] budget 0.291000 ns (56,195) -> (56,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190235.A5
+Info:  0.1  5.1  Source $abc$1718428$lut$aiger1718427$190235.O6
+Info:  0.6  5.7    Net $techmap1753162$abc$1718428$lut$aiger$o103808.A[4] budget 0.345000 ns (56,195) -> (55,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190265.A5
+Info:  0.1  5.8  Source $abc$1718428$lut$aiger1718427$190265.O6
+Info:  0.8  6.7    Net $techmap1753203$abc$1718428$lut$aiger$o103812.A[4] budget 0.291000 ns (55,197) -> (55,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190295.A5
+Info:  0.1  6.8  Source $abc$1718428$lut$aiger1718427$190295.O5
+Info:  0.3  7.1    Net $techmap1753254$abc$1718428$lut$aiger$o103816.A[4] budget 0.291000 ns (55,197) -> (55,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190325.A5
+Info:  0.1  7.2  Source $abc$1718428$lut$aiger1718427$190325.O5
+Info:  0.7  7.9    Net $techmap1753278$abc$1718428$lut$aiger$o103820.A[4] budget 0.345000 ns (55,197) -> (52,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190371.A5
+Info:  0.1  8.0  Source $abc$1718428$lut$aiger1718427$190371.O6
+Info:  0.7  8.8    Net $techmap1753308$abc$1718428$lut$aiger1718427$190372.A[1] budget 0.345000 ns (52,198) -> (52,199)
+Info:                Sink $abc$1718428$lut$aiger1718427$190372.A5
+Info:  0.1  8.9  Source $abc$1718428$lut$aiger1718427$190372.O6
+Info:  0.5  9.4    Net $techmap1753400$abc$1718428$lut$aiger1718427$190431.A[5] budget 0.291000 ns (52,199) -> (52,199)
+Info:                Sink $abc$1718428$lut$aiger1718427$190431.A6
+Info:  0.1  9.5  Source $abc$1718428$lut$aiger1718427$190431.O6
+Info:  0.4 10.0    Net $techmap1753405$abc$1718428$lut$aiger1718427$190432.A[1] budget 0.345000 ns (52,199) -> (52,200)
+Info:                Sink $abc$1718428$lut$aiger1718427$190432.A2
+Info:  0.1 10.1  Source $abc$1718428$lut$aiger1718427$190432.O6
+Info:  0.6 10.7    Net $techmap1753470$abc$1718428$lut$aiger$o103836.A[5] budget 0.291000 ns (52,200) -> (52,200)
+Info:                Sink $abc$1718428$lut$aiger1718427$190491.A6
+Info:  0.1 10.8  Source $abc$1718428$lut$aiger1718427$190491.O6
+Info:  0.6 11.5    Net $techmap1753616$abc$1718428$lut$aiger1718427$190492.A[1] budget 0.345000 ns (52,200) -> (52,201)
+Info:                Sink $abc$1718428$lut$aiger1718427$190492.A4
+Info:  0.1 11.6  Source $abc$1718428$lut$aiger1718427$190492.O5
+Info:  0.6 12.3    Net $techmap1753657$abc$1718428$lut$aiger$o103844.A[5] budget 0.291000 ns (52,201) -> (52,201)
+Info:                Sink $abc$1718428$lut$aiger1718427$190532.A6
+Info:  0.1 12.4  Source $abc$1718428$lut$aiger1718427$190532.O6
+Info:  0.6 13.0    Net $techmap1753952$abc$1718428$lut$aiger$o103848.A[4] budget 0.345000 ns (52,201) -> (51,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190555.A5
+Info:  0.1 13.1  Source $abc$1718428$lut$aiger1718427$190555.O6
+Info:  0.6 13.7    Net $techmap1754014$abc$1718428$lut$aiger$o103852.A[4] budget 0.291000 ns (51,198) -> (51,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190575.A5
+Info:  0.1 13.8  Source $abc$1718428$lut$aiger1718427$190575.O5
+Info:  0.6 14.4    Net $techmap1754023$abc$1718428$lut$aiger1718427$190576.A[1] budget 0.345000 ns (51,198) -> (46,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190576.A1
+Info:  0.1 14.5  Source $abc$1718428$lut$aiger1718427$190576.O6
+Info:  0.3 14.8    Net $techmap1754043$abc$1718428$lut$aiger1718427$190580.A[1] budget 0.141000 ns (46,198) -> (46,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190580.A3
+Info:  0.2 14.9  Source $abc$1718428$lut$aiger1718427$190580.O5
+Info:  0.6 15.5    Net $techmap1754071$abc$1718428$lut$aiger1718427$190584.A[1] budget 0.345000 ns (46,198) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger1718427$190584.A1
+Info:  0.2 15.7  Source $abc$1718428$lut$aiger1718427$190584.O5
+Info:  0.6 16.2    Net $techmap1754077$abc$1718428$lut$aiger1718427$190588.A[1] budget 0.141000 ns (43,196) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger1718427$190588.A3
+Info:  0.1 16.4  Source $abc$1718428$lut$aiger1718427$190588.O6
+Info:  0.5 16.9    Net $techmap1754080$abc$1718428$lut$aiger1718427$190592.A[1] budget 0.290000 ns (43,196) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger1718427$190592.A4
+Info:  0.2 17.0  Source $abc$1718428$lut$aiger1718427$190592.O5
+Info:  0.6 17.6    Net $techmap1754086$abc$1718428$lut$aiger1718427$190596.A[1] budget 0.345000 ns (43,196) -> (43,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190596.A1
+Info:  0.2 17.7  Source $abc$1718428$lut$aiger1718427$190596.O5
+Info:  0.3 18.0    Net $techmap1754088$abc$1718428$lut$aiger1718427$190600.A[1] budget 0.140000 ns (43,198) -> (43,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190600.A3
+Info:  0.1 18.2  Source $abc$1718428$lut$aiger1718427$190600.O6
+Info:  0.3 18.5    Net $techmap1754093$abc$1718428$lut$aiger1718427$190604.A[1] budget 0.290000 ns (43,198) -> (43,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190604.A4
+Info:  0.1 18.6  Source $abc$1718428$lut$aiger1718427$190604.O6
+Info:  0.4 19.0    Net $techmap1754103$abc$1718428$lut$aiger1718427$190608.A[1] budget 0.344000 ns (43,198) -> (43,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190608.A1
+Info:  0.2 19.2  Source $abc$1718428$lut$aiger1718427$190608.O5
+Info:  0.9 20.0    Net $techmap1754114$abc$1718428$lut$aiger$o103892.A[1] budget 0.140000 ns (43,197) -> (43,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190616.A3
+Info:  0.1 20.2  Source $abc$1718428$lut$aiger1718427$190616.O6
+Info:  0.6 20.8    Net $techmap1754180$abc$1718428$lut$aiger$o103900.A[1] budget 0.344000 ns (43,197) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger$o103912.A5
+Info:  0.1 20.9  Source $abc$1718428$lut$aiger$o103912.O6
+Info:  0.0 21.0    Net $abc$1718428$aiger$o103912 budget 0.140000 ns (43,196) -> (43,196)
+Info:                Sink $auto$ff.cc:337:slice$111365.D
+Info:  0.1 21.1  Setup $auto$ff.cc:337:slice$111365.D
+Info: 4.0 ns logic, 17.0 ns routing
+
+Info: Critical path report for clock 'core.clk' (posedge -> posedge):
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$105071.Q
+Info:  1.3  1.4    Net core.clock.step[64] budget 0.464000 ns (13,96) -> (13,88)
+Info:                Sink $abc$1718428$lut$aiger$o10987.A1
+Info:  0.1  1.5  Source $abc$1718428$lut$aiger$o10987.O5
+Info:  0.3  1.8    Net $techmap1739983$abc$1718428$lut$aiger$o10991.A[4] budget -0.436000 ns (13,88) -> (13,88)
+Info:                Sink $abc$1718428$lut$aiger$o10991.A3
+Info:  0.2  2.0  Source $abc$1718428$lut$aiger$o10991.O5
+Info:  3.1  5.1    Net $techmap1779847$auto$abc_ops_reintegrate.cc:772:reintegrate$1730513.A[0] budget 0.596000 ns (13,88) -> (10,77)
+Info:                Sink $techmap1779847$auto$abc_ops_reintegrate.cc:772:reintegrate$1730513.A[0]$LUT$1524.A5
+Info:  0.1  5.2  Source $techmap1779847$auto$abc_ops_reintegrate.cc:772:reintegrate$1730513.A[0]$LUT$1524.O6
+Info:  0.0  5.2    Net $techmap1779847$auto$abc_ops_reintegrate.cc:772:reintegrate$1730513.A[0]$legal$1523 budget -0.416000 ns (10,77) -> (10,77)
+Info:                Sink $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[0].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.S0
+Info:  0.5  5.7  Source $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[0].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CO3
+Info:  0.1  5.8    Net $abc$1718428$aiger$i54505 budget 0.261000 ns (10,77) -> (10,76)
+Info:                Sink $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[1].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CIN
+Info:  0.1  5.9  Source $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[1].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CO3
+Info:  0.1  6.0    Net $abc$1718428$aiger$i54513 budget 0.261000 ns (10,76) -> (10,75)
+Info:                Sink $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[2].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CIN
+Info:  0.1  6.2  Source $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[2].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CO3
+Info:  0.1  6.3    Net $abc$1718428$aiger$i54521 budget 0.261000 ns (10,75) -> (10,74)
+Info:                Sink $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[3].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CIN
+Info:  0.1  6.4  Source $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[3].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CO3
+Info:  0.1  6.5    Net $abc$1718428$aiger$i54529 budget 0.317000 ns (10,74) -> (10,73)
+Info:                Sink $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[4].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CIN
+Info:  0.1  6.6  Source $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[4].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CO3
+Info:  0.1  6.7    Net $abc$1718428$aiger$i54537 budget 0.317000 ns (10,73) -> (10,72)
+Info:                Sink $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[5].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CIN
+Info:  0.1  6.8  Source $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[5].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CO3
+Info:  0.1  6.9    Net $abc$1718428$aiger$i54545 budget 0.378000 ns (10,72) -> (10,71)
+Info:                Sink $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[6].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.CIN
+Info:  0.2  7.2  Source $auto$alumacc.cc:578:replace_alu$64482.genblk1.slice[6].genblk1.carry4$split$muxcy0$PACKED_CARRY4$.O2
+Info:  2.5  9.7    Net $techmap1779821$auto$abc_ops_reintegrate.cc:772:reintegrate$1730487.A[0] budget 0.652000 ns (10,71) -> (10,96)
+Info:                Sink $auto$abc_ops_reintegrate.cc:772:reintegrate$1730487.A1
+Info:  0.1  9.8  Source $auto$abc_ops_reintegrate.cc:772:reintegrate$1730487.O6
+Info:  0.0  9.8    Net $abc$1718428$aiger$o60818 budget -0.135000 ns (10,96) -> (10,96)
+Info:                Sink $auto$ff.cc:337:slice$105197.D
+Info:  0.1  9.9  Setup $auto$ff.cc:337:slice$105197.D
+Info: 2.1 ns logic, 7.8 ns routing
+
+Info: Critical path report for clock 'core.clk_rx' (posedge -> posedge):
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$116117.Q
+Info:  0.7  0.8    Net core.rx_path.data.rgray_w2[1] budget 1.429000 ns (17,188) -> (23,186)
+Info:                Sink $abc$1718428$lut$aiger1718427$98215.A2
+Info:  0.1  0.9  Source $abc$1718428$lut$aiger1718427$98215.O6
+Info:  0.3  1.2    Net $techmap1746788$abc$1718428$lut$aiger1718427$98223.A[4] budget 1.429000 ns (23,186) -> (23,186)
+Info:                Sink $abc$1718428$lut$aiger1718427$98223.A1
+Info:  0.1  1.3  Source $abc$1718428$lut$aiger1718427$98223.O5
+Info:  0.6  2.0    Net $techmap1746789$abc$1718428$lut$aiger1718427$98239.A[4] budget 1.429000 ns (23,186) -> (23,185)
+Info:                Sink $abc$1718428$lut$aiger1718427$98239.A1
+Info:  0.1  2.1  Source $abc$1718428$lut$aiger1718427$98239.O5
+Info:  0.6  2.7    Net $techmap1746790$abc$1718428$lut$aiger1718427$98247.A[4] budget 1.429000 ns (23,185) -> (23,188)
+Info:                Sink $abc$1718428$lut$aiger1718427$98247.A5
+Info:  0.1  2.8  Source $abc$1718428$lut$aiger1718427$98247.O6
+Info:  0.8  3.6    Net $techmap1746791$abc$1718428$lut$aiger1718427$98364.A[1] budget 1.428000 ns (23,188) -> (24,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$98364.A2
+Info:  0.2  3.8  Source $abc$1718428$lut$aiger1718427$98364.O5
+Info:  1.1  4.9    Net $techmap1746792$abc$1718428$lut$aiger1718427$98367.A[2] budget 1.428000 ns (24,197) -> (24,207)
+Info:                Sink $abc$1718428$lut$aiger1718427$98367.A4
+Info:  0.1  5.0  Source $abc$1718428$lut$aiger1718427$98367.O5
+Info:  1.2  6.3    Net $techmap1767847$auto$abc_ops_reintegrate.cc:772:reintegrate$1718443.A[2] budget 1.428000 ns (24,207) -> (17,201)
+Info:                Sink $auto$xilinx_dffopt.cc:341:execute$1795457.A6
+Info:  0.1  6.4  Source $auto$xilinx_dffopt.cc:341:execute$1795457.O6
+Info:  0.9  7.3    Net $auto$xilinx_dffopt.cc:347:execute$1795458 budget 4.634000 ns (17,201) -> (14,201)
+Info:                Sink $auto$ff.cc:337:slice$115427.D
+Info:  0.1  7.4  Setup $auto$ff.cc:337:slice$115427.D
+Info: 1.2 ns logic, 6.3 ns routing
+
+Info: Critical path report for clock 'core.clk_sync' (posedge -> posedge):
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$93818.Q
+Info:  3.9  4.0    Net core.sync.engine.selection.ia[0] budget 0.455000 ns (100,11) -> (100,38)
+Info:                Sink $auto$abc_ops_reintegrate.cc:772:reintegrate$1734950.A5
+Info:  0.1  4.1  Source $auto$abc_ops_reintegrate.cc:772:reintegrate$1734950.O6
+Info:  1.6  5.7    Net $techmap1751006$abc$1718428$lut$aiger1718427$104994.A[2] budget 0.455000 ns (100,38) -> (107,13)
+Info:                Sink $abc$1718428$lut$aiger1718427$104994.A4
+Info:  0.2  5.9  Source $abc$1718428$lut$aiger1718427$104994.O5
+Info:  0.7  6.6    Net $techmap1751009$abc$1718428$lut$aiger1718427$104995.A[0] budget 0.303000 ns (107,13) -> (107,9)
+Info:                Sink $abc$1718428$lut$aiger1718427$104995.A3
+Info:  0.1  6.7  Source $abc$1718428$lut$aiger1718427$104995.O6
+Info:  0.6  7.3    Net $techmap1751014$abc$1718428$lut$aiger1718427$105130.A[4] budget 0.303000 ns (107,9) -> (107,9)
+Info:                Sink $abc$1718428$lut$aiger1718427$105130.A5
+Info:  0.1  7.4  Source $abc$1718428$lut$aiger1718427$105130.O6
+Info:  0.6  8.0    Net $techmap1751016$abc$1718428$lut$aiger1718427$105136.A[4] budget 0.303000 ns (107,9) -> (107,12)
+Info:                Sink $abc$1718428$lut$aiger1718427$105136.A5
+Info:  0.1  8.1  Source $abc$1718428$lut$aiger1718427$105136.O6
+Info:  0.6  8.8    Net $techmap1751021$abc$1718428$lut$aiger1718427$105150.A[5] budget 0.303000 ns (107,12) -> (107,11)
+Info:                Sink $abc$1718428$lut$aiger1718427$105150.A6
+Info:  0.1  8.9  Source $abc$1718428$lut$aiger1718427$105150.O6
+Info:  0.8  9.7    Net $techmap1751098$abc$1718428$lut$aiger1718427$129776.A[4] budget 0.303000 ns (107,11) -> (104,21)
+Info:                Sink $abc$1718428$lut$aiger1718427$118784.A5
+Info:  0.1  9.8  Source $abc$1718428$lut$aiger1718427$118784.O6
+Info:  0.4 10.3    Net $techmap1757615$abc$1718428$lut$aiger1718427$118785.A[1] budget 0.303000 ns (104,21) -> (104,21)
+Info:                Sink $abc$1718428$lut$aiger1718427$118795.A6
+Info:  0.1 10.4  Source $abc$1718428$lut$aiger1718427$118795.O6
+Info:  0.7 11.1    Net $techmap1757627$abc$1718428$lut$aiger1718427$230258.A[3] budget 0.303000 ns (104,21) -> (104,23)
+Info:                Sink $abc$1718428$lut$aiger1718427$118814.A6
+Info:  0.1 11.2  Source $abc$1718428$lut$aiger1718427$118814.O6
+Info:  0.3 11.5    Net $techmap1757687$abc$1718428$lut$aiger1718427$230298.A[4] budget 0.303000 ns (104,23) -> (104,23)
+Info:                Sink $abc$1718428$lut$aiger1718427$118830.A6
+Info:  0.1 11.6  Source $abc$1718428$lut$aiger1718427$118830.O6
+Info:  0.4 12.1    Net $techmap1768730$auto$abc_ops_reintegrate.cc:772:reintegrate$1719357.A[4] budget 0.303000 ns (104,23) -> (104,23)
+Info:                Sink $abc$1718428$lut$aiger1718427$118845.A6
+Info:  0.1 12.2  Source $abc$1718428$lut$aiger1718427$118845.O6
+Info:  0.7 12.9    Net $techmap1757804$abc$1718428$lut$aiger1718427$118860.A[5] budget 0.303000 ns (104,23) -> (104,23)
+Info:                Sink $abc$1718428$lut$aiger1718427$118860.A6
+Info:  0.1 13.0  Source $abc$1718428$lut$aiger1718427$118860.O6
+Info:  1.2 14.2    Net $techmap1757805$abc$1718428$lut$aiger1718427$230393.A[3] budget 0.303000 ns (104,23) -> (104,16)
+Info:                Sink $abc$1718428$lut$aiger1718427$118879.A6
+Info:  0.1 14.4  Source $abc$1718428$lut$aiger1718427$118879.O6
+Info:  0.7 15.1    Net $techmap1757843$abc$1718428$lut$aiger1718427$118880.A[1] budget 0.303000 ns (104,16) -> (104,16)
+Info:                Sink $abc$1718428$lut$aiger1718427$118895.A6
+Info:  0.1 15.2  Source $abc$1718428$lut$aiger1718427$118895.O6
+Info:  0.3 15.5    Net $techmap1768720$auto$abc_ops_reintegrate.cc:772:reintegrate$1719347.A[4] budget 0.303000 ns (104,16) -> (104,16)
+Info:                Sink $abc$1718428$lut$aiger1718427$118910.A6
+Info:  0.1 15.6  Source $abc$1718428$lut$aiger1718427$118910.O6
+Info:  0.7 16.3    Net $techmap1757891$abc$1718428$lut$aiger1718427$230481.A[4] budget 0.303000 ns (104,16) -> (104,16)
+Info:                Sink $abc$1718428$lut$aiger1718427$118925.A6
+Info:  0.1 16.4  Source $abc$1718428$lut$aiger1718427$118925.O6
+Info:  1.0 17.4    Net $techmap1757919$abc$1718428$lut$aiger1718427$230523.A[3] budget 0.303000 ns (104,16) -> (104,20)
+Info:                Sink $abc$1718428$lut$aiger1718427$118944.A6
+Info:  0.1 17.5  Source $abc$1718428$lut$aiger1718427$118944.O6
+Info:  0.8 18.4    Net $techmap1757953$abc$1718428$lut$aiger1718427$118945.A[1] budget 0.303000 ns (104,20) -> (104,20)
+Info:                Sink $abc$1718428$lut$aiger1718427$118960.A6
+Info:  0.1 18.5  Source $abc$1718428$lut$aiger1718427$118960.O6
+Info:  0.6 19.1    Net $techmap1768710$auto$abc_ops_reintegrate.cc:772:reintegrate$1719337.A[4] budget 0.303000 ns (104,20) -> (107,20)
+Info:                Sink $abc$1718428$lut$aiger1718427$118975.A6
+Info:  0.1 19.2  Source $abc$1718428$lut$aiger1718427$118975.O6
+Info:  0.6 19.9    Net $techmap1758038$abc$1718428$lut$aiger1718427$118976.A[1] budget 0.303000 ns (107,20) -> (107,20)
+Info:                Sink $abc$1718428$lut$aiger1718427$118986.A6
+Info:  0.1 20.0  Source $abc$1718428$lut$aiger1718427$118986.O6
+Info:  0.6 20.6    Net $techmap1758047$abc$1718428$lut$aiger1718427$230661.A[3] budget 0.303000 ns (107,20) -> (112,21)
+Info:                Sink $abc$1718428$lut$aiger1718427$119005.A6
+Info:  0.1 20.7  Source $abc$1718428$lut$aiger1718427$119005.O6
+Info:  1.1 21.8    Net $techmap1758131$abc$1718428$lut$aiger1718427$230726.A[4] budget 0.303000 ns (112,21) -> (112,27)
+Info:                Sink $abc$1718428$lut$aiger1718427$119021.A6
+Info:  0.1 21.9  Source $abc$1718428$lut$aiger1718427$119021.O6
+Info:  0.9 22.8    Net $techmap1758162$abc$1718428$lut$aiger1718427$230773.A[3] budget 0.303000 ns (112,27) -> (112,35)
+Info:                Sink $abc$1718428$lut$aiger1718427$119036.A6
+Info:  0.1 22.9  Source $abc$1718428$lut$aiger1718427$119036.O6
+Info:  0.6 23.5    Net $techmap1758278$abc$1718428$lut$aiger1718427$119037.A[1] budget 0.303000 ns (112,35) -> (112,38)
+Info:                Sink $abc$1718428$lut$aiger1718427$119047.A6
+Info:  0.1 23.6  Source $abc$1718428$lut$aiger1718427$119047.O6
+Info:  0.7 24.3    Net $techmap1758295$abc$1718428$lut$aiger1718427$230884.A[2] budget 0.303000 ns (112,38) -> (112,38)
+Info:                Sink $abc$1718428$lut$aiger1718427$119066.A6
+Info:  0.1 24.4  Source $abc$1718428$lut$aiger1718427$119066.O6
+Info:  0.7 25.2    Net $techmap1758348$abc$1718428$lut$aiger1718427$230957.A[4] budget 0.303000 ns (112,38) -> (112,38)
+Info:                Sink $abc$1718428$lut$aiger1718427$119082.A6
+Info:  0.1 25.3  Source $abc$1718428$lut$aiger1718427$119082.O6
+Info:  0.9 26.2    Net $techmap1758379$abc$1718428$lut$aiger1718427$231000.A[3] budget 0.303000 ns (112,38) -> (117,42)
+Info:                Sink $abc$1718428$lut$aiger1718427$119097.A6
+Info:  0.1 26.3  Source $abc$1718428$lut$aiger1718427$119097.O6
+Info:  0.7 27.0    Net $techmap1758446$abc$1718428$lut$aiger1718427$119098.A[1] budget 0.303000 ns (117,42) -> (117,42)
+Info:                Sink $abc$1718428$lut$aiger1718427$119108.A6
+Info:  0.1 27.2  Source $abc$1718428$lut$aiger1718427$119108.O6
+Info:  0.8 27.9    Net $techmap1768685$auto$abc_ops_reintegrate.cc:772:reintegrate$1719312.A[4] budget 0.303000 ns (117,42) -> (117,50)
+Info:                Sink $abc$1718428$lut$aiger1718427$119132.A6
+Info:  0.1 28.1  Source $abc$1718428$lut$aiger1718427$119132.O6
+Info:  0.4 28.5    Net $techmap1758528$abc$1718428$lut$aiger1718427$231175.A[3] budget 0.303000 ns (117,50) -> (117,53)
+Info:                Sink $abc$1718428$lut$aiger1718427$119182.A6
+Info:  0.1 28.6  Source $abc$1718428$lut$aiger1718427$119182.O6
+Info:  0.6 29.2    Net $techmap1758694$abc$1718428$lut$aiger1718427$231323.A[3] budget 0.303000 ns (117,53) -> (117,54)
+Info:                Sink $abc$1718428$lut$aiger1718427$119193.A6
+Info:  0.1 29.3  Source $abc$1718428$lut$aiger1718427$119193.O6
+Info:  0.3 29.6    Net $techmap1768673$auto$abc_ops_reintegrate.cc:772:reintegrate$1719300.A[4] budget 0.303000 ns (117,54) -> (117,54)
+Info:                Sink $auto$abc_ops_reintegrate.cc:772:reintegrate$1719300.A2
+Info:  0.2 29.8  Source $auto$abc_ops_reintegrate.cc:772:reintegrate$1719300.O5
+Info:  0.9 30.6    Net $abc$1718428$aiger$o158742 budget 1.022000 ns (117,54) -> (117,55)
+Info:                Sink $auto$ff.cc:337:slice$133114.D
+Info:  0.1 30.7  Setup $auto$ff.cc:337:slice$133114.D
+Info: 4.2 ns logic, 26.5 ns routing
+
+Info: Critical path report for clock 'core.clk_tx' (posedge -> posedge):
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$83082.Q
+Info:  1.0  1.1    Net mii_tx.state[1] budget 1.667000 ns (14,15) -> (10,18)
+Info:                Sink $abc$1718428$lut$aiger1718427$89672.A2
+Info:  0.1  1.3  Source $abc$1718428$lut$aiger1718427$89672.O6
+Info:  0.7  2.0    Net $techmap1745272$abc$1718428$lut$aiger1718427$89682.A[2] budget 1.667000 ns (10,18) -> (10,17)
+Info:                Sink $abc$1718428$lut$aiger1718427$89682.A3
+Info:  0.1  2.1  Source $abc$1718428$lut$aiger1718427$89682.O6
+Info:  0.4  2.5    Net $techmap1783491$auto$abc_ops_reintegrate.cc:772:reintegrate$1734257.A[1] budget 1.111000 ns (10,17) -> (10,19)
+Info:                Sink $abc$1718428$lut$aiger1718427$89691.A5
+Info:  0.1  2.7  Source $abc$1718428$lut$aiger1718427$89691.O6
+Info:  0.6  3.3    Net $techmap1745274$abc$1718428$lut$aiger1718427$89692.A[1] budget 1.111000 ns (10,19) -> (10,14)
+Info:                Sink $abc$1718428$lut$aiger1718427$89692.A2
+Info:  0.1  3.4  Source $abc$1718428$lut$aiger1718427$89692.O6
+Info:  0.4  3.8    Net $techmap1745275$abc$1718428$lut$aiger1718427$132799.A[1] budget 1.111000 ns (10,14) -> (10,15)
+Info:                Sink $abc$1718428$lut$aiger1718427$132799.A1
+Info:  0.1  4.0  Source $abc$1718428$lut$aiger1718427$132799.O6
+Info:  0.9  4.8    Net $techmap1783558$auto$abc_ops_reintegrate.cc:772:reintegrate$1734330.A[1] budget 1.111000 ns (10,15) -> (10,19)
+Info:                Sink $auto$abc_ops_reintegrate.cc:772:reintegrate$1734330.A1
+Info:  0.1  5.0  Source $auto$abc_ops_reintegrate.cc:772:reintegrate$1734330.O5
+Info:  0.4  5.4    Net $techmap1783559$auto$abc_ops_reintegrate.cc:772:reintegrate$1734329.A[1] budget 1.111000 ns (10,19) -> (10,19)
+Info:                Sink $auto$abc_ops_reintegrate.cc:772:reintegrate$1734329.A4
+Info:  0.2  5.6  Source $auto$abc_ops_reintegrate.cc:772:reintegrate$1734329.O5
+Info:  1.2  6.7    Net $techmap1783560$auto$abc_ops_reintegrate.cc:772:reintegrate$1734325.A[1] budget 1.111000 ns (10,19) -> (10,16)
+Info:                Sink $auto$xilinx_dffopt.cc:341:execute$1792245.A2
+Info:  0.1  6.9  Source $auto$xilinx_dffopt.cc:341:execute$1792245.O6
+Info:  0.5  7.4    Net $auto$xilinx_dffopt.cc:347:execute$1792246 budget 3.857000 ns (10,16) -> (10,18)
+Info:                Sink $auto$ff.cc:337:slice$83035.D
+Info:  0.1  7.5  Setup $auto$ff.cc:337:slice$83035.D
+Info: 1.2 ns logic, 6.2 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.a4p_chan.clk' -> 'posedge core.clk':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$116334.Q
+Info:  1.4  1.5    Net core.time_network.cdc.rgray[3] budget 9.800000 ns (14,83) -> (13,84)
+Info:                Sink $auto$ff.cc:337:slice$118050.D
+Info:  0.1  1.6  Setup $auto$ff.cc:337:slice$118050.D
+Info: 0.2 ns logic, 1.4 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.a4p_chan.clk' -> 'posedge core.clk_sync':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$82756.Q
+Info:  1.1  1.2    Net core.sync.status_cross.rgray[0] budget 39.799999 ns (13,22) -> (13,22)
+Info:                Sink $auto$ff.cc:337:slice$113473.D
+Info:  0.1  1.3  Setup $auto$ff.cc:337:slice$113473.D
+Info: 0.2 ns logic, 1.1 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk' -> 'posedge core.a4p_chan.clk':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$90296.Q
+Info:  1.1  1.2    Net core.word_tx_cross.rgray[1] budget 19.799999 ns (17,1) -> (17,18)
+Info:                Sink $auto$ff.cc:337:slice$115341.D
+Info:  0.1  1.3  Setup $auto$ff.cc:337:slice$115341.D
+Info: 0.2 ns logic, 1.1 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk' -> 'posedge core.clk_rx':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$116176.Q
+Info:  1.3  1.4    Net core.rx_path.data.rgray[0] budget 39.799999 ns (14,187) -> (24,183)
+Info:                Sink $auto$ff.cc:337:slice$116126.D
+Info:  0.1  1.5  Setup $auto$ff.cc:337:slice$116126.D
+Info: 0.2 ns logic, 1.3 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk' -> 'posedge core.clk_sync':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$96700.Q
+Info:  1.6  1.7    Net core.command_cross.rbin[4] budget 39.799999 ns (10,79) -> (10,77)
+Info:                Sink $auto$ff.cc:337:slice$96675.D
+Info:  0.1  1.8  Setup $auto$ff.cc:337:slice$96675.D
+Info: 0.2 ns logic, 1.6 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk' -> 'posedge core.clk_tx':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$83291.Q
+Info:  0.9  1.0    Net core.tx_path.store.cx[6] budget 39.799999 ns (13,8) -> (13,8)
+Info:                Sink $auto$ff.cc:337:slice$83364.D
+Info:  0.1  1.1  Setup $auto$ff.cc:337:slice$83364.D
+Info: 0.2 ns logic, 0.9 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk_rx' -> 'posedge core.clk':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$127383.Q
+Info:  0.6  0.7    Net core.rx_path.ev.mem[0] budget 3.094000 ns (24,194) -> (23,194)
+Info:                Sink $auto$abc_ops_reintegrate.cc:772:reintegrate$1718454.A1
+Info:  0.1  0.8  Source $auto$abc_ops_reintegrate.cc:772:reintegrate$1718454.O6
+Info:  0.9  1.7    Net $techmap1767854$auto$abc_ops_reintegrate.cc:772:reintegrate$1718453.A[3] budget 2.614000 ns (23,194) -> (23,194)
+Info:                Sink $auto$xilinx_dffopt.cc:341:execute$1793183.A6
+Info:  0.1  1.8  Source $auto$xilinx_dffopt.cc:341:execute$1793183.O6
+Info:  0.7  2.6    Net $auto$xilinx_dffopt.cc:347:execute$1793184 budget 3.184000 ns (23,194) -> (23,201)
+Info:                Sink $auto$ff.cc:337:slice$115615.D
+Info:  0.1  2.7  Setup $auto$ff.cc:337:slice$115615.D
+Info: 0.4 ns logic, 2.2 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk_sync' -> 'posedge core.a4p_chan.clk':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$118090.Q
+Info:  1.1  1.2    Net core.sync.misses.rgray[3] budget 19.799999 ns (68,57) -> (65,53)
+Info:                Sink $auto$ff.cc:337:slice$118065.D
+Info:  0.1  1.3  Setup $auto$ff.cc:337:slice$118065.D
+Info: 0.2 ns logic, 1.1 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk_sync' -> 'posedge core.clk':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$120566.Q
+Info:  0.9  1.0    Net core.time_sync.cdc.rgray[1] budget 9.800000 ns (10,61) -> (13,63)
+Info:                Sink $auto$ff.cc:337:slice$120591.D
+Info:  0.1  1.1  Setup $auto$ff.cc:337:slice$120591.D
+Info: 0.2 ns logic, 0.9 ns routing
+
+Info: Critical path report for cross-domain path 'posedge core.clk_tx' -> 'posedge core.clk':
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$83388.Q
+Info:  0.8  0.9    Net core.tx_path.store.rgray[5] budget 9.800000 ns (10,9) -> (10,9)
+Info:                Sink $auto$ff.cc:337:slice$89111.D
+Info:  0.1  1.0  Setup $auto$ff.cc:337:slice$89111.D
+Info: 0.2 ns logic, 0.8 ns routing
+
+Warning: Max frequency for clock 'core.a4p_chan.clk': 47.50 MHz (FAIL at 50.00 MHz)
+Info: Max frequency for clock          'core.clk': 100.90 MHz (PASS at 100.00 MHz)
+Info: Max frequency for clock       'core.clk_rx': 134.44 MHz (PASS at 25.00 MHz)
+Info: Max frequency for clock     'core.clk_sync': 32.54 MHz (PASS at 25.00 MHz)
+Info: Max frequency for clock       'core.clk_tx': 133.51 MHz (PASS at 25.00 MHz)
+
+Info: Max delay posedge core.a4p_chan.clk -> posedge core.clk         : 1.57 ns
+Info: Max delay posedge core.a4p_chan.clk -> posedge core.clk_sync    : 1.25 ns
+Info: Max delay posedge core.clk          -> posedge core.a4p_chan.clk: 1.34 ns
+Info: Max delay posedge core.clk          -> posedge core.clk_rx      : 1.46 ns
+Info: Max delay posedge core.clk          -> posedge core.clk_sync    : 1.84 ns
+Info: Max delay posedge core.clk          -> posedge core.clk_tx      : 1.11 ns
+Info: Max delay posedge core.clk_rx       -> posedge core.clk         : 2.65 ns
+Info: Max delay posedge core.clk_sync     -> posedge core.a4p_chan.clk: 1.27 ns
+Info: Max delay posedge core.clk_sync     -> posedge core.clk         : 1.12 ns
+Info: Max delay posedge core.clk_tx       -> posedge core.clk         : 0.99 ns
+
+Info: Slack histogram:
+Info:  legend: * represents 234 endpoint(s)
+Info:          + represents [1,234) endpoint(s)
+Info: [ -1052,    970) |+
+Info: [   970,   2992) |*+
+Info: [  2992,   5014) |********+
+Info: [  5014,   7036) |*********+
+Info: [  7036,   9058) |*************+
+Info: [  9058,  11080) |************************+
+Info: [ 11080,  13102) |********************************************+
+Info: [ 13102,  15124) |**********************************************************+
+Info: [ 15124,  17146) |************************************************************ 
+Info: [ 17146,  19168) |************************************+
+Info: [ 19168,  21190) |**+
+Info: [ 21190,  23212) |*+
+Info: [ 23212,  25234) |+
+Info: [ 25234,  27256) |*+
+Info: [ 27256,  29278) |***+
+Info: [ 29278,  31300) |*****+
+Info: [ 31300,  33322) |***********+
+Info: [ 33322,  35344) |*******************+
+Info: [ 35344,  37366) |***************+
+Info: [ 37366,  39388) |********+
+Info: Running post-routing legalisation...
+
+1 warning, 0 errors

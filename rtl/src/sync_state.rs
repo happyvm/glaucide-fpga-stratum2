@@ -105,8 +105,8 @@
 //! `E+1`, and for the steady state `out(c) = f(S(c-3), inputs(c-2))`.
 //! `servo_synced` dropping, or `S` changing, reaches `synced` three edges
 //! later.
-use crate::ntp_types::{Selected, PHI_Q32};
-use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Unit};
+use super::ntp_types::{Selected, PHI_Q32};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -171,15 +171,28 @@ fn prec_table(pr: U<8>) -> U<64> {
 #[lower]
 fn rds_ref(rds: U<32>, hi: U<128>, lo: U<128>) -> U<32> {
     let t = (hi << 32u32) + lo;
-    let up = mux(Bit::from(t.slice::<0, 48>() == 0), U::<128>::from(0u8), U::<128>::from(1u8));
+    let up = mux(
+        Bit::from(t.slice::<0, 48>() == 0),
+        U::<128>::from(0u8),
+        U::<128>::from(1u8),
+    );
     let c = (t >> 48u32) + up;
-    let c32 = mux(Bit::from(c >= U::<128>::from(1u64 << 32)), U::<33>::from(0xFFFF_FFFFu32), c.slice::<0, 33>());
+    let c32 = mux(
+        Bit::from(c >= U::<128>::from(1u64 << 32)),
+        U::<33>::from(0xFFFF_FFFFu32),
+        c.slice::<0, 33>(),
+    );
     let sum = rds.zext::<33>() + c32;
-    mux(sum.bit(32), U::<32>::from(0xFFFF_FFFFu32), sum.slice::<0, 32>())
+    mux(
+        sum.bit(32),
+        U::<32>::from(0xFFFF_FFFFu32),
+        sum.slice::<0, 32>(),
+    )
 }
 
 #[derive(Trace, Default)]
-pub struct SyncState {
+pub struct SyncStateOf<const TAGGED: bool> {
+    pub stored_epoch: Reg<Bit>,
     // ---- S: the last usable Selected ----
     pub v: Reg<Bit>,
     pub peer: Reg<U<2>>,
@@ -264,8 +277,10 @@ pub struct SyncState {
     pub x3_rds: Reg<U<32>>,
 }
 
+pub type SyncState = SyncStateOf<false>;
+
 #[lower]
-impl
+impl<const TAGGED: bool>
     Unit<
         (
             Rx<Selected>,
@@ -286,7 +301,7 @@ impl
             Out<U<32>>,
             Out<U<2>>,
         ),
-    > for SyncState
+    > for SyncStateOf<TAGGED>
 {
     async fn run(
         &mut self,
@@ -315,9 +330,12 @@ impl
             let now = time.get().slice::<32, 64>();
 
             // ---------------------------------------------- pop Selected
-            let pop = Bit::from(sel.peek().is_some());
-            let _ = sel.recv_if(pop);
+            let have = Bit::from(sel.peek().is_some());
+            let _ = sel.recv_if(have);
             let s = sel.head();
+            let epoch = Bit::from(TAGGED) & time.get().bit(0);
+            let pop = have & (!Bit::from(TAGGED) | Bit::from(s.epoch == epoch));
+            let in_epoch = !Bit::from(TAGGED) | Bit::from(self.stored_epoch.get() == epoch);
             let usable = s.valid
                 & Bit::from(s.stratum >= U::<8>::from(1u8))
                 & Bit::from(s.stratum <= U::<8>::from(MAX_SRC_STRATUM));
@@ -326,15 +344,16 @@ impl
             let t4 = self.t4.get();
             let upd = self.upd.get();
             let age = mux(Bit::from(now >= t4), now - t4, U::<64>::from(0u64));
-            let fresh = Bit::from(now < upd)
-                | Bit::from(now - upd <= U::<64>::from(SYNC_TIMEOUT_Q32));
-            let ok1 = self.v.get() & servo_synced.get() & fresh;
+            let fresh =
+                Bit::from(now < upd) | Bit::from(now - upd <= U::<64>::from(SYNC_TIMEOUT_Q32));
+            let ok1 = self.v.get() & servo_synced.get() & fresh & in_epoch;
             let jit = self.jit.get();
             let floor = prec_floor(precision.get());
             let jmax = mux(Bit::from(jit > floor), jit, floor);
             let dj = self.disp.get().zext::<65>() + jmax.zext::<65>();
             let rdl = sat32(
-                self.s_rdl.get().zext::<96>() + sat32(ceil16(self.delay.get().zext::<96>())).zext::<96>(),
+                self.s_rdl.get().zext::<96>()
+                    + sat32(ceil16(self.delay.get().zext::<96>())).zext::<96>(),
             );
             let pe = self.peer.get();
             let rid = mux(
@@ -348,7 +367,8 @@ impl
             // partial products of PHI * age): (T + 2^48 - 1) >> 48 =
             // (dj + phi + ((plo + 2^48 - 1) >> 32)) >> 16, exactly (the low
             // 32 bits of the shifted part only round within the floor).
-            let lo_up = (self.p2_plo.get().zext::<52>() + U::<52>::from(0xFFFF_FFFF_FFFFu64)) >> 32u32;
+            let lo_up =
+                (self.p2_plo.get().zext::<52>() + U::<52>::from(0xFFFF_FFFF_FFFFu64)) >> 32u32;
             let hsum = self.p2_dj.get().zext::<68>()
                 + (self.p2_phi.get().zext::<68>() + lo_up.zext::<68>());
             let c48 = (hsum >> 16u32).zext::<96>();
@@ -365,20 +385,46 @@ impl
             let ms_st = self.ms_st.get();
             let ms_upd = self.ms_upd.get();
             let ms_t4 = self.ms_t4.get();
-            let m_stale = Bit::from(now >= ms_upd) & Bit::from(now - ms_upd > U::<64>::from(1024u64 << 32));
-            let e_ok = ms_v & servo_synced.get() & !m_stale;
+            let m_stale =
+                Bit::from(now >= ms_upd) & Bit::from(now - ms_upd > U::<64>::from(1024u64 << 32));
+            let e_ok = ms_v & servo_synced.get() & !m_stale & in_epoch;
             let mp = self.ms_peer.get();
-            let e_rid = mux(mp == 0, peer_ref0.get(), mux(mp == 1, peer_ref1.get(), mux(mp == 2, peer_ref2.get(), peer_ref3.get())));
+            let e_rid = mux(
+                mp == 0,
+                peer_ref0.get(),
+                mux(
+                    mp == 1,
+                    peer_ref1.get(),
+                    mux(mp == 2, peer_ref2.get(), peer_ref3.get()),
+                ),
+            );
             let e_rts = (ms_upd >> 32u32) << 32u32;
             // root delay: source root delay + delay in 16.16 rounded up, saturated.
             let md = self.ms_delay.get();
-            let md_up = (md >> 16u32) + mux(Bit::from(md.slice::<0, 16>() == 0), U::<64>::from(0u8), U::<64>::from(1u8));
-            let md32 = mux(Bit::from(md_up >= U::<64>::from(1u64 << 32)), U::<33>::from(0xFFFF_FFFFu32), md_up.slice::<0, 33>());
+            let md_up = (md >> 16u32)
+                + mux(
+                    Bit::from(md.slice::<0, 16>() == 0),
+                    U::<64>::from(0u8),
+                    U::<64>::from(1u8),
+                );
+            let md32 = mux(
+                Bit::from(md_up >= U::<64>::from(1u64 << 32)),
+                U::<33>::from(0xFFFF_FFFFu32),
+                md_up.slice::<0, 33>(),
+            );
             let md_sum = self.ms_rdl.get().zext::<33>() + md32;
-            let e_rdl = mux(md_sum.bit(32), U::<32>::from(0xFFFF_FFFFu32), md_sum.slice::<0, 32>());
+            let e_rdl = mux(
+                md_sum.bit(32),
+                U::<32>::from(0xFFFF_FFFFu32),
+                md_sum.slice::<0, 32>(),
+            );
             // root dispersion: source root dispersion + (disp + max(jitter, 2^precision)) + PHI * age.
             let m_floor = prec_table(precision.get());
-            let m_j = mux(Bit::from(self.ms_jit.get() < m_floor), m_floor, self.ms_jit.get());
+            let m_j = mux(
+                Bit::from(self.ms_jit.get() < m_floor),
+                m_floor,
+                self.ms_jit.get(),
+            );
             let m_dj = self.ms_disp.get().zext::<65>() + m_j.zext::<65>();
             let m_age = mux(Bit::from(now < ms_t4), U::<64>::from(0u8), now - ms_t4);
             // PHI * age as PHI * age[63:32] * 2^32 + PHI * age[31:0] (PHI written out: 15 ppm in
@@ -387,7 +433,11 @@ impl
             let x1_age = self.x1_age.get();
             let e_phi = self.p1_age.get().slice::<32, 32>().zext::<48>() * U::<48>::from(64_425u32);
             let e_plo = self.p1_age.get().slice::<0, 32>().zext::<48>() * U::<48>::from(64_425u32);
-            let e_rds = rds_ref(self.x2_srds.get(), self.x2_dj.get().zext::<128>() + self.x2_phi.get().zext::<128>(), self.x2_plo.get().zext::<128>());
+            let e_rds = rds_ref(
+                self.x2_srds.get(),
+                self.x2_dj.get().zext::<128>() + self.x2_phi.get().zext::<128>(),
+                self.x2_plo.get().zext::<128>(),
+            );
             let o_stratum = mux(o_ok, self.o_st.get(), U::<8>::from(16u8));
             let o_leap = mux(o_ok, U::<2>::from(0u8), U::<2>::from(3u8));
             let x1_ok = self.x1_ok.get();
@@ -395,41 +445,136 @@ impl
             let x3_ok = self.x3_ok.get();
             let fmask = U::<64>::from(0xFFFF_FFFF_0000_0000u64);
             // S is the last usable Selected.
-            check!(!(self.v.get() ^ ms_v), "v: the last Selected popped was usable (valid, stratum 1..=14)");
-            check!(Bit::from(self.peer.get() == mp) & Bit::from(self.s_st.get() == ms_st) & Bit::from(self.s_rdl.get() == self.ms_rdl.get()) & Bit::from(self.s_rds.get() == self.ms_rds.get()), "S: peer, stratum, root delay and root dispersion of the last usable Selected");
+            check!(
+                !(self.v.get() ^ ms_v),
+                "v: the last Selected popped was usable (valid, stratum 1..=14)"
+            );
+            check!(
+                Bit::from(self.peer.get() == mp)
+                    & Bit::from(self.s_st.get() == ms_st)
+                    & Bit::from(self.s_rdl.get() == self.ms_rdl.get())
+                    & Bit::from(self.s_rds.get() == self.ms_rds.get()),
+                "S: peer, stratum, root delay and root dispersion of the last usable Selected"
+            );
             check!(Bit::from(self.delay.get() == md) & Bit::from(self.disp.get() == self.ms_disp.get()) & Bit::from(self.jit.get() == self.ms_jit.get()) & Bit::from(t4 == ms_t4) & Bit::from(upd == ms_upd), "S: delay, dispersion, jitter, t4 of the last usable Selected and the time it was popped");
-            check!(!ms_v | (self.ms_ever.get() & Bit::from(ms_st >= 1) & Bit::from(ms_st <= 14)), "a usable source was popped and has stratum 1..=14");
+            check!(
+                !ms_v | (self.ms_ever.get() & Bit::from(ms_st >= 1) & Bit::from(ms_st <= 14)),
+                "a usable source was popped and has stratum 1..=14"
+            );
             // Each pipeline stage holds the expected snapshot.
             check!(!(self.p1_ok.get() ^ x1_ok) & Bit::from(self.p1_st.get() == self.x1_pst.get()) & Bit::from(self.p1_rid.get() == self.x1_rid.get()) & Bit::from(self.p1_rdl.get() == self.x1_rdl.get()) & Bit::from((self.p1_upd.get() & fmask) == self.x1_rts.get()), "stage 1 holds ok, stratum + 1, our ref id, the root delay and the update time expected");
             check!(Bit::from(self.p1_rds.get() == self.x1_srds.get()) & Bit::from(self.p1_age.get() == x1_age) & Bit::from(self.p1_dj.get() == self.x1_dj.get()), "stage 1 holds the terms of the root dispersion expected: source root dispersion, age, disp + max(jitter, 2^precision)");
             check!(!(self.p2_ok.get() ^ x2_ok) & Bit::from(self.p2_st.get() == self.x2_pst.get()) & Bit::from(self.p2_rid.get() == self.x2_rid.get()) & Bit::from(self.p2_rdl.get() == self.x2_rdl.get()) & Bit::from((self.p2_upd.get() & fmask) == self.x2_rts.get()), "stage 2 holds ok, stratum + 1, our ref id, the root delay and the update time expected");
-            check!(Bit::from(self.p2_rds.get() == self.x2_srds.get()) & Bit::from(self.p2_plo.get() == self.x2_plo.get()) & Bit::from(self.p2_phi.get() == self.x2_phi.get()) & Bit::from(self.p2_dj.get() == self.x2_dj.get()), "stage 2 holds the terms of the root dispersion expected: PHI * age in two parts");
-            check!(!x1_ok | (self.ms_ever.get() & Bit::from(self.x1_sst.get() >= 1) & Bit::from(self.x1_sst.get() <= 14) & Bit::from(self.x1_pst.get() == self.x1_sst.get() + U::<8>::from(1u8))), "stage 1 ok: a usable source of stratum 1..=14, to publish with one more");
-            check!(!x2_ok | (self.ms_ever.get() & Bit::from(self.x2_sst.get() >= 1) & Bit::from(self.x2_sst.get() <= 14) & Bit::from(self.x2_pst.get() == self.x2_sst.get() + U::<8>::from(1u8))), "stage 2 ok: a usable source of stratum 1..=14, to publish with one more");
-            check!(!x3_ok | (self.ms_ever.get() & Bit::from(self.x3_sst.get() >= 1) & Bit::from(self.x3_sst.get() <= 14) & Bit::from(self.x3_pst.get() == self.x3_sst.get() + U::<8>::from(1u8))), "stage 3 ok: a usable source of stratum 1..=14, to publish with one more");
-            check!(Bit::from(self.x1_rdl.get() >= self.x1_srdl.get()), "stage 1: the root delay expected is never below that of the source");
-            check!(Bit::from(self.x2_rdl.get() >= self.x2_srdl.get()), "stage 2: the root delay expected is never below that of the source");
-            check!(Bit::from(self.x3_rdl.get() >= self.x3_srdl.get()) & Bit::from(self.x3_rds.get() >= self.x3_srds.get()), "stage 3: the roots expected are never below those of the source");
+            check!(
+                Bit::from(self.p2_rds.get() == self.x2_srds.get())
+                    & Bit::from(self.p2_plo.get() == self.x2_plo.get())
+                    & Bit::from(self.p2_phi.get() == self.x2_phi.get())
+                    & Bit::from(self.p2_dj.get() == self.x2_dj.get()),
+                "stage 2 holds the terms of the root dispersion expected: PHI * age in two parts"
+            );
+            check!(
+                !x1_ok
+                    | (self.ms_ever.get()
+                        & Bit::from(self.x1_sst.get() >= 1)
+                        & Bit::from(self.x1_sst.get() <= 14)
+                        & Bit::from(self.x1_pst.get() == self.x1_sst.get() + U::<8>::from(1u8))),
+                "stage 1 ok: a usable source of stratum 1..=14, to publish with one more"
+            );
+            check!(
+                !x2_ok
+                    | (self.ms_ever.get()
+                        & Bit::from(self.x2_sst.get() >= 1)
+                        & Bit::from(self.x2_sst.get() <= 14)
+                        & Bit::from(self.x2_pst.get() == self.x2_sst.get() + U::<8>::from(1u8))),
+                "stage 2 ok: a usable source of stratum 1..=14, to publish with one more"
+            );
+            check!(
+                !x3_ok
+                    | (self.ms_ever.get()
+                        & Bit::from(self.x3_sst.get() >= 1)
+                        & Bit::from(self.x3_sst.get() <= 14)
+                        & Bit::from(self.x3_pst.get() == self.x3_sst.get() + U::<8>::from(1u8))),
+                "stage 3 ok: a usable source of stratum 1..=14, to publish with one more"
+            );
+            check!(
+                Bit::from(self.x1_rdl.get() >= self.x1_srdl.get()),
+                "stage 1: the root delay expected is never below that of the source"
+            );
+            check!(
+                Bit::from(self.x2_rdl.get() >= self.x2_srdl.get()),
+                "stage 2: the root delay expected is never below that of the source"
+            );
+            check!(
+                Bit::from(self.x3_rdl.get() >= self.x3_srdl.get())
+                    & Bit::from(self.x3_rds.get() >= self.x3_srds.get()),
+                "stage 3: the roots expected are never below those of the source"
+            );
             // The outputs (RFC 5905 §7.3).
-            check!(Bit::from(self.o_st.get() == self.x3_pst.get()), "the output stage holds the stratum expected");
+            check!(
+                Bit::from(self.o_st.get() == self.x3_pst.get()),
+                "the output stage holds the stratum expected"
+            );
             check!(!(o_ok ^ x3_ok), "synced iff, three cycles earlier, the last Selected was usable, the servo converged and the update was at most 1024 s old");
-            check!(!o_ok | self.ms_ever.get(), "synced only after a usable Selected");
-            check!(!o_ok | (Bit::from(o_stratum == self.x3_sst.get() + U::<8>::from(1u8)) & Bit::from(o_stratum >= 2) & Bit::from(o_stratum <= 15) & Bit::from(o_leap == 0)), "synced: stratum = stratum of the source + 1, in 2..=15, LI 0");
-            check!(o_ok | (Bit::from(o_stratum == 16) & Bit::from(o_leap == 3)), "not synced: stratum 16 and LI 3");
-            check!(!o_ok | Bit::from(self.o_rid.get() == self.x3_rid.get()), "synced: the reference id is ours for the peer of the source");
-            check!(!o_ok | Bit::from(self.o_rts.get() == self.x3_rts.get()), "synced: the reference timestamp is the time of the last update, whole seconds");
-            check!(Bit::from(self.o_rts.get().slice::<0, 32>() == 0), "the reference timestamp never carries a fraction (F10)");
-            check!(!o_ok | Bit::from(self.o_rdl.get() == self.x3_rdl.get()), "synced: root delay = sat32(source root delay + ceil16(delay))");
+            check!(
+                !o_ok | self.ms_ever.get(),
+                "synced only after a usable Selected"
+            );
+            check!(
+                !o_ok
+                    | (Bit::from(o_stratum == self.x3_sst.get() + U::<8>::from(1u8))
+                        & Bit::from(o_stratum >= 2)
+                        & Bit::from(o_stratum <= 15)
+                        & Bit::from(o_leap == 0)),
+                "synced: stratum = stratum of the source + 1, in 2..=15, LI 0"
+            );
+            check!(
+                o_ok | (Bit::from(o_stratum == 16) & Bit::from(o_leap == 3)),
+                "not synced: stratum 16 and LI 3"
+            );
+            check!(
+                !o_ok | Bit::from(self.o_rid.get() == self.x3_rid.get()),
+                "synced: the reference id is ours for the peer of the source"
+            );
+            check!(
+                !o_ok | Bit::from(self.o_rts.get() == self.x3_rts.get()),
+                "synced: the reference timestamp is the time of the last update, whole seconds"
+            );
+            check!(
+                Bit::from(self.o_rts.get().slice::<0, 32>() == 0),
+                "the reference timestamp never carries a fraction (F10)"
+            );
+            check!(
+                !o_ok | Bit::from(self.o_rdl.get() == self.x3_rdl.get()),
+                "synced: root delay = sat32(source root delay + ceil16(delay))"
+            );
             check!(!o_ok | Bit::from(self.o_rds.get() == self.x3_rds.get()), "synced: root dispersion = sat32(source root dispersion + ceil48((disp + max(jitter, 2^precision)) 2^32 + PHI age))");
-            check!(!o_ok | (Bit::from(self.o_rdl.get() >= self.x3_srdl.get()) & Bit::from(self.o_rds.get() >= self.x3_srds.get())), "synced: root delay and root dispersion are never below those of the source");
-            cover!(o_ok & Bit::from(o_stratum == 2), "synchronised to a stratum 1 source");
-            cover!(o_ok & Bit::from(o_stratum == 15), "synchronised to a stratum 14 source");
-            cover!(!o_ok & self.ms_ever.get() & ms_v, "a usable source but not synchronised");
-            cover!(o_ok & Bit::from(self.o_rds.get() == 0xFFFF_FFFFu32), "the root dispersion saturates");
+            check!(
+                !o_ok
+                    | (Bit::from(self.o_rdl.get() >= self.x3_srdl.get())
+                        & Bit::from(self.o_rds.get() >= self.x3_srds.get())),
+                "synced: root delay and root dispersion are never below those of the source"
+            );
+            cover!(
+                o_ok & Bit::from(o_stratum == 2),
+                "synchronised to a stratum 1 source"
+            );
+            cover!(
+                o_ok & Bit::from(o_stratum == 15),
+                "synchronised to a stratum 14 source"
+            );
+            cover!(
+                !o_ok & self.ms_ever.get() & ms_v,
+                "a usable source but not synchronised"
+            );
+            cover!(
+                o_ok & Bit::from(self.o_rds.get() == 0xFFFF_FFFFu32),
+                "the root dispersion saturates"
+            );
 
             with!(self <= {
                 pop ? v: usable,
                 pop & usable ? {
+                    stored_epoch: s.epoch,
                     peer: s.peer,
                     s_st: s.stratum,
                     s_rdl: s.root_delay,

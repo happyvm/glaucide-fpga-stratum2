@@ -7,7 +7,7 @@
 use ntp_fpga::clock_filter::{ClockFilter, MAXDISP, MAX_EVENT_CYCLES};
 use ntp_fpga::ntp_types::{PeerStat, Sample};
 use txhdl::comp::{chan, DefaultClock, Running, Unit};
-use txhdl::types::U;
+use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
 const MS: u64 = SEC / 1000;
@@ -15,6 +15,7 @@ const T0: u64 = 0xEC00_0000 * SEC;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Smp {
+    epoch: bool,
     peer: u8,
     offset: u64,
     delay: u64,
@@ -30,6 +31,7 @@ struct Smp {
 impl Smp {
     fn new(peer: u8, offset: i64, delay: u64, disp: u64, t4: u64) -> Smp {
         Smp {
+            epoch: false,
             peer,
             offset: offset as u64,
             delay,
@@ -44,6 +46,7 @@ impl Smp {
     }
     fn to_sample(&self) -> Sample {
         Sample {
+            epoch: Bit::from_bool(self.epoch),
             peer: U::<2>::from(self.peer),
             offset: U::<64>::from(self.offset),
             delay: U::<64>::from(self.delay),
@@ -125,6 +128,7 @@ fn parse_vectors() -> Vec<(Ev, Stat)> {
         let b: Vec<u64> = b.split_whitespace().map(num).collect();
         let ev = match a[0] {
             "sample" => Ev::S(Smp {
+                epoch: false,
                 peer: num(a[1]) as u8,
                 offset: num(a[2]),
                 delay: num(a[3]),
@@ -384,6 +388,23 @@ fn extreme_offsets() {
 }
 
 #[test]
+fn jitter_saturates_at_maxdisp_in_both_directions() {
+    for magnitude in [MAXDISP - 1, MAXDISP, MAXDISP + 1] {
+        for sign in [-1, 1] {
+            let first = -19;
+            let second = first + sign * magnitude as i64;
+            let events = [
+                Ev::S(Smp::new(0, first, 5 * MS, 0, T0)),
+                Ev::S(Smp::new(0, second, 3 * MS, 0, T0 + SEC)),
+            ];
+            let result = run(&events, true, |_| true);
+            assert_eq!(result[1].stat.offset, second as u64);
+            assert_eq!(result[1].stat.jitter, magnitude.min(MAXDISP));
+        }
+    }
+}
+
+#[test]
 fn four_peers_interleaved_are_independent() {
     let mut evs = vec![];
     for k in 0..6u64 {
@@ -413,6 +434,139 @@ fn four_peers_interleaved_are_independent() {
             assert_eq!(a.stat, b.stat);
         }
     }
+}
+
+#[test]
+fn better_sample_expires_at_exact_dispersion_limit() {
+    // At one NTP second of age a sample gains exactly 64_425 Q32 units.
+    // Use independent runs because an accepted timestamp stays latched.
+    for (disp, expires) in [(MAXDISP - 64_426, false), (MAXDISP - 64_425, true)] {
+        let best = Smp::new(0, -5 * MS as i64, MS, disp, T0);
+        let backup = Smp::new(0, 3 * MS as i64, 4 * MS, 0, T0 + SEC);
+        let events = [Ev::S(best.clone()), Ev::S(backup.clone())];
+        let actual = run(&events, false, |cycle| cycle > 900);
+        assert_eq!(actual[0].stat.t4, best.t4);
+        assert_eq!(actual[1].stat.reach, 3);
+        assert!(actual[1].stat.valid);
+        if expires {
+            assert_eq!(actual[1].stat.t4, backup.t4);
+            assert_eq!(actual[1].stat.offset, backup.offset);
+            assert_eq!(actual[1].stat.delay, backup.delay);
+            assert_eq!(actual[1].stat.disp, tail(1));
+            assert_eq!(actual[1].stat.jitter, 0);
+        } else {
+            assert_eq!(
+                actual[1].stat,
+                Stat {
+                    reach: 3,
+                    disp: ((MAXDISP - 1) >> 1) + tail(2),
+                    ..actual[0].stat.clone()
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn filter_accepts_new_era_and_rejects_delayed_old_era_sample() {
+    let before = Smp::new(2, 4 * MS as i64, 6 * MS, 0, u64::MAX - SEC / 2);
+    let after = Smp::new(2, 2 * MS as i64, 4 * MS, 0, SEC / 2 - 1);
+    let stale = Smp::new(2, -3 * MS as i64, MS, 0, before.t4 + SEC / 4);
+    let events = [Ev::S(before), Ev::S(after.clone()), Ev::S(stale)];
+    let actual = run(&events, false, |cycle| cycle % 61 > 42);
+    let accepted = &actual[1].stat;
+    assert!(accepted.valid);
+    assert_eq!(
+        (accepted.t4, accepted.offset, accepted.delay),
+        (after.t4, after.offset, after.delay)
+    );
+    assert_eq!(accepted.jitter, 2 * MS);
+    assert_eq!(accepted.disp, (64_425 >> 2) + tail(2));
+    assert_eq!(
+        actual[2].stat,
+        Stat {
+            reach: 7,
+            ..accepted.clone()
+        }
+    );
+}
+
+#[test]
+fn cold_step_releases_the_old_filter_epoch() {
+    let before = 477u64;
+    let after = 4_006_330_756u64;
+    let old_offset = ((after - before) << 32) as i64;
+    let events: Vec<_> = (0..20u64)
+        .map(|i| {
+            let (seconds, offset) = if i < 8 {
+                (before + 64 * i, old_offset)
+            } else {
+                (after + 64 * (i - 8), 0)
+            };
+            let mut sample = Smp::new(0, offset, (80 - i) * MS, 0, seconds * SEC);
+            sample.epoch = i >= 8;
+            Ev::S(sample)
+        })
+        .collect();
+    let reports = run(&events, true, |_| true);
+    let first = &reports[8].stat;
+    assert_eq!((first.reach, first.t4, first.offset), (1, after * SEC, 0));
+    // The window now contains only measurements from the corrected clock.
+    let last = &reports[19].stat;
+    assert_eq!(last.t4, (after + 64 * 11) * SEC);
+    assert_eq!(last.offset, 0);
+}
+
+#[test]
+fn retained_best_delay_reports_lower_dispersion_as_window_fills() {
+    let events: Vec<_> = (0..4)
+        .map(|i| Ev::S(Smp::new(0, 0, (i + 1) * MS, 0, T0 + i * SEC)))
+        .collect();
+    let reports = run(&events, false, |_| true);
+    assert!(reports[0].stat.disp > 3 * SEC / 2);
+    assert!(reports[3].stat.disp < 3 * SEC / 2);
+    assert!(reports.iter().all(|report| report.stat.t4 == T0));
+}
+
+#[test]
+fn reachable_peer_recovers_with_fresh_statistics_after_eight_misses() {
+    let former = Smp::new(1, -8 * MS as i64, MS, 1 << 20, T0);
+    let continuing = Smp::new(2, 4 * MS as i64, 5 * MS, 0, T0 + SEC);
+    let mut fresh = Smp::new(1, 3 * MS as i64, 12 * MS, 1 << 18, T0 + 20 * SEC);
+    fresh.ref_id = 0x4e45_5721;
+    fresh.stratum = 3;
+    let mut events = vec![Ev::S(former), Ev::S(continuing.clone())];
+    events.extend(std::iter::repeat_n(Ev::M(1), 8));
+    events.push(Ev::S(fresh.clone()));
+    events.push(Ev::M(2));
+    let actual = run(&events, false, |cycle| cycle > 800 && cycle % 79 > 56);
+    for missed in 1..8 {
+        let stat = &actual[missed + 1].stat;
+        assert!(stat.valid);
+        assert_eq!(stat.reach, 1 << missed);
+    }
+    assert!(!actual[9].stat.valid);
+    assert_eq!(actual[9].stat.reach, 0);
+    let recovered = &actual[10].stat;
+    assert!(recovered.valid);
+    assert_eq!(
+        (recovered.peer, recovered.reach, recovered.stratum),
+        (1, 1, 3)
+    );
+    assert_eq!(
+        (recovered.t4, recovered.offset, recovered.delay),
+        (fresh.t4, fresh.offset, fresh.delay)
+    );
+    assert_eq!(recovered.ref_id, fresh.ref_id);
+    assert_eq!(recovered.disp, (fresh.disp >> 1) + tail(1));
+    assert_eq!(recovered.jitter, 0);
+    assert_eq!(
+        actual[11].stat,
+        Stat {
+            reach: 2,
+            ..actual[1].stat.clone()
+        }
+    );
 }
 
 #[test]

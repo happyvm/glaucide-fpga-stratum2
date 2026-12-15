@@ -53,7 +53,7 @@
 //! wire inputs and `ready` are unconstrained.
 use crate::clocks::ClkRx;
 use crate::stream::FrameByte;
-use txhdl::comp::{Clock, In, Out, Reg, Tx, Unit};
+use txhdl::comp::{mux, Clock, In, Out, Reg, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -63,7 +63,10 @@ pub const MAX_RX_FRAME: usize = 1518;
 /// Generic in its clock for the pin-level tests (real 25 MHz ratio);
 /// [`MiiRx`] is the design's instance.
 #[derive(Trace)]
-pub struct MiiRxG<C: Clock> {
+pub struct MiiRxG<C: Clock, const CAPTURE_PINS: bool = false> {
+    pub rxd_q: Reg<U<4>, C>,
+    pub dv_q: Reg<Bit, C>,
+    pub er_q: Reg<Bit, C>,
     /// Frame body in progress (after the SFD).
     pub body: Reg<Bit, C>,
     /// Waiting for `rx_dv` to fall (frame aborted or dropped).
@@ -96,9 +99,12 @@ pub struct MiiRxG<C: Clock> {
 /// The design's instance, at the board's `eth_rx_clk`.
 pub type MiiRx = MiiRxG<ClkRx>;
 
-impl<C: Clock> Default for MiiRxG<C> {
+impl<C: Clock, const CAPTURE_PINS: bool> Default for MiiRxG<C, CAPTURE_PINS> {
     fn default() -> Self {
         MiiRxG {
+            rxd_q: Default::default(),
+            dv_q: Default::default(),
+            er_q: Default::default(),
             body: Default::default(),
             skip: Default::default(),
             half: Default::default(),
@@ -119,11 +125,9 @@ impl<C: Clock> Default for MiiRxG<C> {
 }
 
 #[lower]
-impl<C: Clock>
-    Unit<
-        (In<U<4>, C>, In<Bit, C>, In<Bit, C>),
-        (Tx<FrameByte, C>, Out<Bit, C>),
-    > for MiiRxG<C>
+impl<C: Clock, const CAPTURE_PINS: bool>
+    Unit<(In<U<4>, C>, In<Bit, C>, In<Bit, C>), (Tx<FrameByte, C>, Out<Bit, C>)>
+    for MiiRxG<C, CAPTURE_PINS>
 {
     async fn run(
         &mut self,
@@ -132,9 +136,10 @@ impl<C: Clock>
     ) {
         loop {
             C::rising().await;
-            let d = rxd.get();
-            let dv = rx_dv.get();
-            let er = rx_er.get();
+            let capture = Bit::from(CAPTURE_PINS);
+            let d = mux(capture, self.rxd_q.get(), rxd.get());
+            let dv = mux(capture, self.dv_q.get(), rx_dv.get());
+            let er = mux(capture, self.er_q.get(), rx_er.get());
             let body = self.body.get();
             let skip = self.skip.get();
             let half = self.half.get();
@@ -164,24 +169,40 @@ impl<C: Clock>
             // One send site: held byte, as non-last, final or cut.
             let go = (send_prev & room) | (tail & room) | flush;
             let last = toolong | fin | flush;
-            let errb = toolong
-                | (fin & (er_seen | half))
-                | (flush & self.pend_err.get());
+            let errb = toolong | (fin & (er_seen | half)) | (flush & self.pend_err.get());
             let sent_last = go & last;
             let hold_out = self.hold.get();
 
-            check!(!pend | (have & !body), "a pending byte is held and not in a body");
+            check!(
+                !pend | (have & !body),
+                "a pending byte is held and not in a body"
+            );
             check!(!half | body, "a half byte only inside a body");
             check!(!body | !skip, "body and skip are exclusive");
-            check!(body | pend | !have, "a held byte belongs to a body or is pending");
-            check!(!(body | pend) | self.m_in.get(), "a body or a pending byte follows an SFD");
-            check!(cnt <= 1518, "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)");
+            check!(
+                body | pend | !have,
+                "a held byte belongs to a body or is pending"
+            );
+            check!(
+                !(body | pend) | self.m_in.get(),
+                "a body or a pending byte follows an SFD"
+            );
+            check!(
+                cnt <= 1518,
+                "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)"
+            );
             check!(
                 self.m_n.get() + have.zext::<11>() == cnt,
                 "bytes counted are the bytes sent plus the held one"
             );
-            check!(have | (cnt == 0), "no held byte means no byte of the frame yet");
-            check!(have | (self.m_n.get() == 0), "no held byte means nothing sent yet");
+            check!(
+                have | (cnt == 0),
+                "no held byte means no byte of the frame yet"
+            );
+            check!(
+                have | (self.m_n.get() == 0),
+                "no held byte means nothing sent yet"
+            );
             check!(
                 !self.sfd_r.get() | (body & !have),
                 "the SFD pulse is followed by a fresh body"
@@ -204,8 +225,14 @@ impl<C: Clock>
                     self.m_n.get() + 1 <= 1518,
                     "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)"
                 );
-                check!(!errb | last, "err only together with last (stream contract 2)");
-                check!(!last | have, "last follows at least one byte (stream contract 1)");
+                check!(
+                    !errb | last,
+                    "err only together with last (stream contract 2)"
+                );
+                check!(
+                    !last | have,
+                    "last follows at least one byte (stream contract 1)"
+                );
                 check!(
                     !(fin & (er_seen | half)) | errb,
                     "rx_er or a leftover nibble marks the frame bad (stream contract 4)"
@@ -231,6 +258,7 @@ impl<C: Clock>
             }
 
             with!(self <= {
+                Bit::One ? { rxd_q: rxd.get(), dv_q: rx_dv.get(), er_q: rx_er.get() },
                 Bit::One ? sfd_r: sfd_now,
                 Bit::One ? m_sfd: self.sfd_r.get(),
                 Bit::One ? m_body: body,
@@ -268,7 +296,9 @@ impl<C: Clock>
                 },
                 fin & !have ? m_in: Bit::Zero,
             });
-            sfd.set(self.sfd_r.get());
+            // With input capture, decode SFD from the IOB registers directly.
+            // RxIngress then samples the pulse on the original MII edge.
+            sfd.set(mux(capture, sfd_now, self.sfd_r.get()));
         }
     }
 }

@@ -51,7 +51,9 @@ create_clock -period 40.000 -name eth_tx_clk [get_ports eth_tx_clk]
 ## MII timing, 100 Mb/s (DP83848J, datasheet SNLS250E rev. E)
 # PHY -> FPGA: RXD, RX_DV and RX_ER are launched by the PHY on RX_CLK.
 # Table T2.5.2: RX_CLK to RXD/RX_DV/RX_ER delay, 10 ns min, 30 ns max.
-set_input_delay -clock eth_rx_clk -min 10.000 -max 30.000 \
+set_input_delay -clock eth_rx_clk -min 10.000 \
+    [get_ports {eth_rx_dv eth_rx_er eth_rxd[0] eth_rxd[1] eth_rxd[2] eth_rxd[3]}]
+set_input_delay -clock eth_rx_clk -max 30.000 \
     [get_ports {eth_rx_dv eth_rx_er eth_rxd[0] eth_rxd[1] eth_rxd[2] eth_rxd[3]}]
 
 # FPGA -> PHY: TXD and TX_EN are launched on eth_tx_clk.
@@ -63,8 +65,7 @@ set_output_delay -clock eth_tx_clk -max 10.000 \
 set_output_delay -clock eth_tx_clk -min 0.000 \
     [get_ports {eth_tx_en eth_txd[0] eth_txd[1] eth_txd[2] eth_txd[3]}]
 
-# IOB TRUE: only takes effect if the top level registers these ports
-# (input flop for rx, output flop for tx). Vivado ignores it otherwise.
+# IOB TRUE packs the mii_rx input capture flops and mii_tx output flops.
 set_property IOB TRUE [get_ports {eth_rx_dv eth_rx_er eth_rxd[0] eth_rxd[1] eth_rxd[2] eth_rxd[3]}]
 set_property IOB TRUE [get_ports {eth_tx_en eth_txd[0] eth_txd[1] eth_txd[2] eth_txd[3]}]
 

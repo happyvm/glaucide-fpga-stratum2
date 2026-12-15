@@ -8,14 +8,13 @@
 create_generated_clock -name eth_ref_clk_fwd -source [get_pins u_ref_oddr/C] \
     -divide_by 1 [get_ports eth_ref_clk]
 
-# clk_sys (MMCM CLKOUT0) and clk_25 (CLKOUT1) are derived by Vivado from
-# clk_100. The PHY clocks eth_rx_clk / eth_tx_clk (through BUFG and BUFGCE)
-# are unrelated to them and to each other. Every crossing is a Gray-code or
-# handshake synchroniser inside rx_path / tx_path (ChanCdc, req/ack), or a
-# two-flop ASYNC_REG synchroniser in the wrapper (MII clock enables, MMCM
-# locked); the reset reaches the MII domains only while their clocks are
-# stopped (wrapper header). The XDC's own set_clock_groups names clk_100
-# alone; this one includes the generated clocks.
+# clk_sys (MMCM CLKOUT0), clk_25 (CLKOUT1), and, in split32 mode,
+# clk_net (CLKOUT2) are derived by Vivado from
+# clk_100. The PHY clocks eth_rx_clk / eth_tx_clk (through BUFG) are
+# unrelated to them and to each other. The MII data crossings use Gray
+# pointers or handshakes inside rx_path / tx_path. The wrapper synchronizes
+# reset release separately in each PHY clock domain. The board XDC names
+# clk_100 alone; this group also includes the generated clocks.
 set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks clk_100] \
     -group [get_clocks -include_generated_clocks eth_rx_clk] \

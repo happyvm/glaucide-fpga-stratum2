@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Cycle-by-cycle tests of the MII receiver (T1.1).
 use ntp_fpga::clocks::ClkRx;
-use ntp_fpga::mii_rx::MiiRx;
+use ntp_fpga::mii_rx::MiiRxG;
 use ntp_fpga::stream::FrameByte;
 use txhdl::comp::{chan, signal, Running, Unit};
 use txhdl::types::{Bit, U};
@@ -51,12 +51,19 @@ fn gap(n: usize) -> Vec<Cy> {
 /// Drive `cycles`, one per clock; `take(t)` tells whether the consumer
 /// accepts at cycle `t`.
 fn run(cycles: &[Cy], take: impl Fn(usize) -> bool) -> Out {
+    run_with_capture::<false>(cycles, take)
+}
+
+fn run_with_capture<const CAPTURE_PINS: bool>(
+    cycles: &[Cy],
+    take: impl Fn(usize) -> bool,
+) -> Out {
     let (d_o, d) = signal::<U<4>, ClkRx>();
     let (dv_o, dv) = signal::<Bit, ClkRx>();
     let (er_o, er) = signal::<Bit, ClkRx>();
     let (tx, rx) = chan::<FrameByte, ClkRx>();
     let (sfd_o, sfd) = signal::<Bit, ClkRx>();
-    let mut m = MiiRx::default();
+    let mut m = MiiRxG::<ClkRx, CAPTURE_PINS>::default();
     let mut sim = Running::new(m.run((d, dv, er), (tx, sfd_o)));
     let mut out = Out { bytes: vec![], sfd: vec![] };
     for t in 0..cycles.len() + 12 {
@@ -137,6 +144,27 @@ fn plain_frame(n: usize, pre: usize) {
     // Latency: the final byte is sent one edge after the last nibble.
     let end = 3 + pre + 1 + 2 * n; // first cycle with rx_dv low
     assert_eq!(f[0].last().unwrap().t, end + 1);
+}
+
+#[test]
+fn input_capture_preserves_sfd_cycle_and_pipelines_data_and_error_together() {
+    let p = payload(48);
+    let mut cycles = gap(3);
+    cycles.extend(wire(15, &p, false, None));
+    cycles.extend(gap(24));
+    cycles.extend(wire(15, &p, false, Some(93)));
+    cycles.extend(gap(24));
+    cycles.extend(wire(15, &p, true, None));
+    let direct = run(&cycles, |_| true);
+    let captured = run_with_capture::<true>(&cycles, |_| true);
+    assert_eq!(direct.sfd.len(), 3);
+    assert_eq!(captured.sfd, direct.sfd);
+
+    let mut expected = direct.bytes;
+    for byte in &mut expected {
+        byte.t += 1;
+    }
+    assert_eq!(captured.bytes, expected);
 }
 
 #[test]

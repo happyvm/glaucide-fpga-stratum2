@@ -18,6 +18,27 @@ const M96: u128 = (1u128 << 96) - 1;
 /// Longest processing (poll 10) plus margin.
 const SETTLE: usize = 70;
 
+#[test]
+fn signed_threshold_boundaries_and_extreme_offsets() {
+    use ntp_fpga::servo::{above_step,above_panic,PANICT_Q};
+    let mut offsets=vec![0,1,u64::MAX,1u64<<63,(1u64<<63)-1,1u64<<32,u64::MAX-(1u64<<32)+1];
+    for k in [STEPT_Q,PANICT_Q] {
+        for d in [k-1,k,k+1] {offsets.push(d);offsets.push(d.wrapping_neg());}
+    }
+    let mut rng=0x9e3779b97f4a7c15u64;
+    for _ in 0..10_000 {rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;offsets.push(rng);}
+    for th in offsets {
+        let a=(th as i64).unsigned_abs();
+        assert_eq!(above_step(U::from(th)).to_bool(),a>STEPT_Q,"{th:016x}");
+        assert_eq!(above_panic(U::from(th)).to_bool(),a>PANICT_Q,"{th:016x}");
+    }
+    for off in [STEPT_Q-1,STEPT_Q,STEPT_Q+1,(STEPT_Q-1).wrapping_neg(),STEPT_Q.wrapping_neg(),(STEPT_Q+1).wrapping_neg(),1u64<<63] {
+        let mut b=bench();b.cycle();
+        let obs=b.event(sel(true,off,0),1000*Q32,4,SETTLE);
+        assert_eq!(obs.iter().filter(|o|o.step_en).count(),usize::from((off as i64).unsigned_abs()>STEPT_Q));
+    }
+}
+
 fn q32(s: f64) -> u64 {
     (s * Q32 as f64).round() as i64 as u64
 }
@@ -215,8 +236,8 @@ fn cycles_per_event() {
         let p = s1 - 1;
         let t1 = obs.iter().position(|o| o.trim != 0).unwrap();
         assert_eq!((t1 - p) as u64, process_cycles(pn), "poll {poll}");
-        assert_eq!(process_cycles(pn), 50 + pn as u64);
-        assert!(process_cycles(pn) <= 60);
+        assert_eq!(process_cycles(pn), 51 + pn as u64);
+        assert!(process_cycles(pn) <= 61);
         assert_eq!(signed32(obs[t1].trim), first_slew(off, pn), "poll {poll}");
         assert!(obs[..t1].iter().all(|o| o.trim == 0));
         assert!(obs.iter().all(|o| !o.step_en));

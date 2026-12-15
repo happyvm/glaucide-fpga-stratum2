@@ -66,13 +66,13 @@
 //! `docs/formal.md` (proved with `tools/formal/prove.sh csum prove`). The
 //! only `assume!`s are the two stream contract clauses: `err` only with
 //! `last`, and at most 1518 bytes.
-use txhdl::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{
     assume, check, cover, lower, Trace, Transaction as TransactionDerive, Value as ValueDerive,
 };
 
-use crate::stream::FrameByte;
+use super::stream::FrameByte;
 
 /// Adds one 16-bit word to a 32-bit running sum. No end-around carry: a
 /// sum of up to 65536 words stays below 2^32 (see the module documentation).
@@ -89,6 +89,21 @@ pub fn csum_fold(acc: U<32>) -> U<16> {
     let x1 = (acc & U::<32>::from(0xFFFFu32)) + (acc >> 16u32);
     let x2 = (x1 & U::<32>::from(0xFFFFu32)) + (x1 >> 16u32);
     x2.slice::<0, 16>()
+}
+
+/// End-around-carry addition with a canonical 16-bit running sum. Unlike
+/// truncating a plain sum, this preserves both 0x0000 and negative zero 0xFFFF.
+#[lower]
+pub fn csum16_add(acc: U<16>, word: U<16>) -> U<16> {
+    let wide = acc.zext::<17>() + word.zext::<17>();
+    wide.slice::<0, 16>() + wide.bit(16).zext::<16>()
+}
+
+/// Test the next sum without placing the carry fold before the comparator.
+#[lower]
+pub fn csum16_ok_after_add(acc: U<16>, word: U<16>) -> Bit {
+    let wide = acc.zext::<17>() + word.zext::<17>();
+    Bit::from(wide == 0xffffu32) | Bit::from(wide == 0x1fffeu32)
 }
 
 /// `csum_fold(acc) == 0xFFFF` (the receiver's test) with a single fold:

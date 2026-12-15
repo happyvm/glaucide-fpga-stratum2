@@ -1,0 +1,7 @@
+#[path="support/native_tx_adapters.rs"]
+mod tx_adapters;
+use tx_adapters::Ip6 as Ipv6Tx;
+#[path="support/native_rx_adapters.rs"]
+mod adapters;
+use adapters::V6 as Ipv6Rx;
+include!("support/ipv6_cases.rs");

@@ -1,0 +1,85 @@
+   Compiling ntp_fpga v0.1.0 (/mnt/c/Users/JC/Documents/Codex/2026-12-13/https-github-com-happyvm-glaucide-fpga/source/rtl)
+warning: unused import: `assume`
+   --> rtl/src/ntp_client.rs:330:13
+    |
+330 | use txhdl::{assume, check, cover, lower, with, Trace};
+    |             ^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary parentheses around assigned value
+   --> rtl/src/udp4_tx.rs:219:24
+    |
+219 |             let rest = (is_req | is_out);
+    |                        ^               ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+219 -             let rest = (is_req | is_out);
+219 +             let rest = is_req | is_out;
+    |
+
+warning: unnecessary parentheses around assigned value
+   --> rtl/src/udp6_tx.rs:234:24
+    |
+234 |             let rest = (is_req | is_out);
+    |                        ^               ^
+    |
+help: remove these parentheses
+    |
+234 -             let rest = (is_req | is_out);
+234 +             let rest = is_req | is_out;
+    |
+
+warning: `ntp_fpga` (lib) generated 3 warnings (run `cargo fix --lib -p ntp_fpga` to apply 3 suggestions)
+    Finished `release` profile [optimized] target(s) in 2m 54s
+     Running tests/csum.rs (target/release/build/ntp_fpga/a3ea2a3e6f1c5cc7/out/csum-a3ea2a3e6f1c5cc7)
+
+running 16 tests
+test ffff_word_is_ok_and_sums_to_zero ... ok
+test all_zero_data_gives_ffff_and_not_ok ... ok
+test fold_and_add_small_cases ... ok
+test back_to_back_streams_are_independent ... ok
+test pseudo_v4_seed_matches_python ... ok
+test one_byte_and_odd_and_even_lengths ... ok
+test ipv4_header_with_good_checksum_is_ok_and_flipped_bit_is_not ... ok
+test accumulator_bound_holds_for_64k_streams ... ok
+test python_vectors ... ok
+test pseudo_v6_seed_matches_python ... ok
+test long_frames_1517_and_1518 ... ok
+test rfc1071_section3_example ... ok
+test receiver_checksum_accepts_every_negative_zero_representation ... ok
+test seed_is_sampled_once_per_stream ... ok
+test udp_zero_checksum_is_sent_as_ffff ... ok
+test random_streams_match_reference_back_to_back ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/prefix32.rs (target/release/build/ntp_fpga/811ec77fd1e17a1b/out/prefix32-811ec77fd1e17a1b)
+
+running 5 tests
+test ethernet_unaligned_every_tail_and_stalls ... ok
+test udp_aligned_every_tail_and_stalls ... ok
+test ipv4_aligned_every_tail_and_stalls ... ok
+test ipv6_aligned_every_tail_and_stalls ... ok
+test lowers_native_word_alignment ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/top_split32.rs (target/release/build/ntp_fpga/9fd223976bbca9d8/out/top_split32-9fd223976bbca9d8)
+
+running 11 tests
+test udp_arb_alternates_whole_packets ... ok
+test with_client_netlist_has_the_client_side ... ok
+test startup_resolves_and_sends_requests ... ok
+test reply_reaches_the_filter_and_spoof_does_not ... ok
+test gigabit_offered_load_ipv6_ntp ... ok
+test server_answers_while_client_polls ... ok
+test gigabit_offered_load_ipv4_minimum_ntp ... ok
+test gigabit_offered_load_mixed_families ... ok
+test iburst_steps_the_clock_and_server_becomes_stratum_3 ... ok
+test server_t3_error_with_client_wired ... ok
+test client_t1_error_at_mii_granularity ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.78s

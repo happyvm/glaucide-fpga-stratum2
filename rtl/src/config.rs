@@ -89,9 +89,6 @@
 //! The check is `Config::<C>::CHECK`, forced by `Default`, and the sets
 //! [`Board`] and [`Test`] also carry a module-level `const` assertion.
 use std::marker::PhantomData;
-use txhdl::comp::{Clock, DefaultClock, Out, Unit};
-use txhdl::types::{Bit, U};
-use txhdl::{check, lower, Trace};
 
 /// The configuration of one build: every constant the design reads.
 pub trait ConfigSet {
@@ -153,7 +150,7 @@ impl ConfigSet for Board {
     const GATEWAY_IP4: u32 = 0xC000_02FE; // 192.0.2.254
     const NETMASK4: u32 = 0xFFFF_FF00; // /24
     const GATEWAY_IP6: u128 = 0xFE80_0000_0000_0000_0000_0000_0000_0001; // fe80::1
-    // 2001:db8:0:1::50:1 (low 24 bits 0x500001 = those of the link-local address)
+                                                                         // 2001:db8:0:1::50:1 (low 24 bits 0x500001 = those of the link-local address)
     const LOCAL_GUA: u128 = 0x2001_0DB8_0000_0001_0000_0000_0050_0001;
     const GUA_ENABLED: bool = true;
     const UPSTREAM: [(bool, u128, bool); 4] = [
@@ -172,6 +169,31 @@ impl ConfigSet for Board {
     const ENTROPY_SEED: u64 = 0x6E74_705F_7365_6564;
 }
 
+/// Bring-up image on the 192.168.0.0/24 LAN, using ACOnet via 192.168.0.1.
+#[derive(Default)]
+pub struct BoardAconet;
+impl ConfigSet for BoardAconet {
+    const LOCAL_MAC: u64 = Board::LOCAL_MAC;
+    const LOCAL_IP4: u32 = u32::from_be_bytes([192, 168, 0, 250]);
+    const GATEWAY_IP4: u32 = u32::from_be_bytes([192, 168, 0, 1]);
+    const NETMASK4: u32 = Board::NETMASK4;
+    const GATEWAY_IP6: u128 = Board::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = Board::LOCAL_GUA;
+    const GUA_ENABLED: bool = Board::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = [
+        (false, u32::from_be_bytes([193, 171, 23, 163]) as u128, true),
+        (false, 0, false),
+        (false, 0, false),
+        (false, 0, false),
+    ];
+    const POLL_LOG2: u8 = Board::POLL_LOG2;
+    const PRECISION_LOG2: i8 = Board::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = Board::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = Board::KOD_ENABLE;
+    const RATE_SECRET: u64 = Board::RATE_SECRET;
+    const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
+}
+
 /// The Python model (`tools/golden/vectors.py`): the addresses of the
 /// golden vectors. The server is 02:00:00:00:00:01, 192.0.2.1, the upstream
 /// is 192.0.2.99 / 2001:db8::99 (the golden Reference ID).
@@ -182,9 +204,9 @@ impl ConfigSet for Test {
     const LOCAL_IP4: u32 = 0xC000_0201; // 192.0.2.1
     const GATEWAY_IP4: u32 = 0xC000_02FE; // 192.0.2.254
     const NETMASK4: u32 = 0xFFFF_FF00; // /24
-    // fe80::1: on a real network this is the router's link-local address.
+                                       // fe80::1: on a real network this is the router's link-local address.
     const GATEWAY_IP6: u128 = 0xFE80_0000_0000_0000_0000_0000_0000_0001; // fe80::1
-    // 2001:db8::1, the golden model's SRV_GUA (low 24 bits 0x000001)
+                                                                         // 2001:db8::1, the golden model's SRV_GUA (low 24 bits 0x000001)
     const LOCAL_GUA: u128 = 0x2001_0DB8_0000_0000_0000_0000_0000_0001;
     const GUA_ENABLED: bool = true;
     const UPSTREAM: [(bool, u128, bool); 4] = [
@@ -251,7 +273,8 @@ impl<C: ConfigSet> Checks<C> {
             "LOCAL_MAC must be a 48-bit unicast address"
         );
         assert!(
-            solicited_node_low24(C::LOCAL_GUA) == solicited_node_low24(eui64_link_local(C::LOCAL_MAC)),
+            solicited_node_low24(C::LOCAL_GUA)
+                == solicited_node_low24(eui64_link_local(C::LOCAL_MAC)),
             "LOCAL_GUA and the link-local address must share their low 24 bits (one sn_low)"
         );
         assert!(
@@ -275,160 +298,4 @@ const _: () = assert!(
 );
 const _: () = Checks::<Test>::OK;
 
-/// The configuration unit. Drives the wires of the set `C`.
-#[derive(Trace)]
-pub struct Config<C: ConfigSet> {
-    _c: PhantomData<C>,
-}
-
-impl<C: ConfigSet> Config<C> {
-    /// The derived constants, computed once here so that the lowered body
-    /// only names constants.
-    const LL: u128 = eui64_link_local(C::LOCAL_MAC);
-    const GUA: u128 = C::LOCAL_GUA;
-    const SN: u32 = solicited_node_low24(Self::LL);
-}
-
-impl<C: ConfigSet> Default for Config<C> {
-    fn default() -> Self {
-        // Forces the compile-time checks of the set when a unit is built.
-        let () = Checks::<C>::OK;
-        Config { _c: PhantomData }
-    }
-}
-
-#[lower]
-impl<C: ConfigSet>
-    Unit<
-        (),
-        (
-            Out<U<48>>,
-            Out<U<32>>,
-            Out<U<128>>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<U<24>>,
-            Out<U<32>>,
-            Out<U<128>>,
-            Out<U<32>>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<8>>,
-            Out<U<8>>,
-            Out<U<16>>,
-        ),
-    > for Config<C>
-{
-    async fn run(
-        &mut self,
-        _inputs: (),
-        (
-            local_mac,
-            local_ip4,
-            local_ll,
-            local_gua,
-            gua_valid,
-            sn_low,
-            gateway,
-            gateway6,
-            netmask,
-            up0_addr,
-            up0_v6,
-            up0_en,
-            up1_addr,
-            up1_v6,
-            up1_en,
-            up2_addr,
-            up2_v6,
-            up2_en,
-            up3_addr,
-            up3_v6,
-            up3_en,
-            poll_log2,
-            precision,
-            rate_limit,
-        ): (
-            Out<U<48>>,
-            Out<U<32>>,
-            Out<U<128>>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<U<24>>,
-            Out<U<32>>,
-            Out<U<128>>,
-            Out<U<32>>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<128>>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<8>>,
-            Out<U<8>>,
-            Out<U<16>>,
-        ),
-    ) {
-        loop {
-            DefaultClock::rising().await;
-            // Guarantees (formal, written by the orchestrator): the texts are
-            // exactly those of the `assume!`s of the consumers, so that
-            // tools/formal/contracts.py pairs them.
-            check!(
-                !U::<48>::new(C::LOCAL_MAC as u128).bit(40),
-                "local_mac is a unicast address (group bit clear)"
-            );
-            check!(
-                U::<24>::new(Self::SN as u128) == U::<24>::new((Self::GUA & 0xFF_FFFF) as u128),
-                "sn_low is the low 24 bits of both of our IPv6 addresses"
-            );
-            check!(
-                U::<8>::new((C::GATEWAY_IP6 >> 120) as u128) != U::<8>::new(0xFF),
-                "the IPv6 gateway is not a multicast address (ff00::/8)"
-            );
-            check!(
-                U::<128>::new(C::GATEWAY_IP6) != U::<128>::new(0),
-                "the IPv6 gateway is not the unspecified address ::"
-            );
-            local_mac.set(U::<48>::new(C::LOCAL_MAC as u128));
-            local_ip4.set(U::<32>::new(C::LOCAL_IP4 as u128));
-            local_ll.set(U::<128>::new(Self::LL));
-            local_gua.set(U::<128>::new(Self::GUA));
-            gua_valid.set(Bit::from_bool(C::GUA_ENABLED));
-            sn_low.set(U::<24>::new(Self::SN as u128));
-            gateway.set(U::<32>::new(C::GATEWAY_IP4 as u128));
-            gateway6.set(U::<128>::new(C::GATEWAY_IP6));
-            netmask.set(U::<32>::new(C::NETMASK4 as u128));
-            up0_addr.set(U::<128>::new(C::UPSTREAM[0].1));
-            up0_v6.set(Bit::from_bool(C::UPSTREAM[0].0));
-            up0_en.set(Bit::from_bool(C::UPSTREAM[0].2));
-            up1_addr.set(U::<128>::new(C::UPSTREAM[1].1));
-            up1_v6.set(Bit::from_bool(C::UPSTREAM[1].0));
-            up1_en.set(Bit::from_bool(C::UPSTREAM[1].2));
-            up2_addr.set(U::<128>::new(C::UPSTREAM[2].1));
-            up2_v6.set(Bit::from_bool(C::UPSTREAM[2].0));
-            up2_en.set(Bit::from_bool(C::UPSTREAM[2].2));
-            up3_addr.set(U::<128>::new(C::UPSTREAM[3].1));
-            up3_v6.set(Bit::from_bool(C::UPSTREAM[3].0));
-            up3_en.set(Bit::from_bool(C::UPSTREAM[3].2));
-            poll_log2.set(U::<8>::new(C::POLL_LOG2 as u128));
-            precision.set(U::<8>::new(C::PRECISION_LOG2 as u8 as u128));
-            rate_limit.set(U::<16>::new(C::RATE_LIMIT_PER_S as u128));
-        }
-    }
-}
+pub use crate::config_clocked::Config;

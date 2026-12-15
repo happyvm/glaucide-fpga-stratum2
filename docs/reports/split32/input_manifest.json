@@ -1,0 +1,52 @@
+{
+  "types": {
+    "LUT3": 15421,
+    "LUT4": 6095,
+    "LUT2": 12182,
+    "LUT5": 8066,
+    "LUT6": 6482,
+    "INV": 240,
+    "CARRY4": 766,
+    "BUFG": 5,
+    "FDRE": 42048,
+    "FDSE": 47,
+    "DSP48E1": 12,
+    "IBUF": 13,
+    "OBUF": 12,
+    "$scopeinfo": 236,
+    "RAM32M": 348,
+    "RAM64M": 104,
+    "RAMB36E1": 5
+  },
+  "clocks_mhz": {
+    "core.clk": 100,
+    "core.a4p_chan.clk": 50,
+    "core.clk_sync": 25,
+    "core.clk_rx": 25,
+    "core.clk_tx": 25
+  },
+  "critical_carry_audit": {
+    "core.clock.acc": {
+      "carry4_count_in_D_cone": 42,
+      "required_minimum": 24
+    },
+    "core.server.hacc": {
+      "carry4_count_in_D_cone": 16,
+      "required_minimum": 16
+    },
+    "core.server.hi_acc": {
+      "carry4_count_in_D_cone": 8,
+      "required_minimum": 8
+    },
+    "core.client.rd1": {
+      "carry4_count_in_D_cone": 16,
+      "required_minimum": 16
+    }
+  },
+  "unused_carry_pins_removed": [
+    "$flatten\\core.\\client.$split32.v:14912$mul$23350.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.sliceA[0].mul",
+    "$flatten\\core.\\client.$split32.v:14913$mul$23351.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.sliceA[0].mul"
+  ],
+  "rtl_sha256": "cef19dcaf4549aac896ba6c1ab54d00d0ed295aa71f97f4df2b3a7a8991f794c",
+  "synthesis_sha256": "780c1e34760fb234df3e72ec94af74356cb9dbcaf6eebe57960a6812e9fecfe3"
+}

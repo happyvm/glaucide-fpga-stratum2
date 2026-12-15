@@ -1,0 +1,282 @@
+{
+  "profile": "top_gen --with-client --native32 --split-clocks",
+  "synthesis": {
+    "types": {
+      "LUT6": 6127,
+      "LUT5": 7917,
+      "LUT2": 11040,
+      "LUT4": 5808,
+      "LUT3": 13666,
+      "INV": 249,
+      "CARRY4": 757,
+      "BUFG": 5,
+      "FDRE": 38306,
+      "FDSE": 49,
+      "DSP48E1": 12,
+      "IBUF": 13,
+      "OBUF": 12,
+      "$scopeinfo": 232,
+      "RAM32M": 348,
+      "RAM64M": 104,
+      "RAMB36E1": 5
+    },
+    "clocks_mhz": {
+      "core.clk": 100,
+      "core.a4p_chan.clk": 50,
+      "core.clk_sync": 25,
+      "core.clk_rx": 25,
+      "core.clk_tx": 25
+    },
+    "critical_carry_audit": {
+      "core.clock.acc": {
+        "carry4_count_in_D_cone": 42,
+        "required_minimum": 24
+      },
+      "core.server.hacc": {
+        "carry4_count_in_D_cone": 16,
+        "required_minimum": 16
+      },
+      "core.server.hi_acc": {
+        "carry4_count_in_D_cone": 8,
+        "required_minimum": 8
+      },
+      "core.client.rd1": {
+        "carry4_count_in_D_cone": 16,
+        "required_minimum": 16
+      }
+    },
+    "unused_carry_pins_removed": [
+      "$flatten\\core.\\client.$split32.v:14834$mul$23349.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.sliceA[0].mul",
+      "$flatten\\core.\\client.$split32.v:14835$mul$23350.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.genblk1.sliceA[0].mul"
+    ],
+    "rtl_sha256": "098f5836900359c1c7537b701864476023f5e4a1f27444692a15629b27e02b36",
+    "synthesis_sha256": "29021e46780007271a30548c2f40bd5f10a0a6a1a59ebe2187511361eb4a601b"
+  },
+  "regressions": {
+    "rust": {
+      "pass": 627,
+      "fail": 0,
+      "ignored": 1
+    },
+    "gigabit": {
+      "pass": 3,
+      "fail": 0,
+      "ignored": 0,
+      "stimulus": [
+        "Native complete path: 8192 replies, 933888 wire octets offered at 1 Gb/s, elapsed7470210ns between output SFDs",
+        "Native complete path: 8192 replies, 1015808 wire octets offered at 1 Gb/s, elapsed8125665ns between output SFDs",
+        "Native complete path: 8192 replies, 1097728 wire octets offered at 1 Gb/s, elapsed8780760ns between output SFDs"
+      ]
+    }
+  },
+  "generated_rtl": {},
+  "formal": {},
+  "routes": {
+    "seed-2": {
+      "timing": {
+        "scope": "routed core only; experimental nextpnr-xilinx timing; no Vivado hold/IO/MMCM signoff",
+        "routing_complete": true,
+        "clocks": {
+          "core.a4p_chan.clk": {
+            "fmax_mhz": 48.95,
+            "target_mhz": 50.0,
+            "status": "FAIL",
+            "margin_ns_approx": -0.4290091930541351
+          },
+          "core.clk": {
+            "fmax_mhz": 107.04,
+            "target_mhz": 100.0,
+            "status": "PASS",
+            "margin_ns_approx": 0.6576980568011965
+          },
+          "core.clk_rx": {
+            "fmax_mhz": 154.25,
+            "target_mhz": 25.0,
+            "status": "PASS",
+            "margin_ns_approx": 33.51701782820097
+          },
+          "core.clk_sync": {
+            "fmax_mhz": 33.79,
+            "target_mhz": 25.0,
+            "status": "PASS",
+            "margin_ns_approx": 10.405445398046758
+          },
+          "core.clk_tx": {
+            "fmax_mhz": 127.23,
+            "target_mhz": 25.0,
+            "status": "PASS",
+            "margin_ns_approx": 32.140218501925645
+          }
+        },
+        "related_cross_clock_setup_estimates": [
+          {
+            "from": "core.a4p_chan.clk",
+            "to": "core.clk",
+            "delay_ns": 1.7,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.a4p_chan.clk",
+            "to": "core.clk_sync",
+            "delay_ns": 1.13,
+            "edge_budget_ns": 20,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk",
+            "to": "core.a4p_chan.clk",
+            "delay_ns": 1.5,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk",
+            "to": "core.clk_sync",
+            "delay_ns": 1.11,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk_sync",
+            "to": "core.a4p_chan.clk",
+            "delay_ns": 1.33,
+            "edge_budget_ns": 20,
+            "meets_setup_estimate": true
+          },
+          {
+            "from": "core.clk_sync",
+            "to": "core.clk",
+            "delay_ns": 0.98,
+            "edge_budget_ns": 10,
+            "meets_setup_estimate": true
+          }
+        ],
+        "all_requested_frequencies_met": false,
+        "last_route_iteration": [
+          "19",
+          "1572384",
+          "0",
+          "0",
+          "0"
+        ],
+        "resources_packed": {
+          "PAD": 25,
+          "SLICE_LUTX": 52476,
+          "RAMB36E1_RAMB36E1": 5,
+          "CARRY4": 775,
+          "IOB33_OUTBUF": 12,
+          "IOB33_INBUF_EN": 13,
+          "DSP48E1_DSP48E1": 12,
+          "SLICE_FFX": 38355,
+          "BUFGCTRL": 5,
+          "PSEUDO_VCC": 1,
+          "PSEUDO_GND": 1
+        },
+        "primary_ff_count": 38355,
+        "mixed_control_slices": 0,
+        "seed": 2,
+        "rtl_sha256": "098f5836900359c1c7537b701864476023f5e4a1f27444692a15629b27e02b36",
+        "routed_sha256": "a302952b33819e22d56477ed9d455e6a8ff151ec0a9b1a44edb929b8fdf2406c"
+      },
+      "critical_registers": [
+        {
+          "clock": "core.a4p_chan.clk",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$106321",
+              "port": "Q",
+              "fields": [
+                "core.arp.native.tmo[1]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$106351",
+              "port": "D",
+              "fields": [
+                "core.arp.native.tmo[31]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$100478",
+              "port": "Q",
+              "fields": [
+                "core.clock.step_en[0]",
+                "core.command_receive.pulse[0]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$100683",
+              "port": "D",
+              "fields": [
+                "core.clock.acc[72]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk_rx",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$82970",
+              "port": "Q",
+              "fields": [
+                "mii_rx.body_rw[0]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$82957",
+              "port": "SR",
+              "fields": [
+                "mii_rx.er_seen[0]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk_sync",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$108630",
+              "port": "Q",
+              "fields": [
+                "core.sync.engine.filter.cp[1]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$109370",
+              "port": "CE",
+              "fields": [
+                "core.sync.engine.filter.q[73]"
+              ]
+            }
+          ]
+        },
+        {
+          "clock": "core.clk_tx",
+          "registers": [
+            {
+              "cell": "$auto$ff.cc:337:slice$83186",
+              "port": "Q",
+              "fields": [
+                "mii_tx.len[7]"
+              ]
+            },
+            {
+              "cell": "$auto$ff.cc:337:slice$83157",
+              "port": "D",
+              "fields": [
+                "mii_tx.o_txd[0]"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

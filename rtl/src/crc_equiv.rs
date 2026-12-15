@@ -24,38 +24,149 @@ impl Unit for CrcEquiv {
             DefaultClock::rising().await;
             let x = crc.get() ^ byte.get().zext::<32>();
             let s = crc32_step(crc.get(), byte.get());
-            check!(!(s.bit(0) ^ (x.bit(2) ^ x.bit(8))), "crc32_step bit 0 equals the GF(2) reference");
-            check!(!(s.bit(1) ^ (x.bit(0) ^ x.bit(3) ^ x.bit(9))), "crc32_step bit 1 equals the GF(2) reference");
-            check!(!(s.bit(2) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(4) ^ x.bit(10))), "crc32_step bit 2 equals the GF(2) reference");
-            check!(!(s.bit(3) ^ (x.bit(1) ^ x.bit(2) ^ x.bit(5) ^ x.bit(11))), "crc32_step bit 3 equals the GF(2) reference");
-            check!(!(s.bit(4) ^ (x.bit(0) ^ x.bit(2) ^ x.bit(3) ^ x.bit(6) ^ x.bit(12))), "crc32_step bit 4 equals the GF(2) reference");
-            check!(!(s.bit(5) ^ (x.bit(1) ^ x.bit(3) ^ x.bit(4) ^ x.bit(7) ^ x.bit(13))), "crc32_step bit 5 equals the GF(2) reference");
-            check!(!(s.bit(6) ^ (x.bit(4) ^ x.bit(5) ^ x.bit(14))), "crc32_step bit 6 equals the GF(2) reference");
-            check!(!(s.bit(7) ^ (x.bit(0) ^ x.bit(5) ^ x.bit(6) ^ x.bit(15))), "crc32_step bit 7 equals the GF(2) reference");
-            check!(!(s.bit(8) ^ (x.bit(1) ^ x.bit(6) ^ x.bit(7) ^ x.bit(16))), "crc32_step bit 8 equals the GF(2) reference");
-            check!(!(s.bit(9) ^ (x.bit(7) ^ x.bit(17))), "crc32_step bit 9 equals the GF(2) reference");
-            check!(!(s.bit(10) ^ (x.bit(2) ^ x.bit(18))), "crc32_step bit 10 equals the GF(2) reference");
-            check!(!(s.bit(11) ^ (x.bit(3) ^ x.bit(19))), "crc32_step bit 11 equals the GF(2) reference");
-            check!(!(s.bit(12) ^ (x.bit(0) ^ x.bit(4) ^ x.bit(20))), "crc32_step bit 12 equals the GF(2) reference");
-            check!(!(s.bit(13) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(5) ^ x.bit(21))), "crc32_step bit 13 equals the GF(2) reference");
-            check!(!(s.bit(14) ^ (x.bit(1) ^ x.bit(2) ^ x.bit(6) ^ x.bit(22))), "crc32_step bit 14 equals the GF(2) reference");
-            check!(!(s.bit(15) ^ (x.bit(2) ^ x.bit(3) ^ x.bit(7) ^ x.bit(23))), "crc32_step bit 15 equals the GF(2) reference");
-            check!(!(s.bit(16) ^ (x.bit(0) ^ x.bit(2) ^ x.bit(3) ^ x.bit(4) ^ x.bit(24))), "crc32_step bit 16 equals the GF(2) reference");
-            check!(!(s.bit(17) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(3) ^ x.bit(4) ^ x.bit(5) ^ x.bit(25))), "crc32_step bit 17 equals the GF(2) reference");
-            check!(!(s.bit(18) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(2) ^ x.bit(4) ^ x.bit(5) ^ x.bit(6) ^ x.bit(26))), "crc32_step bit 18 equals the GF(2) reference");
-            check!(!(s.bit(19) ^ (x.bit(1) ^ x.bit(2) ^ x.bit(3) ^ x.bit(5) ^ x.bit(6) ^ x.bit(7) ^ x.bit(27))), "crc32_step bit 19 equals the GF(2) reference");
-            check!(!(s.bit(20) ^ (x.bit(3) ^ x.bit(4) ^ x.bit(6) ^ x.bit(7) ^ x.bit(28))), "crc32_step bit 20 equals the GF(2) reference");
-            check!(!(s.bit(21) ^ (x.bit(2) ^ x.bit(4) ^ x.bit(5) ^ x.bit(7) ^ x.bit(29))), "crc32_step bit 21 equals the GF(2) reference");
-            check!(!(s.bit(22) ^ (x.bit(2) ^ x.bit(3) ^ x.bit(5) ^ x.bit(6) ^ x.bit(30))), "crc32_step bit 22 equals the GF(2) reference");
-            check!(!(s.bit(23) ^ (x.bit(3) ^ x.bit(4) ^ x.bit(6) ^ x.bit(7) ^ x.bit(31))), "crc32_step bit 23 equals the GF(2) reference");
-            check!(!(s.bit(24) ^ (x.bit(0) ^ x.bit(2) ^ x.bit(4) ^ x.bit(5) ^ x.bit(7))), "crc32_step bit 24 equals the GF(2) reference");
-            check!(!(s.bit(25) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(2) ^ x.bit(3) ^ x.bit(5) ^ x.bit(6))), "crc32_step bit 25 equals the GF(2) reference");
-            check!(!(s.bit(26) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(2) ^ x.bit(3) ^ x.bit(4) ^ x.bit(6) ^ x.bit(7))), "crc32_step bit 26 equals the GF(2) reference");
-            check!(!(s.bit(27) ^ (x.bit(1) ^ x.bit(3) ^ x.bit(4) ^ x.bit(5) ^ x.bit(7))), "crc32_step bit 27 equals the GF(2) reference");
-            check!(!(s.bit(28) ^ (x.bit(0) ^ x.bit(4) ^ x.bit(5) ^ x.bit(6))), "crc32_step bit 28 equals the GF(2) reference");
-            check!(!(s.bit(29) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(5) ^ x.bit(6) ^ x.bit(7))), "crc32_step bit 29 equals the GF(2) reference");
-            check!(!(s.bit(30) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(6) ^ x.bit(7))), "crc32_step bit 30 equals the GF(2) reference");
-            check!(!(s.bit(31) ^ (x.bit(1) ^ x.bit(7))), "crc32_step bit 31 equals the GF(2) reference");
+            check!(
+                !(s.bit(0) ^ (x.bit(2) ^ x.bit(8))),
+                "crc32_step bit 0 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(1) ^ (x.bit(0) ^ x.bit(3) ^ x.bit(9))),
+                "crc32_step bit 1 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(2) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(4) ^ x.bit(10))),
+                "crc32_step bit 2 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(3) ^ (x.bit(1) ^ x.bit(2) ^ x.bit(5) ^ x.bit(11))),
+                "crc32_step bit 3 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(4) ^ (x.bit(0) ^ x.bit(2) ^ x.bit(3) ^ x.bit(6) ^ x.bit(12))),
+                "crc32_step bit 4 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(5) ^ (x.bit(1) ^ x.bit(3) ^ x.bit(4) ^ x.bit(7) ^ x.bit(13))),
+                "crc32_step bit 5 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(6) ^ (x.bit(4) ^ x.bit(5) ^ x.bit(14))),
+                "crc32_step bit 6 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(7) ^ (x.bit(0) ^ x.bit(5) ^ x.bit(6) ^ x.bit(15))),
+                "crc32_step bit 7 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(8) ^ (x.bit(1) ^ x.bit(6) ^ x.bit(7) ^ x.bit(16))),
+                "crc32_step bit 8 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(9) ^ (x.bit(7) ^ x.bit(17))),
+                "crc32_step bit 9 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(10) ^ (x.bit(2) ^ x.bit(18))),
+                "crc32_step bit 10 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(11) ^ (x.bit(3) ^ x.bit(19))),
+                "crc32_step bit 11 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(12) ^ (x.bit(0) ^ x.bit(4) ^ x.bit(20))),
+                "crc32_step bit 12 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(13) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(5) ^ x.bit(21))),
+                "crc32_step bit 13 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(14) ^ (x.bit(1) ^ x.bit(2) ^ x.bit(6) ^ x.bit(22))),
+                "crc32_step bit 14 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(15) ^ (x.bit(2) ^ x.bit(3) ^ x.bit(7) ^ x.bit(23))),
+                "crc32_step bit 15 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(16) ^ (x.bit(0) ^ x.bit(2) ^ x.bit(3) ^ x.bit(4) ^ x.bit(24))),
+                "crc32_step bit 16 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(17) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(3) ^ x.bit(4) ^ x.bit(5) ^ x.bit(25))),
+                "crc32_step bit 17 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(18)
+                    ^ (x.bit(0)
+                        ^ x.bit(1)
+                        ^ x.bit(2)
+                        ^ x.bit(4)
+                        ^ x.bit(5)
+                        ^ x.bit(6)
+                        ^ x.bit(26))),
+                "crc32_step bit 18 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(19)
+                    ^ (x.bit(1)
+                        ^ x.bit(2)
+                        ^ x.bit(3)
+                        ^ x.bit(5)
+                        ^ x.bit(6)
+                        ^ x.bit(7)
+                        ^ x.bit(27))),
+                "crc32_step bit 19 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(20) ^ (x.bit(3) ^ x.bit(4) ^ x.bit(6) ^ x.bit(7) ^ x.bit(28))),
+                "crc32_step bit 20 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(21) ^ (x.bit(2) ^ x.bit(4) ^ x.bit(5) ^ x.bit(7) ^ x.bit(29))),
+                "crc32_step bit 21 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(22) ^ (x.bit(2) ^ x.bit(3) ^ x.bit(5) ^ x.bit(6) ^ x.bit(30))),
+                "crc32_step bit 22 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(23) ^ (x.bit(3) ^ x.bit(4) ^ x.bit(6) ^ x.bit(7) ^ x.bit(31))),
+                "crc32_step bit 23 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(24) ^ (x.bit(0) ^ x.bit(2) ^ x.bit(4) ^ x.bit(5) ^ x.bit(7))),
+                "crc32_step bit 24 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(25) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(2) ^ x.bit(3) ^ x.bit(5) ^ x.bit(6))),
+                "crc32_step bit 25 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(26)
+                    ^ (x.bit(0) ^ x.bit(1) ^ x.bit(2) ^ x.bit(3) ^ x.bit(4) ^ x.bit(6) ^ x.bit(7))),
+                "crc32_step bit 26 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(27) ^ (x.bit(1) ^ x.bit(3) ^ x.bit(4) ^ x.bit(5) ^ x.bit(7))),
+                "crc32_step bit 27 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(28) ^ (x.bit(0) ^ x.bit(4) ^ x.bit(5) ^ x.bit(6))),
+                "crc32_step bit 28 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(29) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(5) ^ x.bit(6) ^ x.bit(7))),
+                "crc32_step bit 29 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(30) ^ (x.bit(0) ^ x.bit(1) ^ x.bit(6) ^ x.bit(7))),
+                "crc32_step bit 30 equals the GF(2) reference"
+            );
+            check!(
+                !(s.bit(31) ^ (x.bit(1) ^ x.bit(7))),
+                "crc32_step bit 31 equals the GF(2) reference"
+            );
             ok.set(Bit::One);
         }
     }

@@ -1,0 +1,48 @@
+diff --git a/rtl/src/prefix32.rs b/rtl/src/prefix32.rs
+index ea6169f..68c18d5 100644
+--- a/rtl/src/prefix32.rs
++++ b/rtl/src/prefix32.rs
+@@ -21,7 +21,10 @@ pub struct PrefixStrip32<const L: usize> {
+     pub st: Reg<U<2>>,
+     pub count: Reg<U<16>>,
+     pub data: Reg<U<384, 3>>,
+-    pub sum: Reg<U<32>>,
++    // Independent word lanes: no cascaded three-operand carry path while
++    // receiving. The existing header-send cycle reduces the two partial sums.
++    pub sum_hi: Reg<U<32>>,
++    pub sum_lo: Reg<U<32>>,
+     pub complete: Reg<Bit>,
+     pub payload: Reg<Bit>,
+     pub tail: Reg<U<16>>,
+@@ -61,12 +64,13 @@ impl<const L: usize> Unit<Rx<FrameWord32>, (Tx<PrefixHead32>, Tx<FrameWord32>)>
+                 U::<16>::from(0u8),
+                 w.data.slice::<0, 16>(),
+             );
+-            let sum = self.sum.get() + w.data.slice::<16, 16>().zext::<32>() + low.zext::<32>();
++            let sum_hi = self.sum_hi.get() + w.data.slice::<16, 16>().zext::<32>();
++            let sum_lo = self.sum_lo.get() + low.zext::<32>();
+             let send_h = Bit::from(st == 1u8) & head.ready();
+             if send_h.to_bool() {
+                 head.send(PrefixHead32 {
+                     data: self.data.get(),
+-                    sum: self.sum.get(),
++                    sum: self.sum_hi.get() + self.sum_lo.get(),
+                     complete: self.complete.get(),
+                     payload: self.payload.get(),
+                 });
+@@ -106,13 +110,13 @@ impl<const L: usize> Unit<Rx<FrameWord32>, (Tx<PrefixHead32>, Tx<FrameWord32>)>
+             );
+             let reset = (send_h & !self.payload.get()) | (send_b & final_body) | send_t;
+             with!(self <= {
+-                take&hdr ? {count:total,data:data,sum:sum},
++                take&hdr ? {count:total,data:data,sum_hi:sum_hi,sum_lo:sum_lo},
+                 take&hdr&end_hdr ? {st:U::<2>::from(1u8),complete:complete,payload:payload,
+                     tail:w.data.slice::<0,16>(),tail_n:n-2u8,ended:w.last,error:w.err},
+                 send_h ? st:mux(self.payload.get(),mux(!aligned&self.ended.get(),U::<2>::from(3u8),U::<2>::from(2u8)),U::<2>::from(0u8)),
+                 send_b& !aligned ? {tail:w.data.slice::<0,16>(),tail_n:n-2u8,error:w.err},
+                 send_b& !aligned&w.last& !small ? st:U::<2>::from(3u8),
+-                reset ? {st:U::<2>::from(0u8),count:U::<16>::from(0u8),data:U::<384,3>::from(0u8),sum:U::<32>::from(0u8)},
++                reset ? {st:U::<2>::from(0u8),count:U::<16>::from(0u8),data:U::<384,3>::from(0u8),sum_hi:U::<32>::from(0u8),sum_lo:U::<32>::from(0u8)},
+             });
+         }
+     }

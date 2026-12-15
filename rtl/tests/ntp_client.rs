@@ -7,13 +7,15 @@
 //! two slots in flight, a disabled slot, era wrap, and the Verilog lowering.
 use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::ntp_client::{NtpClient, DEADLINE_S, RES_TRIES};
+use ntp_fpga::ntp_client32::NtpClient32;
 use ntp_fpga::ntp_types::{Sample, PHI_Q32};
 use ntp_fpga::stream::{FrameByte, Meta};
+use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use txhdl::comp::{chan, signal, DefaultClock, In, Out, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Running, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -127,6 +129,10 @@ struct Bench<F: Future<Output = ()>> {
     inq: VecDeque<(bool, Reply, usize)>,
     /// `pay4`/`pay6` are not read while set.
     hold_pay: bool,
+    /// Keep miss notifications queued to exercise scheduler backpressure.
+    hold_miss: bool,
+    /// Keep the sample consumer stalled while the receive path is active.
+    hold_samples: bool,
     /// When set, `rnd` is driven with `rnd_of(t)` in bench cycle `t`.
     rnd_seq: bool,
 }
@@ -137,6 +143,10 @@ fn rnd_of(t: usize) -> u64 {
 }
 
 fn bench() -> Bench<impl Future<Output = ()>> {
+    bench_with_width::<false>()
+}
+
+fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
     let mut up = vec![];
     let mut up_in = vec![];
     for _ in 0..4 {
@@ -175,20 +185,50 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (p6_t, pay6) = chan::<FrameByte, DefaultClock>();
     let (s_t, samples) = chan::<Sample, DefaultClock>();
     let (m_t, miss) = chan::<U<2>, DefaultClock>();
-    let c: &'static mut NtpClient = Box::leak(Box::default());
     let mut it = up_in.into_iter();
     let (a0, v0, e0) = it.next().unwrap();
     let (a1, v1, e1) = it.next().unwrap();
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
-    let sim = Running::new(c.run(
-        (
-            a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
-            gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_r, arp_rsp_r,
-            nd_rsp_r,
-        ),
-        (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
-    ));
+    let sim = Running::new(async move {
+        if WIDE {
+            // Share the byte-level scoreboard while the DUT receives and
+            // emits native words, including the final keep and err bits.
+            let (rep_word_t, rep_word_r) = chan::<FrameWord32, DefaultClock>();
+            let (p4_word_t, p4_word_r) = chan::<FrameWord32, DefaultClock>();
+            let (p6_word_t, p6_word_r) = chan::<FrameWord32, DefaultClock>();
+            let mut input = Pack32::<DefaultClock>::default();
+            let mut output4 = Unpack32::<DefaultClock>::default();
+            let mut output6 = Unpack32::<DefaultClock>::default();
+            let mut client = NtpClient32::default();
+            join2(
+                client.run(
+                    (
+                        a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
+                        ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
+                        meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
+                    ),
+                    (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
+                ),
+                join2(
+                    input.run(rep_r, rep_word_t),
+                    join2(output4.run(p4_word_r, p4_t), output6.run(p6_word_r, p6_t)),
+                ),
+            )
+            .await;
+        } else {
+            NtpClient::default()
+                .run(
+                    (
+                        a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
+                        ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
+                        meta_r, rep_r, arp_rsp_r, nd_rsp_r,
+                    ),
+                    (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
+                )
+                .await;
+        }
+    });
     local_mac.set(U::<48>::from(0x0200_0000_0001u64));
     let b = Bench {
         sim,
@@ -238,6 +278,8 @@ fn bench() -> Bench<impl Future<Output = ()>> {
         misses: vec![],
         inq: VecDeque::new(),
         hold_pay: false,
+        hold_miss: false,
+        hold_samples: false,
         rnd_seq: false,
     };
     b.local_ip4.set(U::<32>::from(LOCAL4));
@@ -371,11 +413,15 @@ impl<F: Future<Output = ()>> Bench<F> {
                 }
             }
         }
-        if let Some(s) = self.samples.recv() {
-            self.samples_got.push((s, t));
+        if !self.hold_samples {
+            if let Some(s) = self.samples.recv() {
+                self.samples_got.push((s, t));
+            }
         }
-        if let Some(m) = self.miss.recv() {
-            self.misses.push((m.raw() as u8, t));
+        if !self.hold_miss {
+            if let Some(m) = self.miss.recv() {
+                self.misses.push((m.raw() as u8, t));
+            }
         }
         // ---- inputs
         if let Some(r) = self.rsp4.front() {
@@ -546,9 +592,14 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64, pp: u8, po: u8) -> (u64, u64, u64) 
 }
 
 fn check_good(s: &Sample, q: &ReqOut, r: &Reply, peer: u8) {
+    check_sample(s, q, r, peer, PREC);
+}
+
+fn check_sample(s: &Sample, q: &ReqOut, r: &Reply, peer: u8, local_precision: u8) {
     let p = &r.pay;
     let rd = |o: usize| u64::from_be_bytes(p[o..o + 8].try_into().unwrap());
-    let (off, dly, disp) = arith(q.t1(), rd(32), rd(40), r.rx_ts, p[3], PREC);
+    let word = |o: usize| u32::from_be_bytes(p[o..o + 4].try_into().unwrap()) as u128;
+    let (off, dly, disp) = arith(q.t1(), rd(32), rd(40), r.rx_ts, p[3], local_precision);
     assert_eq!(s.peer.raw() as u8, peer);
     assert_eq!(s.offset.raw() as u64, off, "offset");
     assert_eq!(s.delay.raw() as u64, dly, "delay");
@@ -556,9 +607,9 @@ fn check_good(s: &Sample, q: &ReqOut, r: &Reply, peer: u8) {
     assert_eq!(s.t4.raw() as u64, r.rx_ts);
     assert_eq!(s.stratum.raw(), p[1] as u128);
     assert_eq!(s.leap.raw(), (p[0] >> 6) as u128);
-    assert_eq!(s.ref_id.raw(), 0x4750_5300);
-    assert_eq!(s.root_delay.raw(), 0x10);
-    assert_eq!(s.root_disp.raw(), 0x20);
+    assert_eq!(s.ref_id.raw(), word(12));
+    assert_eq!(s.root_delay.raw(), word(4));
+    assert_eq!(s.root_disp.raw(), word(8));
 }
 
 // ------------------------------------------------------------ vectors
@@ -673,8 +724,7 @@ fn vectors_replay() {
 
 /// The request bytes against `build_request` (the `request` lines), and the
 /// request's addressing for both families.
-#[test]
-fn request_bytes() {
+fn check_request_bytes<const WIDE: bool>() {
     let mut n = 0;
     for line in vector_lines() {
         let Some(rest) = line.strip_prefix("request ") else {
@@ -689,7 +739,7 @@ fn request_bytes() {
             num(f[3]) as u64,
         );
         for v6 in [false, true] {
-            let mut b = bench();
+            let mut b = bench_with_width::<WIDE>();
             if v6 {
                 b.slot(2, PEER6, true, true);
             } else {
@@ -716,6 +766,16 @@ fn request_bytes() {
         }
     }
     assert!(n >= 40);
+}
+
+#[test]
+fn request_bytes() {
+    check_request_bytes::<false>();
+}
+
+#[test]
+fn native_request_bytes() {
+    check_request_bytes::<true>();
 }
 
 /// T1 = (time >> 32) + tx_latency of the cycle before byte 40 is sent:
@@ -875,8 +935,12 @@ fn poll_interval_clamped() {
 
 // ------------------------------------------------------------ addressing
 
-fn first_request(slot_addr: u128, v6: bool, gua_valid: bool) -> (Vec<(bool, u128, usize)>, ReqOut) {
-    let mut b = bench();
+fn first_request<const WIDE: bool>(
+    slot_addr: u128,
+    v6: bool,
+    gua_valid: bool,
+) -> (Vec<(bool, u128, usize)>, ReqOut) {
+    let mut b = bench_with_width::<WIDE>();
     b.gua_valid.set(Bit::from_bool(gua_valid));
     b.slot(3, slot_addr, v6, true);
     b.wait_reqs(1);
@@ -885,7 +949,7 @@ fn first_request(slot_addr: u128, v6: bool, gua_valid: bool) -> (Vec<(bool, u128
 
 #[test]
 fn next_hop_ipv4() {
-    let (l, q) = first_request(PEER4 as u128, false, true);
+    let (l, q) = first_request::<false>(PEER4 as u128, false, true);
     assert_eq!(
         l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
         vec![(false, PEER4 as u128)]
@@ -894,7 +958,7 @@ fn next_hop_ipv4() {
         (q.dst_ip, q.dst_mac),
         (PEER4 as u128, mac_of(PEER4 as u128))
     );
-    let (l, q) = first_request(PEER4_OFF as u128, false, true);
+    let (l, q) = first_request::<false>(PEER4_OFF as u128, false, true);
     assert_eq!(
         l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
         vec![(false, GW4 as u128)]
@@ -905,18 +969,25 @@ fn next_hop_ipv4() {
     );
 }
 
-#[test]
-fn next_hop_ipv6() {
+fn check_next_hop_ipv6<const WIDE: bool>() {
+    let same64 = (GUA & (u128::MAX << 64)) | u64::MAX as u128;
+    let adjacent64 = GUA ^ (1u128 << 64);
+    let ll_last = 0xfebf_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
     // (peer, gua_valid, expected next hop, expected source)
     let cases = [
         (PEER6_LL, true, PEER6_LL, LL),
         (PEER6_LL, false, PEER6_LL, LL),
+        (ll_last, true, ll_last, LL),
+        (0xfe7f_ffff_ffff_ffff_ffff_ffff_ffff_ffff, true, GW6, GUA),
+        (0xfec0_0000_0000_0000_0000_0000_0000_0000, true, GW6, GUA),
         (PEER6, true, PEER6, GUA),
         (PEER6, false, GW6, LL),
+        (same64, true, same64, GUA),
+        (adjacent64, true, GW6, GUA),
         (PEER6_OFF, true, GW6, GUA),
     ];
     for (peer, gv, nh, src) in cases {
-        let (l, q) = first_request(peer, true, gv);
+        let (l, q) = first_request::<WIDE>(peer, true, gv);
         assert_eq!(
             l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
             vec![(true, nh)]
@@ -926,6 +997,53 @@ fn next_hop_ipv6() {
             (true, peer, src, mac_of(nh))
         );
     }
+}
+
+#[test]
+fn next_hop_ipv6() {
+    check_next_hop_ipv6::<false>();
+}
+
+#[test]
+fn native_next_hop_ipv6() {
+    check_next_hop_ipv6::<true>();
+}
+
+#[test]
+fn native_ipv6_routed_poll_resolves_gateway_but_checks_remote_source() {
+    let gateway_mac = 0x0200_0000_0042;
+    let mut b = bench_with_width::<true>();
+    b.all_found = false;
+    b.tab6.insert(PEER6_OFF, mac_of(PEER6_OFF));
+    b.slot(0, PEER6_OFF, true, true);
+    b.run(200);
+    assert!(b.reqs.is_empty());
+    assert_eq!(
+        b.resolves.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+        [(true, GW6)]
+    );
+
+    b.tab6.insert(GW6, gateway_mac);
+    b.advance(SEC / 64, 1, 200);
+    assert!(b.reqs.is_empty(), "retried before the neighbour retry timer");
+    b.advance(SEC / 64, 1, 200);
+    assert_eq!(b.reqs.len(), 1);
+    assert_eq!(
+        b.lookups.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+        [(true, GW6), (true, GW6)]
+    );
+    let poll = b.reqs[0].clone();
+    assert_eq!(
+        (poll.src_ip, poll.dst_ip, poll.dst_mac),
+        (GUA, PEER6_OFF, gateway_mac)
+    );
+    b.feed(good_reply(&poll, GW6, 0));
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+    let reply = good_reply(&poll, PEER6_OFF, SEC / 8);
+    b.feed(reply.clone());
+    assert_eq!(b.samples_got.len(), 1);
+    check_good(&b.samples_got[0].0, &poll, &reply, 0);
+    assert!(b.misses.is_empty());
 }
 
 // ------------------------------------------------------------ resolution
@@ -1023,18 +1141,23 @@ fn deadline_miss_once() {
 // ------------------------------------------------------------ bad replies
 
 fn one_request(v6: bool) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
+    one_request_with_width::<false>(v6)
+}
+
+fn one_request_with_width<const WIDE: bool>(
+    v6: bool,
+) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
-    let mut b = bench();
+    let mut b = bench_with_width::<WIDE>();
     b.slot(0, peer, v6, true);
     b.until_reqs(1, 300);
     let q = b.reqs[0].clone();
     (b, q, peer)
 }
 
-#[test]
-fn spoofed_replies_dropped() {
+fn check_invalid_replies<const WIDE: bool>() {
     for v6 in [false, true] {
-        let (mut b, q, peer) = one_request(v6);
+        let (mut b, q, peer) = one_request_with_width::<WIDE>(v6);
         let t1 = q.t1();
         let g = good_reply(&q, peer, 0);
         let mut bad = vec![];
@@ -1078,6 +1201,16 @@ fn spoofed_replies_dropped() {
     }
 }
 
+#[test]
+fn spoofed_replies_dropped() {
+    check_invalid_replies::<false>();
+}
+
+#[test]
+fn native_spoofed_replies_dropped() {
+    check_invalid_replies::<true>();
+}
+
 /// Authentic but unusable replies (KoD, stratum 16, leap 3): no sample, one
 /// miss at once, the request is closed.
 #[test]
@@ -1095,6 +1228,143 @@ fn unusable_replies_are_misses() {
         b.advance(SEC + SEC / 2, 3, 50);
         assert_eq!(b.misses.len(), 1, "no deadline miss after it");
     }
+}
+
+fn classify_leap_and_stratum<const WIDE: bool>() {
+    for v6 in [false, true] {
+        for version in [3, 4] {
+            for leap in 0..=3 {
+                for stratum in [0, 1, 2, 14, 15, 16, 17, u8::MAX] {
+                    let (mut b, poll, peer) = one_request_with_width::<WIDE>(v6);
+                    let mut reply = good_reply(&poll, peer, SEC / 3);
+                    reply.pay[0] = (leap << 6) | (version << 3) | 4;
+                    reply.pay[1] = stratum;
+                    b.feed(reply.clone());
+                    let usable = (1..=15).contains(&stratum) && leap != 3;
+                    assert_eq!(b.samples_got.len(), usize::from(usable));
+                    assert_eq!(b.misses.len(), usize::from(!usable));
+                    if usable {
+                        check_good(&b.samples_got[0].0, &poll, &reply, 0);
+                    }
+                    b.feed(good_reply(&poll, peer, 0));
+                    assert_eq!(b.samples_got.len(), usize::from(usable));
+                    assert_eq!(b.misses.len(), usize::from(!usable));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
+    classify_leap_and_stratum::<false>();
+}
+
+#[test]
+fn native_v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
+    classify_leap_and_stratum::<true>();
+}
+
+fn check_precision_and_root_fields<const WIDE: bool>() {
+    for peer_precision in 0..=u8::MAX {
+        let (mut b, poll, peer) = one_request_with_width::<WIDE>(peer_precision % 2 != 0);
+        let local_precision = peer_precision.wrapping_mul(73).wrapping_add(29);
+        b.prec.set(U::from(local_precision));
+        let mut reply = good_reply(&poll, peer, 0);
+        reply.pay[2] = 0xff; // Poll from the peer does not enter sample arithmetic.
+        reply.pay[3] = peer_precision;
+        reply.pay[4..8].copy_from_slice(&0x8000_0001u32.to_be_bytes());
+        reply.pay[8..12].copy_from_slice(&0xffff_fffeu32.to_be_bytes());
+        let reference = 0xa531_8000 | u32::from(peer_precision);
+        reply.pay[12..16].copy_from_slice(&reference.to_be_bytes());
+        b.feed(reply.clone());
+        assert!(b.misses.is_empty());
+        assert_eq!(b.samples_got.len(), 1);
+        check_sample(&b.samples_got[0].0, &poll, &reply, 0, local_precision);
+    }
+}
+
+#[test]
+fn precision_and_root_fields_keep_their_full_wire_ranges() {
+    check_precision_and_root_fields::<false>();
+}
+
+#[test]
+fn native_precision_and_root_fields_keep_their_full_wire_ranges() {
+    check_precision_and_root_fields::<true>();
+}
+
+fn check_extension_tails<const WIDE: bool>() {
+    for v6 in [false, true] {
+        for extra in [0, 1, 2, 3, 4, 5, 6, 7, 127, 1404] {
+            let (mut b, poll, peer) = one_request_with_width::<WIDE>(v6);
+            let mut good = good_reply(&poll, peer, SEC / 8);
+            good.pay[0] = 0x5c; // LI=1, VN=3, mode=4
+            good.pay.extend(std::iter::repeat_n(0xbc, extra));
+            let mut corrupt = good.clone();
+            corrupt.err = true;
+            b.feed(corrupt);
+            assert!(b.misses.is_empty() && b.samples_got.is_empty());
+            b.feed(good.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &poll, &good, 0);
+            assert!(b.misses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
+    check_extension_tails::<false>();
+}
+
+#[test]
+fn native_extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
+    check_extension_tails::<true>();
+}
+
+fn check_fractional_offset_and_delay<const WIDE: bool>() {
+    // a = T2-T1, b = T3-T4. Expected offset=floor((a+b)/2),
+    // delay=max(0,a-b). All values are units of 2^-32 seconds.
+    let cases: [(i64, i64, i64, u64); 6] = [
+        (-4, 1, -2, 0),
+        (4, -1, 1, 5),
+        (-4, -1, -3, 0),
+        (-1, -4, -3, 3),
+        (3, 3, 3, 0),
+        (0, 0, 0, 0),
+    ];
+    for start in [T0, u64::MAX - 4] {
+        for (a, b, offset, delay) in cases {
+            let mut bench = bench_with_width::<WIDE>();
+            bench.set_ntp(start);
+            bench.slot(0, PEER6, true, true);
+            bench.until_reqs(1, 300);
+            let poll = bench.reqs[0].clone();
+            let t1 = poll.t1();
+            let t4 = t1.wrapping_add(16);
+            let mut reply = good_reply(&poll, PEER6, 0);
+            reply.rx_ts = t4;
+            reply.pay[32..40].copy_from_slice(&t1.wrapping_add_signed(a).to_be_bytes());
+            reply.pay[40..48].copy_from_slice(&t4.wrapping_add_signed(b).to_be_bytes());
+            bench.feed(reply);
+            assert_eq!(bench.samples_got.len(), 1);
+            let sample = &bench.samples_got[0].0;
+            assert_eq!(sample.offset.raw() as u64 as i64, offset);
+            assert_eq!(sample.delay.raw() as u64, delay);
+            assert_eq!(sample.t4.raw() as u64, t4);
+        }
+    }
+}
+
+#[test]
+fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+    check_fractional_offset_and_delay::<false>();
+}
+
+#[test]
+fn native_fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+    check_fractional_offset_and_delay::<true>();
 }
 
 #[test]
@@ -1296,6 +1566,42 @@ fn origin_is_the_nonce() {
     }
 }
 
+#[test]
+fn native_reply_uses_wire_nonce_but_measures_from_hardware_t1() {
+    let entropy = 0x1357_9bdf_2468_ace0;
+    for (peer, v6, latency) in [(PEER4 as u128, false, 8032u64), (PEER6, true, 8891)] {
+        let mut b = bench_with_width::<true>();
+        b.set_ntp(T0 + SEC / 3);
+        b.rnd.set(U::from(entropy));
+        if v6 {
+            b.lat6.set(U::from(latency));
+        } else {
+            b.lat4.set(U::from(latency));
+        }
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let q = b.reqs[0].clone();
+        let t1 = T0 + SEC / 3 + latency;
+        let sent = nonce(t1, entropy);
+        assert_eq!(q.t1(), sent);
+        assert_ne!(t1, sent);
+
+        let local = with_t1(&q, t1);
+        let mut reply = good_reply(&local, peer, 5 * SEC);
+        b.feed(reply.clone());
+        for bit in [0, 13, 31, 32, 63] {
+            reply.pay[24..32].copy_from_slice(&(sent ^ (1u64 << bit)).to_be_bytes());
+            b.feed(reply.clone());
+        }
+        assert!(b.samples_got.is_empty() && b.misses.is_empty());
+
+        reply.pay[24..32].copy_from_slice(&sent.to_be_bytes());
+        b.feed(reply.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &local, &reply, 0);
+    }
+}
+
 /// Successive requests draw fresh entropy: the nonces of four slots differ
 /// and their seconds stay T1's.
 #[test]
@@ -1458,6 +1764,388 @@ fn kod_needs_the_origin_and_is_cleared_by_disable() {
     b.run(20);
     b.slot(0, peer, false, true);
     b.until_reqs(2, 600);
+}
+
+fn check_expired_kod_across_era_rollover<const WIDE: bool>() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let mut b = bench_with_width::<WIDE>();
+        b.set_ntp(u64::MAX - SEC / 2);
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let expired = b.reqs[0].clone();
+        assert_eq!(expired.t1() >> 32, u32::MAX as u64);
+
+        b.advance(2 * SEC, 8, 100);
+        b.until_reqs(2, 300);
+        let current = b.reqs[1].clone();
+        assert_eq!(current.t1() >> 32, 1);
+        assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [0]);
+
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            b.feed(kod_reply(&expired, peer, code));
+        }
+        b.feed(good_reply(&expired, peer, 0));
+        assert!(b.samples_got.is_empty());
+        assert_eq!(b.misses.len(), 1);
+
+        let reply = good_reply(&current, peer, 7);
+        b.feed(reply.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &current, &reply, 0);
+        b.advance(2 * SEC, 8, 100);
+        b.until_reqs(3, 300);
+        assert_eq!(b.misses.len(), 1, "retired KoD changed the new poll");
+    }
+}
+
+#[test]
+fn expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
+    check_expired_kod_across_era_rollover::<false>();
+}
+
+#[test]
+fn native_expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
+    check_expired_kod_across_era_rollover::<true>();
+}
+
+fn check_reply_at_deadline<const WIDE: bool>() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for expired in [false, true] {
+            let mut b = bench_with_width::<WIDE>();
+            b.set_ntp(T0 + SEC / 2);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let first = b.reqs[0].clone();
+            let deadline = (u64::from(first.sec) + u64::from(DEADLINE_S)) << 32;
+            b.set_ntp(deadline - u64::from(!expired));
+            b.run(80); // Let the scheduler check the deadline before the reply.
+            let mut reply = good_reply(&first, peer, 0);
+            reply.rx_ts = b.ntp();
+            b.feed(reply.clone());
+            if expired {
+                assert!(b.samples_got.is_empty());
+                assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [0]);
+                b.feed(kod_reply(&first, peer, b"DENY"));
+                assert_eq!(b.misses.len(), 1);
+                b.set_ntp(T0 + 2 * SEC + SEC / 2);
+                b.until_reqs(2, 300);
+                let retry = b.reqs[1].clone();
+                let good = good_reply(&retry, peer, 0);
+                b.feed(good.clone());
+                assert_eq!(b.samples_got.len(), 1);
+                check_good(&b.samples_got[0].0, &retry, &good, 0);
+            } else {
+                assert!(b.misses.is_empty());
+                assert_eq!(b.samples_got.len(), 1);
+                check_good(&b.samples_got[0].0, &first, &reply, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
+    check_reply_at_deadline::<false>();
+}
+
+#[test]
+fn native_last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
+    check_reply_at_deadline::<true>();
+}
+
+#[test]
+fn duplicate_ipv6_rate_only_backs_off_its_own_slot_once() {
+    let mut b = bench();
+    b.poll.set(U::from(4u8));
+    b.slot(0, PEER4 as u128, false, true);
+    b.slot(1, PEER6, true, true);
+    b.wait_reqs(2);
+    let start = b.reqs[0].sec;
+    let mut polls = [Vec::new(), Vec::new()];
+    let mut processed = 0;
+    for _ in 0..(68 * 4) {
+        while processed < b.reqs.len() {
+            let request = b.reqs[processed].clone();
+            processed += 1;
+            let family = usize::from(request.v6);
+            polls[family].push(request.sec - start);
+            if request.v6 && polls[1].len() == 1 {
+                let rate = kod_reply(&request, PEER6, b"RATE");
+                b.feed(rate.clone());
+                b.feed(rate);
+                assert_eq!(b.misses.len(), 1);
+            } else {
+                let peer = if request.v6 { PEER6 } else { PEER4 as u128 };
+                let reply = good_reply(&request, peer, 0);
+                let samples = b.samples_got.len();
+                b.feed(reply.clone());
+                assert_eq!(b.samples_got.len(), samples + 1);
+                check_good(&b.samples_got[samples].0, &request, &reply, family as u8);
+            }
+        }
+        b.advance(SEC / 4, 1, 130);
+    }
+    assert_eq!(polls[0], [0, 2, 4, 6, 22, 38, 54], "IPv4 keeps its schedule");
+    assert_eq!(polls[1], [0, 32, 64], "IPv6 doubles its interval once");
+    assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn native_replies_check_all_tail_masks_across_the_ntp_era() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for extra in [0, 1, 2, 3, 127, 1404] {
+            let mut b = bench_with_width::<true>();
+            b.set_ntp(u64::MAX - SEC / 1000);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            let mut reply = good_reply(&q, peer, 0);
+            assert!(reply.rx_ts < q.t1(), "T4 must cross the era boundary");
+            for len in 44..48 {
+                let mut short = reply.clone();
+                short.pay.truncate(len);
+                b.feed(short);
+            }
+            reply.pay.extend(std::iter::repeat_n(0xa6, extra));
+            let mut corrupt = reply.clone();
+            corrupt.err = true;
+            b.feed(corrupt);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty());
+            b.feed(reply.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &q, &reply, 0);
+        }
+    }
+}
+
+#[test]
+fn native_samples_resume_in_reply_order_after_output_backpressure() {
+    let peers = [
+        (PEER4 as u128, false),
+        (PEER6, true),
+        (PEER4_OFF as u128, false),
+        (PEER6_LL, true),
+    ];
+    let mut b = bench_with_width::<true>();
+    for (slot, (peer, v6)) in peers.into_iter().enumerate() {
+        b.slot(slot, peer, v6, true);
+    }
+    b.wait_reqs(peers.len());
+    let expected: Vec<_> = [2usize, 1, 3, 0]
+        .into_iter()
+        .map(|slot| {
+            let request = b.reqs.iter().find(|q| q.dst_ip == peers[slot].0).unwrap().clone();
+            let reply = good_reply(&request, peers[slot].0, (slot as u64 + 1) * SEC / 8);
+            (slot as u8, request, reply)
+        })
+        .collect();
+    b.hold_samples = true;
+    for (_, _, reply) in &expected {
+        b.reply(reply.clone());
+    }
+    b.run(500);
+    assert!(b.samples_got.is_empty());
+    // The sample channel has two slots. With four replies offered, the
+    // fourth packet must still be queued at the bench while the third waits.
+    assert!(!b.inq.is_empty(), "stimulus did not reach sample backpressure");
+
+    b.hold_samples = false;
+    b.run(1000);
+    assert!(b.inq.is_empty() && b.misses.is_empty());
+    assert_eq!(b.samples_got.len(), expected.len());
+    for ((sample, _), (slot, request, reply)) in b.samples_got.iter().zip(&expected) {
+        check_good(sample, request, reply, *slot);
+    }
+    for (_, _, reply) in &expected {
+        b.feed(reply.clone());
+    }
+    assert_eq!(b.samples_got.len(), expected.len());
+    assert!(b.misses.is_empty());
+}
+
+#[test]
+fn native_duplicate_rate_without_backpressure_recovers_after_one_interval() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let mut b = bench_with_width::<true>();
+        b.poll.set(U::from(4u8));
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let first = b.reqs[0].clone();
+        let rate = kod_reply(&first, peer, b"RATE");
+        b.feed(rate.clone());
+        b.feed(rate);
+        assert_eq!(b.misses.len(), 1);
+        assert!(b.samples_got.is_empty());
+        b.advance(31 * SEC, 31, 100);
+        assert_eq!(b.reqs.len(), 1);
+        b.advance(SEC, 4, 100);
+        b.until_reqs(2, 300);
+        let retry = b.reqs[1].clone();
+        assert_eq!(retry.sec - first.sec, 32);
+        let good = good_reply(&retry, peer, 0);
+        b.feed(good.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &retry, &good, 0);
+        assert_eq!(b.misses.len(), 1);
+    }
+}
+
+fn check_kod_state_after_reenabling_slot<const WIDE: bool>() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            let mut b = bench_with_width::<WIDE>();
+            b.poll.set(U::from(4u8));
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let old = b.reqs[0].clone();
+            b.feed(kod_reply(&old, peer, code));
+            assert_eq!(b.misses.len(), 1);
+            b.advance(4 * SEC, 16, 80);
+            assert_eq!(b.reqs.len(), 1, "KoD did not end iburst");
+
+            b.slot(0, peer, v6, false);
+            b.run(80);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(2, 300);
+            let fresh = b.reqs[1].clone();
+            assert_ne!(fresh.t1(), old.t1());
+            b.feed(kod_reply(&old, peer, code));
+            assert_eq!(b.misses.len(), 1, "replayed KoD changed the new slot");
+            let reply = good_reply(&fresh, peer, SEC / 8);
+            b.feed(reply.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &fresh, &reply, 0);
+
+            b.advance(2 * SEC, 8, 80);
+            b.until_reqs(3, 300);
+            assert_eq!(b.reqs[2].sec - fresh.sec, 2, "iburst did not restart");
+            assert_eq!(b.misses.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
+    check_kod_state_after_reenabling_slot::<false>();
+}
+
+#[test]
+fn native_kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
+    check_kod_state_after_reenabling_slot::<true>();
+}
+
+fn check_corrupt_and_short_kisses<const WIDE: bool>() {
+    for v6 in [false, true] {
+        let (mut b, request, peer) = one_request_with_width::<WIDE>(v6);
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            let mut corrupt = kod_reply(&request, peer, code);
+            corrupt.pay.extend_from_slice(&[0x5a; 9]);
+            corrupt.err = true;
+            b.feed(corrupt);
+
+            let mut short = kod_reply(&request, peer, code);
+            short.pay.truncate(47);
+            b.feed(short);
+        }
+        assert!(b.misses.is_empty() && b.samples_got.is_empty());
+        let good = good_reply(&request, peer, 0);
+        b.feed(good.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        check_good(&b.samples_got[0].0, &request, &good, 0);
+        b.advance(2 * SEC, 8, 80);
+        b.until_reqs(2, 300);
+        assert_eq!(b.reqs[1].sec - request.sec, 2);
+        assert!(b.misses.is_empty());
+    }
+}
+
+#[test]
+fn corrupt_and_short_kisses_do_not_close_a_poll() {
+    check_corrupt_and_short_kisses::<false>();
+}
+
+#[test]
+fn native_corrupt_and_short_kisses_do_not_close_a_poll() {
+    check_corrupt_and_short_kisses::<true>();
+}
+
+fn next_poll_after_stalled_miss<const WIDE: bool>(code: &[u8; 4]) -> u32 {
+    let mut b = bench_with_width::<WIDE>();
+    b.poll.set(U::from(4u8));
+    for (slot, (peer, v6)) in [(PEER4 as u128, false), (PEER6, true), (PEER6_LL, true)]
+        .into_iter()
+        .enumerate()
+    {
+        b.slot(slot, peer, v6, true);
+    }
+    b.wait_reqs(3);
+    b.hold_miss = true;
+    for (peer, code) in [(PEER4 as u128, b"INIT"), (PEER6, b"INIT"), (PEER6_LL, code)] {
+        let request = b.reqs.iter().find(|q| q.dst_ip == peer).unwrap().clone();
+        b.feed(kod_reply(&request, peer, code));
+    }
+    b.run(250);
+    assert!(b.misses.is_empty() && b.samples_got.is_empty());
+    b.hold_miss = false;
+    b.run(100);
+    assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [0, 1, 2]);
+    b.slot(0, PEER4 as u128, false, false);
+    b.slot(1, PEER6, true, false);
+    b.run(80);
+    for _ in 0..=1024 {
+        b.advance(SEC, 1, 100);
+        if let Some(retry) = b.reqs.get(3) {
+            assert_eq!(retry.dst_ip, PEER6_LL);
+            assert_eq!(b.misses.len(), 3);
+            return retry.sec - b.reqs[2].sec;
+        }
+    }
+    panic!("third peer never resumed polling");
+}
+
+#[test]
+fn unknown_kiss_preserves_iburst_after_a_stalled_miss() {
+    assert_eq!(next_poll_after_stalled_miss::<false>(b"INIT"), 2);
+}
+
+#[test]
+fn native_unknown_kiss_preserves_iburst_after_a_stalled_miss() {
+    assert_eq!(next_poll_after_stalled_miss::<true>(b"INIT"), 2);
+}
+
+#[test]
+fn rate_backs_off_once_when_miss_output_is_blocked() {
+    assert_eq!(next_poll_after_stalled_miss::<false>(b"RATE"), 32);
+}
+
+#[test]
+fn native_rate_backs_off_once_when_miss_output_is_blocked() {
+    assert_eq!(next_poll_after_stalled_miss::<true>(b"RATE"), 32);
+}
+
+#[test]
+fn reconfigured_slot_rejects_replies_from_its_previous_upstream() {
+    let (mut b, old, peer) = one_request(false);
+    b.slot(0, peer, false, false);
+    b.run(20);
+    b.slot(0, PEER6, true, true);
+    b.until_reqs(2, 300);
+    let current = b.reqs[1].clone();
+    assert!(current.v6);
+    assert_eq!(current.dst_ip, PEER6);
+
+    // Even an old IPv4 peer echoing the current Origin cannot affect the
+    // replacement IPv6 peer. Both families share the client state machine.
+    let mut stale = kod_reply(&old, peer, b"DENY");
+    stale.pay[24..32].copy_from_slice(&current.t1().to_be_bytes());
+    b.feed(stale);
+    b.feed(good_reply(&old, peer, 0));
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+
+    let reply = good_reply(&current, PEER6, 9);
+    b.feed(reply.clone());
+    assert_eq!(b.samples_got.len(), 1);
+    check_good(&b.samples_got[0].0, &current, &reply, 0);
 }
 
 // ------------------------------------------------------------ Verilog

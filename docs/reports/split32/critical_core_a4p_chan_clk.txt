@@ -1,0 +1,94 @@
+Info: Critical path report for clock 'core.a4p_chan.clk' (posedge -> posedge):
+Info: curr total
+Info:  0.1  0.1  Source $auto$ff.cc:337:slice$109900.Q
+Info:  2.0  2.1    Net core.v4p_chan.head_v budget 0.345000 ns (38,190) -> (65,191)
+Info:                Sink $abc$1718428$lut$aiger$o103980.A1
+Info:  0.2  2.2  Source $abc$1718428$lut$aiger$o103980.O5
+Info:  0.8  3.0    Net $techmap1752880$abc$1718428$lut$aiger$o103788.A[1] budget 0.345000 ns (65,191) -> (55,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190122.A2
+Info:  0.1  3.2  Source $abc$1718428$lut$aiger1718427$190122.O6
+Info:  0.3  3.5    Net $techmap1752931$abc$1718428$lut$aiger1718427$190129.A[3] budget 0.291000 ns (55,195) -> (55,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190129.A4
+Info:  0.2  3.6  Source $abc$1718428$lut$aiger1718427$190129.O5
+Info:  0.4  4.0    Net $techmap1752999$abc$1718428$lut$aiger$o103796.A[4] budget 0.291000 ns (55,195) -> (55,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190175.A5
+Info:  0.1  4.2  Source $abc$1718428$lut$aiger1718427$190175.O6
+Info:  0.4  4.6    Net $techmap1753035$abc$1718428$lut$aiger$o103800.A[4] budget 0.345000 ns (55,195) -> (56,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190205.A5
+Info:  0.1  4.7  Source $abc$1718428$lut$aiger1718427$190205.O6
+Info:  0.3  5.0    Net $techmap1753105$abc$1718428$lut$aiger$o103804.A[4] budget 0.291000 ns (56,195) -> (56,195)
+Info:                Sink $abc$1718428$lut$aiger1718427$190235.A5
+Info:  0.1  5.1  Source $abc$1718428$lut$aiger1718427$190235.O6
+Info:  0.6  5.7    Net $techmap1753162$abc$1718428$lut$aiger$o103808.A[4] budget 0.345000 ns (56,195) -> (55,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190265.A5
+Info:  0.1  5.8  Source $abc$1718428$lut$aiger1718427$190265.O6
+Info:  0.8  6.7    Net $techmap1753203$abc$1718428$lut$aiger$o103812.A[4] budget 0.291000 ns (55,197) -> (55,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190295.A5
+Info:  0.1  6.8  Source $abc$1718428$lut$aiger1718427$190295.O5
+Info:  0.3  7.1    Net $techmap1753254$abc$1718428$lut$aiger$o103816.A[4] budget 0.291000 ns (55,197) -> (55,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190325.A5
+Info:  0.1  7.2  Source $abc$1718428$lut$aiger1718427$190325.O5
+Info:  0.7  7.9    Net $techmap1753278$abc$1718428$lut$aiger$o103820.A[4] budget 0.345000 ns (55,197) -> (52,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190371.A5
+Info:  0.1  8.0  Source $abc$1718428$lut$aiger1718427$190371.O6
+Info:  0.7  8.8    Net $techmap1753308$abc$1718428$lut$aiger1718427$190372.A[1] budget 0.345000 ns (52,198) -> (52,199)
+Info:                Sink $abc$1718428$lut$aiger1718427$190372.A5
+Info:  0.1  8.9  Source $abc$1718428$lut$aiger1718427$190372.O6
+Info:  0.5  9.4    Net $techmap1753400$abc$1718428$lut$aiger1718427$190431.A[5] budget 0.291000 ns (52,199) -> (52,199)
+Info:                Sink $abc$1718428$lut$aiger1718427$190431.A6
+Info:  0.1  9.5  Source $abc$1718428$lut$aiger1718427$190431.O6
+Info:  0.4 10.0    Net $techmap1753405$abc$1718428$lut$aiger1718427$190432.A[1] budget 0.345000 ns (52,199) -> (52,200)
+Info:                Sink $abc$1718428$lut$aiger1718427$190432.A2
+Info:  0.1 10.1  Source $abc$1718428$lut$aiger1718427$190432.O6
+Info:  0.6 10.7    Net $techmap1753470$abc$1718428$lut$aiger$o103836.A[5] budget 0.291000 ns (52,200) -> (52,200)
+Info:                Sink $abc$1718428$lut$aiger1718427$190491.A6
+Info:  0.1 10.8  Source $abc$1718428$lut$aiger1718427$190491.O6
+Info:  0.6 11.5    Net $techmap1753616$abc$1718428$lut$aiger1718427$190492.A[1] budget 0.345000 ns (52,200) -> (52,201)
+Info:                Sink $abc$1718428$lut$aiger1718427$190492.A4
+Info:  0.1 11.6  Source $abc$1718428$lut$aiger1718427$190492.O5
+Info:  0.6 12.3    Net $techmap1753657$abc$1718428$lut$aiger$o103844.A[5] budget 0.291000 ns (52,201) -> (52,201)
+Info:                Sink $abc$1718428$lut$aiger1718427$190532.A6
+Info:  0.1 12.4  Source $abc$1718428$lut$aiger1718427$190532.O6
+Info:  0.6 13.0    Net $techmap1753952$abc$1718428$lut$aiger$o103848.A[4] budget 0.345000 ns (52,201) -> (51,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190555.A5
+Info:  0.1 13.1  Source $abc$1718428$lut$aiger1718427$190555.O6
+Info:  0.6 13.7    Net $techmap1754014$abc$1718428$lut$aiger$o103852.A[4] budget 0.291000 ns (51,198) -> (51,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190575.A5
+Info:  0.1 13.8  Source $abc$1718428$lut$aiger1718427$190575.O5
+Info:  0.6 14.4    Net $techmap1754023$abc$1718428$lut$aiger1718427$190576.A[1] budget 0.345000 ns (51,198) -> (46,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190576.A1
+Info:  0.1 14.5  Source $abc$1718428$lut$aiger1718427$190576.O6
+Info:  0.3 14.8    Net $techmap1754043$abc$1718428$lut$aiger1718427$190580.A[1] budget 0.141000 ns (46,198) -> (46,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190580.A3
+Info:  0.2 14.9  Source $abc$1718428$lut$aiger1718427$190580.O5
+Info:  0.6 15.5    Net $techmap1754071$abc$1718428$lut$aiger1718427$190584.A[1] budget 0.345000 ns (46,198) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger1718427$190584.A1
+Info:  0.2 15.7  Source $abc$1718428$lut$aiger1718427$190584.O5
+Info:  0.6 16.2    Net $techmap1754077$abc$1718428$lut$aiger1718427$190588.A[1] budget 0.141000 ns (43,196) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger1718427$190588.A3
+Info:  0.1 16.4  Source $abc$1718428$lut$aiger1718427$190588.O6
+Info:  0.5 16.9    Net $techmap1754080$abc$1718428$lut$aiger1718427$190592.A[1] budget 0.290000 ns (43,196) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger1718427$190592.A4
+Info:  0.2 17.0  Source $abc$1718428$lut$aiger1718427$190592.O5
+Info:  0.6 17.6    Net $techmap1754086$abc$1718428$lut$aiger1718427$190596.A[1] budget 0.345000 ns (43,196) -> (43,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190596.A1
+Info:  0.2 17.7  Source $abc$1718428$lut$aiger1718427$190596.O5
+Info:  0.3 18.0    Net $techmap1754088$abc$1718428$lut$aiger1718427$190600.A[1] budget 0.140000 ns (43,198) -> (43,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190600.A3
+Info:  0.1 18.2  Source $abc$1718428$lut$aiger1718427$190600.O6
+Info:  0.3 18.5    Net $techmap1754093$abc$1718428$lut$aiger1718427$190604.A[1] budget 0.290000 ns (43,198) -> (43,198)
+Info:                Sink $abc$1718428$lut$aiger1718427$190604.A4
+Info:  0.1 18.6  Source $abc$1718428$lut$aiger1718427$190604.O6
+Info:  0.4 19.0    Net $techmap1754103$abc$1718428$lut$aiger1718427$190608.A[1] budget 0.344000 ns (43,198) -> (43,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190608.A1
+Info:  0.2 19.2  Source $abc$1718428$lut$aiger1718427$190608.O5
+Info:  0.9 20.0    Net $techmap1754114$abc$1718428$lut$aiger$o103892.A[1] budget 0.140000 ns (43,197) -> (43,197)
+Info:                Sink $abc$1718428$lut$aiger1718427$190616.A3
+Info:  0.1 20.2  Source $abc$1718428$lut$aiger1718427$190616.O6
+Info:  0.6 20.8    Net $techmap1754180$abc$1718428$lut$aiger$o103900.A[1] budget 0.344000 ns (43,197) -> (43,196)
+Info:                Sink $abc$1718428$lut$aiger$o103912.A5
+Info:  0.1 20.9  Source $abc$1718428$lut$aiger$o103912.O6
+Info:  0.0 21.0    Net $abc$1718428$aiger$o103912 budget 0.140000 ns (43,196) -> (43,196)
+Info:                Sink $auto$ff.cc:337:slice$111365.D
+Info:  0.1 21.1  Setup $auto$ff.cc:337:slice$111365.D
+Info: 4.0 ns logic, 17.0 ns routing

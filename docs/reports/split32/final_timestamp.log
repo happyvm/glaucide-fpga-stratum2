@@ -1,0 +1,77 @@
+warning: unused import: `assume`
+   --> rtl/src/ntp_client.rs:330:13
+    |
+330 | use txhdl::{assume, check, cover, lower, with, Trace};
+    |             ^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary parentheses around assigned value
+   --> rtl/src/udp4_tx.rs:219:24
+    |
+219 |             let rest = (is_req | is_out);
+    |                        ^               ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+219 -             let rest = (is_req | is_out);
+219 +             let rest = is_req | is_out;
+    |
+
+warning: unnecessary parentheses around assigned value
+   --> rtl/src/udp6_tx.rs:234:24
+    |
+234 |             let rest = (is_req | is_out);
+    |                        ^               ^
+    |
+help: remove these parentheses
+    |
+234 -             let rest = (is_req | is_out);
+234 +             let rest = is_req | is_out;
+    |
+
+warning: `ntp_fpga` (lib) generated 3 warnings (run `cargo fix --lib -p ntp_fpga` to apply 3 suggestions)
+    Finished `release` profile [optimized] target(s) in 1.38s
+     Running tests/top_split32.rs (target/release/build/ntp_fpga/9fd223976bbca9d8/out/top_split32-9fd223976bbca9d8)
+
+running 2 tests
+Rx40a/Tx40a IPv4: T1 - tx SFD = +10.0 ns
+Rx40a/Tx40a reply 0: T2 - rx SFD = +0.0 ns, T3 - tx SFD = -10.0 ns
+Rx40a/Tx40a reply 1: T2 - rx SFD = -0.2 ns, T3 - tx SFD = +10.0 ns
+Rx40a/Tx40a IPv6: T1 - tx SFD = -10.0 ns
+Rx40b/Tx40b reply 0: T2 - rx SFD = +0.0 ns, T3 - tx SFD = -20.0 ns
+Rx40b/Tx40b reply 1: T2 - rx SFD = +0.0 ns, T3 - tx SFD = +0.2 ns
+Rx40b/Tx40b IPv4: T1 - tx SFD = +0.0 ns
+Rx40c/Tx40c reply 0: T2 - rx SFD = +5.1 ns, T3 - tx SFD = -5.1 ns
+Rx40c/Tx40c reply 1: T2 - rx SFD = +4.9 ns, T3 - tx SFD = -24.9 ns
+Rx40b/Tx40b IPv6: T1 - tx SFD = -20.0 ns
+Rx40d/Tx40d reply 0: T2 - rx SFD = +0.0 ns, T3 - tx SFD = -15.1 ns
+Rx40d/Tx40d reply 1: T2 - rx SFD = +0.0 ns, T3 - tx SFD = +5.1 ns
+Rx40c/Tx40c IPv4: T1 - tx SFD = -4.9 ns
+Rx40e/Tx40e reply 0: T2 - rx SFD = +0.0 ns, T3 - tx SFD = -10.0 ns
+Rx40e/Tx40e reply 1: T2 - rx SFD = -0.2 ns, T3 - tx SFD = +10.2 ns
+Rx40c/Tx40c IPv6: T1 - tx SFD = -24.9 ns
+Rx40a/Tx40f reply 0: T2 - rx SFD = +0.0 ns, T3 - tx SFD = +0.0 ns
+Rx40a/Tx40f reply 1: T2 - rx SFD = -0.2 ns, T3 - tx SFD = -19.8 ns
+Rx40d/Tx40d IPv4: T1 - tx SFD = -14.9 ns
+Rx40b/Tx40g reply 0: T2 - rx SFD = +0.0 ns, T3 - tx SFD = -5.1 ns
+Rx40b/Tx40g reply 1: T2 - rx SFD = +0.0 ns, T3 - tx SFD = -24.9 ns
+Rx40d/Tx40d IPv6: T1 - tx SFD = +5.1 ns
+Rx40c/Tx40h reply 0: T2 - rx SFD = +5.1 ns, T3 - tx SFD = +4.9 ns
+Rx40c/Tx40h reply 1: T2 - rx SFD = +4.9 ns, T3 - tx SFD = -14.9 ns
+25 MHz MII, client wired: server T3 error -24.9..+10.2 ns
+test server_t3_error_with_client_wired ... ok
+Rx40e/Tx40e IPv4: T1 - tx SFD = -10.0 ns
+Rx40e/Tx40e IPv6: T1 - tx SFD = +10.0 ns
+Rx40a/Tx40f IPv4: T1 - tx SFD = -20.0 ns
+Rx40a/Tx40f IPv6: T1 - tx SFD = +0.0 ns
+Rx40b/Tx40g IPv4: T1 - tx SFD = -24.9 ns
+Rx40b/Tx40g IPv6: T1 - tx SFD = -4.9 ns
+Rx40c/Tx40h IPv4: T1 - tx SFD = +4.9 ns
+Rx40c/Tx40h IPv6: T1 - tx SFD = -14.9 ns
+25 MHz MII: client T1 error -24.9..+10.0 ns
+test client_t1_error_at_mii_granularity ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 6.63s
+

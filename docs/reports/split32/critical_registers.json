@@ -1,0 +1,98 @@
+[
+  {
+    "clock": "core.a4p_chan.clk",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$109900",
+        "port": "Q",
+        "fields": [
+          "core.ipv4_rx.prefix.inp_valid[0]",
+          "core.v4p_chan.head_v[0]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$111365",
+        "port": "D",
+        "fields": [
+          "core.ipv4_rx.h_chan.tx_data[33]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$105071",
+        "port": "Q",
+        "fields": [
+          "core.clock.step[64]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$105197",
+        "port": "D",
+        "fields": [
+          "core.clock.acc[90]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk_rx",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$116117",
+        "port": "Q",
+        "fields": [
+          "core.rx_path.data.rgray_w2[1]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$115427",
+        "port": "D",
+        "fields": [
+          "core.rx_path.w_chan.head[8]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk_sync",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$93818",
+        "port": "Q",
+        "fields": [
+          "core.sync.engine.selection.ia[0]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$133114",
+        "port": "D",
+        "fields": [
+          "core.sync.engine.selection.dx[93]"
+        ]
+      }
+    ]
+  },
+  {
+    "clock": "core.clk_tx",
+    "registers": [
+      {
+        "cell": "$auto$ff.cc:337:slice$83082",
+        "port": "Q",
+        "fields": [
+          "mii_tx.state[1]"
+        ]
+      },
+      {
+        "cell": "$auto$ff.cc:337:slice$83035",
+        "port": "D",
+        "fields": [
+          "mii_tx.o_txd[0]"
+        ]
+      }
+    ]
+  }
+]

@@ -174,8 +174,9 @@
 //! Inputs and output on registered channels (stream.rs, netlist note). To be
 //! added to `rtl/src/bin/gen_all.rs` / `tools/gen_verilog.sh` (`selection`)
 //! by the orchestrator (not done here: files outside this task).
-use crate::ntp_types::{PeerStat, Selected, PHI_Q32};
-use txhdl::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::ntp_types::{PeerStat, Selected, PHI_Q32};
+use super::root_distance::{add_phi_sat, add_sat, clip, disp_sat, half_sat, jitter_sat};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -185,6 +186,10 @@ pub const MAXDIST_Q32: u64 = 3 << 31u32;
 pub const MINDISP_Q32: u64 = 42_949_673;
 /// Our precision 2^-24 s, Q32, added to every root distance.
 pub const RHO_Q32: u64 = 1 << 8u32;
+// Early clipping is exact for this eligibility threshold and configuration.
+const _: () = assert!(MAXDIST_Q32 <= super::root_distance::MAX);
+const _: () = assert!(MINDISP_Q32 < (1u64 << 34));
+const _: () = assert!(RHO_Q32 <= super::root_distance::MAX);
 /// Ageing clamp (2^18 s).
 pub const AGE_MAX: u64 = (1 << 50u32) - 1;
 /// Largest number of cycles from the take of a `PeerStat` (cycle 0) to the
@@ -252,16 +257,20 @@ fn pick2(i: U<2>, a: U<2>, b: U<2>, c: U<2>, d: U<2>) -> U<2> {
 fn pickb(i: U<2>, a: Bit, b: Bit, c: Bit, d: Bit) -> Bit {
     mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
 }
-/// |a − b| of two signed 64-bit values known to be less than 2^34 apart.
-#[lower]
-fn absdiff34(a: U<64>, b: U<64>) -> U<34> {
-    let d = a - b;
-    let m = mux(d.bit(63), U::<64>::from(0u8) - d, d);
-    m.slice::<0, 34>()
-}
 
+#[lower]
+fn endpoint(offset: U<64>, radius: U<33>, kind: U<2>) -> U<66> {
+    let r = radius.zext::<34>();
+    let delta = mux(kind == 0, U::<34>::from(0u8) - r, mux(kind == 2, r, U::from(0u8)));
+    offset.sext::<66>() + delta.sext::<66>()
+}
 #[derive(Trace, Default)]
 pub struct Selection {
+    pub epoch: Reg<Bit>,
+    pub epoch0: Reg<Bit>,
+    pub epoch1: Reg<Bit>,
+    pub epoch2: Reg<Bit>,
+    pub epoch3: Reg<Bit>,
     /// State (IDLE .. OUT).
     pub st: Reg<U<5>>,
     /// `now` sampled when the PeerStat was taken.
@@ -322,9 +331,20 @@ pub struct Selection {
     pub el1: Reg<Bit>,
     pub el2: Reg<Bit>,
     pub el3: Reg<Bit>,
-    /// Root distance of peer `ia` without its `phi` term (written every
-    /// cycle, read in phase 3 of the distance step).
-    pub rdx: Reg<U<67>>,
+    /// Root distance of peer `ia` without phi, clipped at2^33-1. Written
+    /// every cycle by stage2, read in phase3 of the distance step.
+    pub rdx: Reg<U<33>>,
+    /// Root-distance pipeline. Peer inputs/index are stable for phases0..3;
+    /// the first stage captures at0, second at1, rdx at2, and use remains at3.
+    pub rhalf0: Reg<U<33>>,
+    pub rdisp0: Reg<U<33>>,
+    pub rjit0: Reg<U<33>>,
+    pub rhalf1: Reg<U<33>>,
+    pub rsum1: Reg<U<33>>,
+    /// Proof-only reference delay; removed from synthesized hardware.
+    pub m_rref0: Reg<U<67>>,
+    pub m_rref1: Reg<U<67>>,
+    pub m_rref2: Reg<U<67>>,
     /// Peer loop index (distances, system peer, combine).
     pub ia: Reg<U<2>>,
     /// Multiplier sub-phase: issue at 0, result at 3.
@@ -412,6 +432,10 @@ pub struct Selection {
     pub prev_v: Reg<Bit>,
     pub prev_p: Reg<U<2>>,
     // ---- combine ----
+    /// Sign of the current peer's offset relative to the system peer,
+    /// captured in CMBI before DIVW. Operands stay fixed until CMBM ends;
+    /// this removes the live index -> subtract -> accumulator control path.
+    pub cmb_neg: Reg<Bit>,
     pub ms: Reg<U<2>>,
     pub w: Reg<U<24>>,
     pub sq: Reg<U<68>>,
@@ -488,6 +512,38 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let sv3 = self.sv3.get();
             let mq = self.mq.get();
 
+            // These phases never overlap. Select the peer addresses before
+            // reading the wide fields so both datapath lanes can be reused.
+            let cp = self.cp.get();
+            let cq = self.cq.get();
+            let sp = self.sp.get();
+            let o = self.prev_p.get();
+            let ki = self.ki.get();
+            let ji = self.ji.get();
+            let lk0 = self.lk0.get();
+            let lk1 = self.lk1.get();
+            let hk0 = self.hk0.get();
+            let hk1 = self.hk1.get();
+            let pair = s_inter | s_fina | s_finb;
+            let je_i = mux(s_fina, lk0, mux(s_finb, lk1, ji));
+            let ke_i = mux(s_fina, hk0, mux(s_finb, hk1, ki));
+            let a = mux(pair, je_i.slice::<0, 2>(), mux(s_clu, cp, ia));
+            let b = mux(
+                pair,
+                ke_i.slice::<0, 2>(),
+                mux(s_clu, cq, mux(s_sys2, o, sp)),
+            );
+            let th_a = pick64(a, off0, off1, off2, off3);
+            let th_b = pick64(b, off0, off1, off2, off3);
+            let rd_a = pick33(a, rd0, rd1, rd2, rd3);
+            let rd_b = pick33(b, rd0, rd1, rd2, rd3);
+            let jit_a = pick64(
+                a, self.jit0.get(), self.jit1.get(), self.jit2.get(), self.jit3.get(),
+            );
+            let jit_b = pick64(
+                b, self.jit0.get(), self.jit1.get(), self.jit2.get(), self.jit3.get(),
+            );
+
             // ------------------------------------------------ take
             let have = Bit::from(stats.peek().is_some());
             let ps = stats.head();
@@ -544,38 +600,44 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.dsp2.get(),
                 self.dsp3.get(),
             );
-            let jit = pick64(
-                ia,
-                self.jit0.get(),
-                self.jit1.get(),
-                self.jit2.get(),
-                self.jit3.get(),
-            );
+            let jit = jit_a;
             let oki = pickb(
                 ia,
-                self.ok0.get(),
-                self.ok1.get(),
-                self.ok2.get(),
-                self.ok3.get(),
+                self.ok0.get() & Bit::from(self.epoch0.get() == self.epoch.get()),
+                self.ok1.get() & Bit::from(self.epoch1.get() == self.epoch.get()),
+                self.ok2.get() & Bit::from(self.epoch2.get() == self.epoch.get()),
+                self.ok3.get() & Bit::from(self.epoch3.get() == self.epoch.get()),
             );
             let dsum = (rdl.zext::<67>() << 16u32) + dly.zext::<67>();
             let half = mux(dsum < MINDISP_Q32, U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
             let phi = mq >> 16u32;
-            // Everything but `phi` is summed into the register `rdx` (task
-            // T5.3; `ia` is constant over the 4 phases of a peer, `rdx` is
-            // read in phase 3), as a tree; `phi` is added in phase 3. The
-            // same integer as the chain of additions (no wrap in 67 bits).
-            let rdx_n = half
-                + (((rds.zext::<67>() << 16u32) + dsp.zext::<67>())
-                    + (jit.zext::<67>() + U::<67>::from(RHO_Q32)));
-            let rd67 = self.rdx.get() + phi.zext::<67>();
-            let rd_sat = mux(
-                rd67 > 0x1_ffff_ffffu64,
-                U::<33>::from(0x1_ffff_ffffu64),
-                rd67.slice::<0, 33>(),
+            // Use the multiplier's existing four-phase schedule: these
+            // inputs are stable throughout a peer's distance calculation.
+            // No FSM phase or event latency is added. phi still arrives at3.
+            let rdisp_n = (rds.zext::<67>() << 16u32) + dsp.zext::<67>();
+            let rjit_n = jit.zext::<67>() + U::<67>::from(RHO_Q32);
+            let half_small = half_sat(rdl, dly, U::<34>::from(MINDISP_Q32));
+            let disp_small = disp_sat(rds, dsp);
+            let jit_small = jitter_sat(jit, U::<33>::from(RHO_Q32));
+            let rsum_n = add_sat(self.rdisp0.get(), self.rjit0.get());
+            let rdx_n = add_sat(self.rhalf1.get(), self.rsum1.get());
+            let rdx_reference = half + (rdisp_n + rjit_n);
+            check!(
+                Bit::from(self.rdx.get() == clip(self.m_rref2.get())),
+                "root-distance stages equal the independently delayed original expression"
             );
-            let el_new = oki & Bit::from(rd67 < MAXDIST_Q32);
+            // mq is68bits; >>16 leaves exactly52 significant phi bits.
+            let rd_sat = add_phi_sat(self.rdx.get(), phi.slice::<0, 52>());
+            let el_new = oki & Bit::from(rd_sat < MAXDIST_Q32);
             let dist_w = s_dist & ph3;
+            check!(
+                !dist_w | Bit::from(self.rdx.get() == clip(rdx_reference)),
+                "root-distance pipeline is exact at the unchanged phase3 use"
+            );
+            check!(
+                !dist_w | Bit::from(rd_sat == clip(rdx_reference + phi.zext::<67>())),
+                "root-distance output equals the original 67-bit calculation"
+            );
             let d0 = dist_w & Bit::from(ia == 0);
             let d1 = dist_w & Bit::from(ia == 1);
             let d2 = dist_w & Bit::from(ia == 2);
@@ -586,27 +648,13 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             // Issue: the pair (ji, ki) during the intersection, the decision
             // pairs in FINA / FINB. Stage E registers the two edges, stage C
             // their comparison; the counts use stage C.
-            let ki = self.ki.get();
-            let ji = self.ji.get();
-            let lk0 = self.lk0.get();
-            let lk1 = self.lk1.get();
-            let hk0 = self.hk0.get();
-            let hk1 = self.hk1.get();
             let idone = self.idone.get();
             let issue_i = s_inter & !idone;
             let ie = issue_i | s_fina | s_finb;
-            let je_i = mux(s_fina, lk0, mux(s_finb, lk1, ji));
-            let ke_i = mux(s_fina, hk0, mux(s_finb, hk1, ki));
-            let ijp = je_i.slice::<0, 2>();
-            let ikp = ke_i.slice::<0, 2>();
             let ijt = je_i.slice::<2, 2>();
             let ikt = ke_i.slice::<2, 2>();
-            let jth = pick64(ijp, off0, off1, off2, off3).sext::<66>();
-            let kth = pick64(ikp, off0, off1, off2, off3).sext::<66>();
-            let jrd = pick33(ijp, rd0, rd1, rd2, rd3).zext::<66>();
-            let krd = pick33(ikp, rd0, rd1, rd2, rd3).zext::<66>();
-            let ej = mux(ijt == 0, jth - jrd, mux(ijt == 2, jth + jrd, jth));
-            let ek = mux(ikt == 0, kth - krd, mux(ikt == 2, kth + krd, kth));
+            let ej = endpoint(th_a, rd_a, ijt);
+            let ek = endpoint(th_b, rd_b, ikt);
             let i_last = Bit::from(ji == 11);
             // Stage C, from the registered edges.
             let e_ej = self.e_ej.get();
@@ -710,23 +758,19 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let fin_ok = s_fin1 & success & gate;
 
             // ------------------------------------------------ clustering
-            let cp = self.cp.get();
-            let cq = self.cq.get();
-            let thp = pick64(cp, off0, off1, off2, off3);
-            let thq = pick64(cq, off0, off1, off2, off3);
-            let dpq = absdiff34(thp, thq);
+            // The truechimers are less than 2^34 units apart. The full
+            // subtraction supplies the sign, then only its low bits
+            // are needed to form the magnitude for clustering and combining.
+            let delta = th_a - th_b;
+            let dneg = delta.bit(63);
+            let low = delta.slice::<0, 34>();
+            let dmag = mux(dneg, U::<34>::from(0u8) - low, low);
             let clu_w = s_clu & ph3;
             let acc_n = self.acc.get() + mq.zext::<70>();
             let p_end = clu_w & Bit::from(cq == 3);
             let maxs = self.maxs.get();
             let new_max = p_end & Bit::from(acc_n > maxs);
-            let jitp = pick64(
-                cp,
-                self.jit0.get(),
-                self.jit1.get(),
-                self.jit2.get(),
-                self.jit3.get(),
-            );
+            let jitp = jit_a;
             let jitp34 = mux(
                 jitp > 0x3_ffff_ffffu64,
                 U::<34>::from(0x3_ffff_ffffu64),
@@ -752,7 +796,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.str2.get(),
                 self.str3.get(),
             );
-            let rd_i = pick33(ia, rd0, rd1, rd2, rd3);
+            let rd_i = rd_a;
             let sv_i = pickb(ia, sv0, sv1, sv2, sv3);
             let bv = self.bv.get();
             let bs = self.bs.get();
@@ -761,7 +805,6 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 & sv_i
                 & (!bv | Bit::from(str_i < bs) | (Bit::from(str_i == bs) & Bit::from(rd_i < brd)));
             let sys_end = s_sys & Bit::from(ia == 3);
-            let o = self.prev_p.get();
             let str_o = pick8(
                 o,
                 self.str0.get(),
@@ -769,7 +812,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.str2.get(),
                 self.str3.get(),
             );
-            let rd_o = pick33(o, rd0, rd1, rd2, rd3);
+            let rd_o = rd_b;
             let sv_o = pickb(o, sv0, sv1, sv2, sv3);
             let brd3 = (brd.zext::<35>() << 1u32) + brd.zext::<35>();
             let keep = self.prev_v.get()
@@ -779,11 +822,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let sp_new = mux(keep, o, self.bi.get());
 
             // ------------------------------------------------ combine
-            let sp = self.sp.get();
-            let th_s = pick64(sp, off0, off1, off2, off3);
-            let th_i = pick64(ia, off0, off1, off2, off3);
-            let dneg = (th_i - th_s).bit(63);
-            let dmag = absdiff34(th_i, th_s);
+            let th_s = th_b;
             let ms = self.ms.get();
             let w = self.w.get();
             let sq = self.sq.get();
@@ -799,40 +838,26 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let jj = self.jj.get();
             let dd = self.dd.get();
             let mq64 = mq.zext::<64>();
-            let nn_n = mux(dneg, nn - mq64, nn + mq64);
-            let jj_n = mux(
-                cmb_j2,
-                jj + (mq.zext::<95>() << 34u32),
-                jj + mq.zext::<95>(),
-            );
+            let nn_n = mux(self.cmb_neg.get(), nn - mq64, nn + mq64);
+            let weighted_part = mq.zext::<95>();
+            let jj_n = jj + mux(cmb_j2, weighted_part << 34u32, weighted_part);
             let next_i = cmb_skip | cmb_j2;
             let cmb_end = next_i & Bit::from(ia == 3);
-            let jit_s = pick64(
-                sp,
-                self.jit0.get(),
-                self.jit1.get(),
-                self.jit2.get(),
-                self.jit3.get(),
-            );
-            let jit_s34 = jit_s.slice::<0, 34>();
+            let jit_s34 = jit_b.slice::<0, 34>();
 
             // ------------------------------------------------ multiplier operands
             let wz = w.zext::<34>();
             let opa = mux(
                 s_dist,
                 age16,
-                mux(
-                    s_clu,
-                    dpq,
-                    mux(s_clu2, jmin, mux(s_fphi, jit_s34, mux(ms == 0, dmag, wz))),
-                ),
+                mux(s_clu2, jmin, mux(s_fphi, jit_s34, mux(s_clu | Bit::from(ms == 0), dmag, wz))),
             );
             let opb = mux(
                 s_dist,
                 U::<34>::from(PHI_Q32),
                 mux(
                     s_clu,
-                    dpq,
+                    dmag,
                     mux(
                         s_clu2,
                         jmin,
@@ -866,20 +891,25 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let dc = self.dc.get();
             let dv = mux(s_divw, rd_i.zext::<34>(), dd.zext::<34>());
             let t35 = (dr.zext::<35>() << 1u32) | dx.bit(95).zext::<35>();
-            let dge = Bit::from(t35 >= dv.zext::<35>());
-            let dr_n = mux(dge, t35 - dv.zext::<35>(), t35).slice::<0, 34>();
-            let dq_n = (dq << 1u32) | dge.zext::<68>();
+            let sr = self.sr.get();
+            let rem2 = (sr << 2u32) | dx.slice::<94, 2>().zext::<39>();
+            let trial = (dq.zext::<39>() << 2u32) | U::<39>::from(1u8);
+            // Both algorithms restore the remainder if the trial subtraction
+            // borrows. They run in disjoint states and share the subtractor.
+            let minuend = mux(s_sqrt, rem2, t35.zext::<39>());
+            let subtrahend = mux(s_sqrt, trial, dv.zext::<39>());
+            let diff = minuend.zext::<40>() - subtrahend.zext::<40>();
+            let fits = !diff.bit(39);
+            let remainder = mux(fits, diff.slice::<0, 39>(), minuend);
+            let dr_n = remainder.slice::<0, 34>();
+            let dq_n = (dq << 1u32) | fits.zext::<68>();
             let dlast = Bit::from(dc == 1);
             let in_div = s_divw | s_divn | s_divj;
             let divw_end = s_divw & dlast;
             let divn_end = s_divn & dlast;
             let divj_end = s_divj & dlast;
-            let sr = self.sr.get();
-            let rem2 = (sr << 2u32) | dx.slice::<94, 2>().zext::<39>();
-            let trial = (dq.zext::<39>() << 2u32) | U::<39>::from(1u8);
-            let sge = Bit::from(rem2 >= trial);
-            let sr_n = mux(sge, rem2 - trial, rem2);
-            let root_n = (dq << 1u32) | sge.zext::<68>();
+            let sr_n = remainder;
+            let root_n = dq_n;
             let sqrt_end = s_sqrt & dlast;
             // Divider inits.
             let nneg = nn.bit(63);
@@ -894,13 +924,14 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let out_go = s_out & selected.ready();
             if out_go.to_bool() {
                 selected.send(Selected {
+                    epoch: self.epoch.get(),
                     valid: ok,
                     peer: mux(ok, sp, U::<2>::from(0u8)),
                     offset: mux(ok, self.res_off.get(), U::<64>::from(0u8)),
                     jitter: mux(ok, self.res_jit.get().zext::<64>(), U::<64>::from(0u8)),
                     root_dist: mux(
                         ok,
-                        pick33(sp, rd0, rd1, rd2, rd3).zext::<64>(),
+                        rd_b.zext::<64>(),
                         U::<64>::from(0u8),
                     ),
                     stratum: mux(
@@ -1021,47 +1052,146 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let elp3 = el3;
             let svp3 = sv3;
             let rdp3 = rd3;
-            let post = s_clu | s_clu2 | s_sys | s_sys2 | s_cmbi | s_divw | s_cmbm | s_fphi | s_divn | s_divj | s_sqrt | s_out;
-            check!(!okp0 | (Bit::from(stp0 >= 1) & Bit::from(stp0 <= 15) & !Bit::from(lpp0 == 3)), "a usable peer 0 has stratum 1..=15 and leap != 3");
-            check!(!okp1 | (Bit::from(stp1 >= 1) & Bit::from(stp1 <= 15) & !Bit::from(lpp1 == 3)), "a usable peer 1 has stratum 1..=15 and leap != 3");
-            check!(!okp2 | (Bit::from(stp2 >= 1) & Bit::from(stp2 <= 15) & !Bit::from(lpp2 == 3)), "a usable peer 2 has stratum 1..=15 and leap != 3");
-            check!(!okp3 | (Bit::from(stp3 >= 1) & Bit::from(stp3 <= 15) & !Bit::from(lpp3 == 3)), "a usable peer 3 has stratum 1..=15 and leap != 3");
-            check!(!(elp0 & !s_dist) | (okp0 & Bit::from(rdp0 < MAXDIST_Q32)), "an eligible peer 0 is usable with root distance < MAXDIST");
-            check!(!(elp1 & !s_dist) | (okp1 & Bit::from(rdp1 < MAXDIST_Q32)), "an eligible peer 1 is usable with root distance < MAXDIST");
-            check!(!(elp2 & !s_dist) | (okp2 & Bit::from(rdp2 < MAXDIST_Q32)), "an eligible peer 2 is usable with root distance < MAXDIST");
-            check!(!(elp3 & !s_dist) | (okp3 & Bit::from(rdp3 < MAXDIST_Q32)), "an eligible peer 3 is usable with root distance < MAXDIST");
-            check!(!(post & !s_out) | self.ok.get(), "after a successful decision the selection is valid until OUT");
-            check!(!(post & self.ok.get() & svp0) | elp0, "a survivor 0 is eligible");
-            check!(!(post & self.ok.get() & svp1) | elp1, "a survivor 1 is eligible");
-            check!(!(post & self.ok.get() & svp2) | elp2, "a survivor 2 is eligible");
-            check!(!(post & self.ok.get() & svp3) | elp3, "a survivor 3 is eligible");
-            check!(!self.ok.get() | self.ever.get(), "a valid selection implies ever");
+            check!(
+                !cmb_n | !(self.cmb_neg.get() ^ dneg),
+                "the captured combine sign matches the stable peer offsets"
+            );
+            let post = s_clu
+                | s_clu2
+                | s_sys
+                | s_sys2
+                | s_cmbi
+                | s_divw
+                | s_cmbm
+                | s_fphi
+                | s_divn
+                | s_divj
+                | s_sqrt
+                | s_out;
+            check!(
+                !okp0 | (Bit::from(stp0 >= 1) & Bit::from(stp0 <= 15) & !Bit::from(lpp0 == 3)),
+                "a usable peer 0 has stratum 1..=15 and leap != 3"
+            );
+            check!(
+                !okp1 | (Bit::from(stp1 >= 1) & Bit::from(stp1 <= 15) & !Bit::from(lpp1 == 3)),
+                "a usable peer 1 has stratum 1..=15 and leap != 3"
+            );
+            check!(
+                !okp2 | (Bit::from(stp2 >= 1) & Bit::from(stp2 <= 15) & !Bit::from(lpp2 == 3)),
+                "a usable peer 2 has stratum 1..=15 and leap != 3"
+            );
+            check!(
+                !okp3 | (Bit::from(stp3 >= 1) & Bit::from(stp3 <= 15) & !Bit::from(lpp3 == 3)),
+                "a usable peer 3 has stratum 1..=15 and leap != 3"
+            );
+            check!(
+                !(elp0 & !s_dist) | (okp0 & Bit::from(rdp0 < MAXDIST_Q32)),
+                "an eligible peer 0 is usable with root distance < MAXDIST"
+            );
+            check!(
+                !(elp1 & !s_dist) | (okp1 & Bit::from(rdp1 < MAXDIST_Q32)),
+                "an eligible peer 1 is usable with root distance < MAXDIST"
+            );
+            check!(
+                !(elp2 & !s_dist) | (okp2 & Bit::from(rdp2 < MAXDIST_Q32)),
+                "an eligible peer 2 is usable with root distance < MAXDIST"
+            );
+            check!(
+                !(elp3 & !s_dist) | (okp3 & Bit::from(rdp3 < MAXDIST_Q32)),
+                "an eligible peer 3 is usable with root distance < MAXDIST"
+            );
+            check!(
+                !(post & !s_out) | self.ok.get(),
+                "after a successful decision the selection is valid until OUT"
+            );
+            check!(
+                !(post & self.ok.get() & svp0) | elp0,
+                "a survivor 0 is eligible"
+            );
+            check!(
+                !(post & self.ok.get() & svp1) | elp1,
+                "a survivor 1 is eligible"
+            );
+            check!(
+                !(post & self.ok.get() & svp2) | elp2,
+                "a survivor 2 is eligible"
+            );
+            check!(
+                !(post & self.ok.get() & svp3) | elp3,
+                "a survivor 3 is eligible"
+            );
+            check!(
+                !self.ok.get() | self.ever.get(),
+                "a valid selection implies ever"
+            );
             // System-peer search: the best index found so far is a survivor, and every
             // survivor already scanned has set `bv`.
             let bi_r = self.bi.get();
-            check!(!(s_clu | s_clu2) | (svp0 & svp1 & svp2 & svp3), "clustering runs only when the four peers are survivors");
-            check!(!(s_clu | s_clu2) | Bit::from(ia == 0), "the peer index starts at 0 for the system-peer search (reset by the decision)");
-            check!(!((s_clu | s_clu2) & bv), "no best peer yet while clustering (bv cleared by the decision)");
-            check!(!(s_sys & Bit::from(ia == 0) & bv), "the search starts without a best peer");
-            check!(!((s_sys | s_sys2) & bv) | pickb(bi_r, svp0, svp1, svp2, svp3), "the best peer found so far is a survivor");
+            check!(
+                !(s_clu | s_clu2) | (svp0 & svp1 & svp2 & svp3),
+                "clustering runs only when the four peers are survivors"
+            );
+            check!(
+                !(s_clu | s_clu2) | Bit::from(ia == 0),
+                "the peer index starts at 0 for the system-peer search (reset by the decision)"
+            );
+            check!(
+                !((s_clu | s_clu2) & bv),
+                "no best peer yet while clustering (bv cleared by the decision)"
+            );
+            check!(
+                !(s_sys & Bit::from(ia == 0) & bv),
+                "the search starts without a best peer"
+            );
+            check!(
+                !((s_sys | s_sys2) & bv) | pickb(bi_r, svp0, svp1, svp2, svp3),
+                "the best peer found so far is a survivor"
+            );
             check!(!(s_sys2 & svp0) | bv, "all survivors scanned: bv set (0)");
             check!(!(s_sys2 & svp1) | bv, "all survivors scanned: bv set (1)");
             check!(!(s_sys2 & svp2) | bv, "all survivors scanned: bv set (2)");
             check!(!(s_sys2 & svp3) | bv, "all survivors scanned: bv set (3)");
-            check!(!(s_sys & Bit::from(ia > 0) & svp0) | bv, "survivor 0 scanned: bv set");
-            check!(!(s_sys & Bit::from(ia > 1) & svp1) | bv, "survivor 1 scanned: bv set");
-            check!(!(s_sys & Bit::from(ia > 2) & svp2) | bv, "survivor 2 scanned: bv set");
+            check!(
+                !(s_sys & Bit::from(ia > 0) & svp0) | bv,
+                "survivor 0 scanned: bv set"
+            );
+            check!(
+                !(s_sys & Bit::from(ia > 1) & svp1) | bv,
+                "survivor 1 scanned: bv set"
+            );
+            check!(
+                !(s_sys & Bit::from(ia > 2) & svp2) | bv,
+                "survivor 2 scanned: bv set"
+            );
             let post2 = s_cmbi | s_divw | s_cmbm | s_fphi | s_divn | s_divj | s_sqrt | s_out;
             check!(!(post & self.ok.get() & self.m_ne.get()) | (svp0 | svp1 | svp2 | svp3), "a valid selection that started with a survivor still has one (clustering drops at most one of four)");
-            check!(!(post2 & self.ok.get() & self.m_ne.get()) | pickb(sp, svp0, svp1, svp2, svp3), "the system peer is a survivor (given that the intersection left one)");
-            check!(!(post2 & self.ok.get() & self.m_ne.get()) | pickb(sp, elp0, elp1, elp2, elp3), "the system peer is eligible (given that the intersection left a survivor)");
-            check!(!(out_go & ok & self.m_ne.get()) | Bit::from(pick33(sp, rd0, rd1, rd2, rd3) < MAXDIST_Q32), "valid: root_dist < MAXDIST (given a survivor)");
+            check!(
+                !(post2 & self.ok.get() & self.m_ne.get()) | pickb(sp, svp0, svp1, svp2, svp3),
+                "the system peer is a survivor (given that the intersection left one)"
+            );
+            check!(
+                !(post2 & self.ok.get() & self.m_ne.get()) | pickb(sp, elp0, elp1, elp2, elp3),
+                "the system peer is eligible (given that the intersection left a survivor)"
+            );
+            check!(
+                !(out_go & ok & self.m_ne.get())
+                    | Bit::from(pick33(sp, rd0, rd1, rd2, rd3) < MAXDIST_Q32),
+                "valid: root_dist < MAXDIST (given a survivor)"
+            );
             cover!(out_go & ok, "a valid selection is output");
             cover!(out_go & !ok, "no selection is output");
 
             with!(self <= {
                 // Multiplier pipeline, every cycle.
                 rdx: rdx_n,
+                rhalf0: half_small,
+                rdisp0: disp_small,
+                rjit0: jit_small,
+                rhalf1: self.rhalf0.get(),
+                rsum1: rsum_n,
+                m_rref0: rdx_reference,
+                m_rref1: self.m_rref0.get(),
+                m_rref2: self.m_rref1.get(),
                 g0: Bit::from(n_t0 >= maj),
                 g1: Bit::from(n_t1 >= maj),
                 ma: opa,
@@ -1070,11 +1200,12 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 mq: self.mp.get(),
                 mul_st ? ph: ph + 1,
                 // Take.
-                take ? { st: U::<5>::from(DIST), now_r: now.get(), ia: U::<2>::from(0u8), ph: U::<2>::from(0u8) },
-                tk0 ? { ok0: ps_ok, off0: ps.offset, dly0: ps.delay, dsp0: ps.disp, jit0: ps.jitter, t40: ps.t4, str0: ps.stratum, lp0: ps.leap, rid0: ps.ref_id, rdl0: ps.root_delay, rds0: ps.root_disp },
-                tk1 ? { ok1: ps_ok, off1: ps.offset, dly1: ps.delay, dsp1: ps.disp, jit1: ps.jitter, t41: ps.t4, str1: ps.stratum, lp1: ps.leap, rid1: ps.ref_id, rdl1: ps.root_delay, rds1: ps.root_disp },
-                tk2 ? { ok2: ps_ok, off2: ps.offset, dly2: ps.delay, dsp2: ps.disp, jit2: ps.jitter, t42: ps.t4, str2: ps.stratum, lp2: ps.leap, rid2: ps.ref_id, rdl2: ps.root_delay, rds2: ps.root_disp },
-                tk3 ? { ok3: ps_ok, off3: ps.offset, dly3: ps.delay, dsp3: ps.disp, jit3: ps.jitter, t43: ps.t4, str3: ps.stratum, lp3: ps.leap, rid3: ps.ref_id, rdl3: ps.root_delay, rds3: ps.root_disp },
+                take ? { st: U::<5>::from(DIST), now_r: now.get(), ia: U::<2>::from(0u8), ph: U::<2>::from(0u8), epoch: ps.epoch },
+                take & Bit::from(ps.epoch != self.epoch.get()) ? { ever: Bit::Zero, prev_v: Bit::Zero, ok: Bit::Zero },
+                tk0 ? { epoch0: ps.epoch, ok0: ps_ok, off0: ps.offset, dly0: ps.delay, dsp0: ps.disp, jit0: ps.jitter, t40: ps.t4, str0: ps.stratum, lp0: ps.leap, rid0: ps.ref_id, rdl0: ps.root_delay, rds0: ps.root_disp },
+                tk1 ? { epoch1: ps.epoch, ok1: ps_ok, off1: ps.offset, dly1: ps.delay, dsp1: ps.disp, jit1: ps.jitter, t41: ps.t4, str1: ps.stratum, lp1: ps.leap, rid1: ps.ref_id, rdl1: ps.root_delay, rds1: ps.root_disp },
+                tk2 ? { epoch2: ps.epoch, ok2: ps_ok, off2: ps.offset, dly2: ps.delay, dsp2: ps.disp, jit2: ps.jitter, t42: ps.t4, str2: ps.stratum, lp2: ps.leap, rid2: ps.ref_id, rdl2: ps.root_delay, rds2: ps.root_disp },
+                tk3 ? { epoch3: ps.epoch, ok3: ps_ok, off3: ps.offset, dly3: ps.delay, dsp3: ps.disp, jit3: ps.jitter, t43: ps.t4, str3: ps.stratum, lp3: ps.leap, rid3: ps.ref_id, rdl3: ps.root_delay, rds3: ps.root_disp },
                 // Distances.
                 d0 ? { rd0: rd_sat, el0: el_new },
                 d1 ? { rd1: rd_sat, el1: el_new },
@@ -1198,6 +1329,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 },
                 // Combine.
                 cmb_go ? {
+                    cmb_neg: dneg,
                     st: U::<5>::from(DIVW),
                     dr: U::<34>::from(0x100_0000u64),
                     dx: U::<96>::from(0u8),

@@ -235,7 +235,10 @@ impl Unit<(Rx<FrameByte>, In<U<11>>, Rx<Ts>), (Tx<FrameByte>, Tx<Ts>)> for FcsCh
                 !(emit & (m_out.zext::<12>() == p12)) | (self.d3.get() == cap),
                 "the byte emitted at output position p is the byte taken at input position p"
             );
-            cover!(emit & (m_out.zext::<12>() == p12) & (p != 0), "position p is emitted (p not 0)");
+            cover!(
+                emit & (m_out.zext::<12>() == p12) & (p != 0),
+                "position p is emitted (p not 0)"
+            );
             if (emit & first_out).to_bool() {
                 stamps_out.send(self.ts.get());
             }

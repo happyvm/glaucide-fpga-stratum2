@@ -220,7 +220,10 @@ class ClockFilter:
             p.res = (off0, dly0, dsum, jit)
             p.tlast = t40
             p.has = True
-        return self.stat(peer)
+        stat = self.stat(peer)
+        if m and p.has and t40 == p.tlast:
+            stat["disp"] = dsum
+        return stat
 
     def stat(self, peer):
         p = self.peers[peer]
@@ -278,10 +281,9 @@ class FloatFilter:
                 cand.append((dly, j, off, eff, t4))
         cand.sort(key=lambda c: (c[0], c[1]))     # by delay, newest first on ties
         m = len(cand)
+        disp = sum((cand[r][3] if r < m else maxdisp) / (2 ** (r + 1))
+                   for r in range(NSTAGE))
         if m and (p["tlast"] is None or newer(cand[0][4], p["tlast"])):
-            disp = Fraction(0)
-            for r in range(NSTAGE):
-                disp += (cand[r][3] if r < m else maxdisp) / (2 ** (r + 1))
             jit = 0.0
             if m > 1:
                 s = sum((c[2] - cand[0][2]) ** 2 for c in cand[1:]) / (m - 1)
@@ -291,6 +293,8 @@ class FloatFilter:
         stratum, leap = p["meta"] or (0, 0)
         valid = p["res"] is not None and p["reach"] != 0 and 1 <= stratum <= 15 and leap != 3
         r = p["res"] or (Fraction(0), Fraction(0), Fraction(0), 0.0)
+        if m and cand[0][4] == p["tlast"]:
+            r = (r[0], r[1], disp, r[3])
         return (valid,) + r
 
 

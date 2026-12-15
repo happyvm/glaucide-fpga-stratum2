@@ -180,14 +180,14 @@
 //! one `req` is followed by exactly one frame on `out_payload`. The input
 //! meta is not needed before byte 0 (do not make its availability depend on
 //! this unit's payload progress).
-use crate::arp::ArpTiming;
-use crate::csum::{csum_add, csum_fold, csum_ok, pseudo_v6};
-use crate::ipv6_rx::Ip6Meta;
-use crate::ipv6_tx::Ip6TxReq;
-use crate::stream::FrameByte;
-use txhdl::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
-use txhdl::types::{Bit, U};
+use super::arp::ArpTiming;
+use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::csum::{csum_add, csum_fold, csum_ok, pseudo_v6};
+use super::ipv6_rx::Ip6Meta;
+use super::ipv6_tx::Ip6TxReq;
+use super::stream::FrameByte;
 use std::marker::PhantomData;
+use txhdl::types::{Bit, U};
 use txhdl::{assume, check, cover, lower, with, Trace};
 use txhdl::{Transaction as TransactionDerive, Value as ValueDerive};
 
@@ -222,7 +222,7 @@ const CK0: u8 = 11;
 const RS0: u8 = 12;
 
 /// The ICMPv6 unit of the board (pending-solicitation timeout 2^26 cycles).
-pub type Icmpv6 = Icmpv6With<crate::arp::Board>;
+pub type Icmpv6 = Icmpv6With<super::arp::Board>;
 
 #[derive(Trace, Default)]
 pub struct Icmpv6With<T: ArpTiming> {
@@ -422,12 +422,7 @@ impl<T: ArpTiming>
             let add = odd | last;
             let next = mux(add, csum_add(acc, word), acc);
             let sum_ok = csum_ok(next);
-            let seed = pseudo_v6(
-                m.src,
-                m.dst,
-                U::<8>::from(NH_ICMPV6),
-                m.len.zext::<32>(),
-            );
+            let seed = pseudo_v6(m.src, m.dst, U::<8>::from(NH_ICMPV6), m.len.zext::<32>());
 
             // Echo: new checksum, RFC 1624 eqn 3 with m 0x8000 -> 0x8100.
             let ck_old = (hi.zext::<16>() << 8u32) | lo;
@@ -445,8 +440,7 @@ impl<T: ArpTiming>
             // Link-layer option of interest: source (1) in a NS, target (2) in a NA.
             let want_t = mux(isna, U::<8>::from(2u8), U::<8>::from(1u8));
             let slla_hdr = o_l & Bit::from(ot == want_t);
-            let sbad_n = sbad
-                | (slla_hdr & (sseen | Bit::from(b.data != U::<8>::from(1u8))));
+            let sbad_n = sbad | (slla_hdr & (sseen | Bit::from(b.data != U::<8>::from(1u8))));
             let clean = Bit::from(pos == 23) | (o_b & Bit::from(orem == 1));
             let bad_n = bad | zero_len | (last & !clean);
             let good = is_nsi & last & sum_ok & !bad_n & !b.err;
@@ -562,11 +556,7 @@ impl<T: ArpTiming>
             let o_last = is_out & Bit::from(oc == 3) & abort;
             let send_o = is_out & out_payload.ready();
             let send_p = take & is_pass;
-            let data = mux(
-                is_out,
-                oreg.slice::<24, 8>(),
-                mux(is_nao, na_b, b.data),
-            );
+            let data = mux(is_out, oreg.slice::<24, 8>(), mux(is_nao, na_b, b.data));
             let last_o = o_last | (is_pass & last) | n_end;
             let err_o = o_last | (is_pass & (b.err | (last & !sum_ok)));
             if (send_o | send_p | send_n).to_bool() {
@@ -578,51 +568,154 @@ impl<T: ArpTiming>
             }
 
             // ---- formal properties (orchestrator; docs/formal.md, rows "ICMPv6 / NDP" and "ICMP echo") ----
-            assume!(!have | !b.err | last, "payload: err only together with last (stream contract 2)");
-            assume!(!self.m_lv.get() | (Bit::from(local_ll.get() == self.m_ll.get()) & Bit::from(local_gua.get() == self.m_gua.get()) & (gua_valid.get() == self.m_gv.get()) & Bit::from(local_mac.get() == self.m_mac.get())), "local_ll, local_gua, gua_valid and local_mac are constant (configuration wires)");
+            assume!(
+                !have | !b.err | last,
+                "payload: err only together with last (stream contract 2)"
+            );
+            assume!(
+                !self.m_lv.get()
+                    | (Bit::from(local_ll.get() == self.m_ll.get())
+                        & Bit::from(local_gua.get() == self.m_gua.get())
+                        & (gua_valid.get() == self.m_gv.get())
+                        & Bit::from(local_mac.get() == self.m_mac.get())),
+                "local_ll, local_gua, gua_valid and local_mac are constant (configuration wires)"
+            );
             let m_out = self.m_out.get();
             let m_gen = self.m_gen.get();
             let e_req = take & echo_go;
             let sent_any = send_o | send_p | send_n;
             // Echo (K1, K2).
-            check!(!(is_ck0 | is_ck1 | is_ck2 | is_ck3 | is_req | is_nao | is_rs0 | is_rs1) | Bit::from(pos == 0), "the message position is 0 outside the reading states");
-            check!(!is_g | Bit::from(pos <= 3), "the gather phase lasts 4 bytes");
+            check!(
+                !(is_ck0 | is_ck1 | is_ck2 | is_ck3 | is_req | is_nao | is_rs0 | is_rs1)
+                    | Bit::from(pos == 0),
+                "the message position is 0 outside the reading states"
+            );
+            check!(
+                !is_g | Bit::from(pos <= 3),
+                "the gather phase lasts 4 bytes"
+            );
             check!(!(is_nsi | is_ck0 | is_ck1) | (self.h255.get() & self.ml24.get()), "reading or deciding an NS/NA: hop limit 255 and 24 bytes or more were checked on byte 1 (M1)");
-            check!(!is_out | Bit::from(oc <= 3), "the four held echo bytes are counted 0..3");
-            check!(!m_gen | is_nao, "a generated frame is outstanding only while it is output");
-            check!(!is_nao | m_gen, "NAO only with a generated frame outstanding");
-            check!(!m_out | is_g | is_out | is_pass, "an echo reply is outstanding only in the echo states");
-            check!(!(m_out & is_g) | Bit::from(pg == 2) | Bit::from(pg == 3), "gathering with an echo outstanding: bytes 2 or 3 are next");
-            check!(!(is_g & Bit::from(pos >= 2)) | m_out, "past byte 1 of a message in the gather phase, the echo was accepted");
-            check!(!e_req | !(m_out | m_gen), "no echo request while a reply is outstanding");
+            check!(
+                !is_out | Bit::from(oc <= 3),
+                "the four held echo bytes are counted 0..3"
+            );
+            check!(
+                !m_gen | is_nao,
+                "a generated frame is outstanding only while it is output"
+            );
+            check!(
+                !is_nao | m_gen,
+                "NAO only with a generated frame outstanding"
+            );
+            check!(
+                !m_out | is_g | is_out | is_pass,
+                "an echo reply is outstanding only in the echo states"
+            );
+            check!(
+                !(m_out & is_g) | Bit::from(pg == 2) | Bit::from(pg == 3),
+                "gathering with an echo outstanding: bytes 2 or 3 are next"
+            );
+            check!(
+                !(is_g & Bit::from(pos >= 2)) | m_out,
+                "past byte 1 of a message in the gather phase, the echo was accepted"
+            );
+            check!(
+                !e_req | !(m_out | m_gen),
+                "no echo request while a reply is outstanding"
+            );
             check!(!e_req | (Bit::from(hi == 128u8) & Bit::from(b.data == 0u8) & self.ml8.get() & !self.mmc.get()), "only an echo request with code 0, 8 bytes or more, not to a multicast group, is answered");
-            check!(!(send_o & Bit::from(oc == 0)) | Bit::from(data == 0x81u8), "echo reply type is 129");
-            check!(!(send_o & Bit::from(oc == 1)) | Bit::from(data == 0u8), "echo reply code is 0");
-            check!(!(is_out & Bit::from(oc == 0)) | (Bit::from(oreg.slice::<24, 8>() == 0x81u8) & Bit::from(oreg.slice::<16, 8>() == 0u8)), "held reply bytes: type 129, code 0");
-            check!(!(is_out & Bit::from(oc == 1)) | Bit::from(oreg.slice::<24, 8>() == 0u8), "held reply bytes: code 0");
+            check!(
+                !(send_o & Bit::from(oc == 0)) | Bit::from(data == 0x81u8),
+                "echo reply type is 129"
+            );
+            check!(
+                !(send_o & Bit::from(oc == 1)) | Bit::from(data == 0u8),
+                "echo reply code is 0"
+            );
+            check!(
+                !(is_out & Bit::from(oc == 0))
+                    | (Bit::from(oreg.slice::<24, 8>() == 0x81u8)
+                        & Bit::from(oreg.slice::<16, 8>() == 0u8)),
+                "held reply bytes: type 129, code 0"
+            );
+            check!(
+                !(is_out & Bit::from(oc == 1)) | Bit::from(oreg.slice::<24, 8>() == 0u8),
+                "held reply bytes: code 0"
+            );
             // Sequencing: a request is followed by exactly one frame, no byte outside one.
-            check!(!sent_any | m_out | m_gen, "a payload byte is only sent for a request already sent");
-            check!(!(is_out | is_pass) | m_out, "echo states only with a reply outstanding");
-            check!(!is_nao | m_gen, "NA/NS output only with a generated frame outstanding");
-            check!(!req_go | !(m_out | m_gen), "no generated request while a frame is outstanding");
-            check!(!is_nao | Bit::from(oc <= 31), "a generated frame has 32 bytes");
-            check!(!(send_n & Bit::from(oc == 31)) | last_o, "last on the 32nd byte of a generated frame");
-            check!(!(send_n & last_o) | Bit::from(oc == 31), "last only on the 32nd byte of a generated frame");
-            check!(!(sent_any & err_o) | last_o, "err only together with last (stream contract 2)");
+            check!(
+                !sent_any | m_out | m_gen,
+                "a payload byte is only sent for a request already sent"
+            );
+            check!(
+                !(is_out | is_pass) | m_out,
+                "echo states only with a reply outstanding"
+            );
+            check!(
+                !is_nao | m_gen,
+                "NA/NS output only with a generated frame outstanding"
+            );
+            check!(
+                !req_go | !(m_out | m_gen),
+                "no generated request while a frame is outstanding"
+            );
+            check!(
+                !is_nao | Bit::from(oc <= 31),
+                "a generated frame has 32 bytes"
+            );
+            check!(
+                !(send_n & Bit::from(oc == 31)) | last_o,
+                "last on the 32nd byte of a generated frame"
+            );
+            check!(
+                !(send_n & last_o) | Bit::from(oc == 31),
+                "last only on the 32nd byte of a generated frame"
+            );
+            check!(
+                !(sent_any & err_o) | last_o,
+                "err only together with last (stream contract 2)"
+            );
             check!(!send_n | !err_o, "a generated frame never carries err");
             // Neighbor advertisement (M1-M6): only for an NS that passed the checks, to our address.
-            check!(!is_ck1 | self.gd.get(), "CK1 only after a good verdict (checksum, well formed, no err)");
+            check!(
+                !is_ck1 | self.gd.get(),
+                "CK1 only after a good verdict (checksum, well formed, no err)"
+            );
             check!(!(is_ck1 & !isna & ok_ns) | (self.h255.get() & self.ml24.get() & own & notmc), "an NS is answered only with hop limit 255, 24 bytes or more, target ours and not multicast (M1, M2)");
-            check!(!((is_ck2 | is_ck3 | is_req) & !gsol) | (own_n & notmc_n), "while an NA is being built the target stays one of our addresses, not multicast");
-            check!(!(req_go & !gsol) | (own_n & notmc_n), "an NA is built only for one of our addresses, not multicast");
+            check!(
+                !((is_ck2 | is_ck3 | is_req) & !gsol) | (own_n & notmc_n),
+                "while an NA is being built the target stays one of our addresses, not multicast"
+            );
+            check!(
+                !(req_go & !gsol) | (own_n & notmc_n),
+                "an NA is built only for one of our addresses, not multicast"
+            );
             // Learning (F5/F6): only an NA that answers our outstanding solicitation.
-            check!(!lrn_go | (isna & self.h255.get() & self.ml24.get() & self.gd.get() & !sbad & notmc), "learn only from a well formed NA with hop limit 255 (N4)");
+            check!(
+                !lrn_go
+                    | (isna & self.h255.get() & self.ml24.get() & self.gd.get() & !sbad & notmc),
+                "learn only from a well formed NA with hop limit 255 (N4)"
+            );
             // `rsv_r` and `src_tgt_r` are registered one cycle before CK1 uses them: the target and
             // the address being resolved cannot change in between, and the wait flag may have
             // dropped (timeout) in that very cycle, so the learn is allowed one cycle after it.
-            check!(Bit::from(self.rsv_r.get() == (self.m_rwp.get() & Bit::from(self.m_tgt.get() == self.m_res.get()))), "rsv_r is the previous cycle's comparison");
-            check!(!is_ck1 | (Bit::from(tgt == self.m_tgt.get()) & Bit::from(self.resolving.get() == self.m_res.get())), "the target and the address being resolved are stable in CK1");
-            check!(Bit::from(self.src_tgt_r.get() == Bit::from(self.m_tgt_s.get())), "src_tgt_r is the previous cycle's comparison");
+            check!(
+                Bit::from(
+                    self.rsv_r.get()
+                        == (self.m_rwp.get() & Bit::from(self.m_tgt.get() == self.m_res.get()))
+                ),
+                "rsv_r is the previous cycle's comparison"
+            );
+            check!(
+                !is_ck1
+                    | (Bit::from(tgt == self.m_tgt.get())
+                        & Bit::from(self.resolving.get() == self.m_res.get())),
+                "the target and the address being resolved are stable in CK1"
+            );
+            check!(
+                Bit::from(self.src_tgt_r.get() == Bit::from(self.m_tgt_s.get())),
+                "src_tgt_r is the previous cycle's comparison"
+            );
             check!(!lrn_go | (self.na_s.get() & Bit::from(msrc == tgt) & Bit::from(tgt == self.resolving.get()) & (self.rs_wait.get() | self.m_rwp.get())), "learn only a solicited NA for the target being resolved, sent from the target, while waiting or in the cycle after the wait expired (F5)");
             check!(!rs_go | !own, "never solicit one of our own addresses (N3)");
             cover!(e_req, "an echo is answered");
@@ -633,10 +726,8 @@ impl<T: ArpTiming>
             cover!(send_n & last_o, "a generated frame is completed");
 
             let to_out = take & ((p2 & last) | p3);
-            let end_in = take
-                & last
-                & !is_nsi
-                & !(is_g & (Bit::from(pos == 2) | Bit::from(pos == 3)));
+            let end_in =
+                take & last & !is_nsi & !(is_g & (Bit::from(pos == 2) | Bit::from(pos == 3)));
             let end_out = send_o & Bit::from(oc == 3) & abort;
             let end_all = end_in | end_out;
             with!(self <= {

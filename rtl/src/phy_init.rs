@@ -174,6 +174,8 @@ fn frame_word(step: U<3>, phy: U<5>) -> U<64> {
 pub struct PhyInit<T: PhyTiming> {
     /// Free-running MDC divider, 0 to `T::DIV - 1`.
     pub tick: Reg<U<8>>,
+    /// Terminal count prepared one cycle ahead, preserving the MDC waveform.
+    pub div_end_q: Reg<Bit>,
     /// MDC as driven: high in the second half of each cycle.
     pub mdc_q: Reg<Bit>,
     /// Sequencer phase (`P_*`).
@@ -209,6 +211,7 @@ impl<T: PhyTiming> Default for PhyInit<T> {
     fn default() -> Self {
         PhyInit {
             tick: Reg::new(0),
+            div_end_q: Reg::new(Bit::Zero),
             mdc_q: Reg::new(Bit::Zero),
             phase: Reg::new(P_RST),
             tmr: Reg::new(0),
@@ -284,7 +287,11 @@ impl<T: PhyTiming>
             let s4 = Bit::from(step == S_BMSR2);
 
             // Divider and bit boundaries.
-            let div_end = Bit::from(tick == T::DIV - 1);
+            let div_end = self.div_end_q.get();
+            check!(
+                div_end == Bit::from(tick == T::DIV - 1),
+                "prepared divider end matches the exact terminal count"
+            );
             let last_bit = Bit::from(bitn == 63);
             let rst_last = in_rst & Bit::from(tmr == T::RST - 1);
             let post_last = in_post & Bit::from(tmr == T::POST - 1);
@@ -360,6 +367,7 @@ impl<T: PhyTiming>
                 // The divider runs all the time and MDC follows it.
                 Bit::One ? {
                     tick: mux(div_end, U::<8>::from(0u8), tick + 1),
+                    div_end_q: Bit::from(tick == T::DIV - 2),
                     mdc_q: Bit::from(tick >= T::HALF - 1)
                         & Bit::from(tick < T::DIV - 1),
                     tmr: 0,

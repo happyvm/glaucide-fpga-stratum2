@@ -72,3 +72,16 @@ impl<const P: u64> Clock for ClkTxP<P> {
     const PERIOD: u64 = 8;
     const PHASE: u64 = P;
 }
+
+/// Network datapath, MMCM-derived 50MHz (simulation tick5ns).
+pub struct ClkNet50;
+impl Clock for ClkNet50 {
+    const NAME: &'static str = "clk_net";
+    const PERIOD: u64 = 4;
+}
+/// NTP discipline, MMCM-derived 25MHz, independent of the MII clocks.
+pub struct ClkSync25;
+impl Clock for ClkSync25 {
+    const NAME: &'static str = "clk_sync";
+    const PERIOD: u64 = 8;
+}

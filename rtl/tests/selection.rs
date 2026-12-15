@@ -126,6 +126,7 @@ fn load() -> Vec<Scenario> {
 
 fn to_hw(s: &Stat) -> PeerStat {
     PeerStat {
+        epoch: Bit::Zero,
         peer: U::<2>::from(s.peer),
         valid: Bit::from_bool(s.valid != 0),
         offset: U::<64>::from(s.offset),
@@ -471,4 +472,97 @@ fn startup_majority() {
     let s = find(&sc, "startup_two_need_both");
     let got = drive(1, &events_of(s), false, |_| 0, always);
     assert_eq!(got[0].sel.valid, 1);
+}
+
+#[test]
+fn peer_switches_one_unit_past_hysteresis_threshold() {
+    const NOW: u64 = 10 << 32;
+    const DELAY: u64 = 1 << 29;
+    const DISTANCE: u64 = DELAY / 2 + 256;
+    let incumbent = Stat {
+        peer: 0,
+        valid: 1,
+        reach: 1,
+        stratum: 2,
+        delay: DELAY,
+        t4: NOW,
+        ..Stat::default()
+    };
+    let challenger = Stat {
+        peer: 1,
+        ..incumbent
+    };
+    let at_threshold = Stat {
+        disp: 2 * DISTANCE,
+        ..incumbent
+    };
+    let beyond = Stat {
+        disp: 2 * DISTANCE + 1,
+        ..incumbent
+    };
+    let events = [incumbent, challenger, at_threshold, beyond, incumbent].map(|s| (NOW, s));
+    let got = drive(2, &events, true, |_| 0, |cycle| cycle > 2400);
+    let selected: Vec<_> = got
+        .iter()
+        .map(|g| (g.sel.valid, g.sel.peer, g.sel.root_dist))
+        .collect();
+    assert_eq!(selected[0].0, 0, "startup needs both sources");
+    assert_eq!(
+        selected[1..],
+        [
+            (1, 0, DISTANCE),
+            (1, 0, 3 * DISTANCE),
+            (1, 1, DISTANCE),
+            (1, 1, DISTANCE)
+        ]
+    );
+}
+
+#[test]
+fn selection_fails_over_then_recovers_with_one_source() {
+    const NOW: u64 = 20 << 32;
+    let primary = Stat {
+        peer: 0,
+        valid: 1,
+        reach: 1,
+        stratum: 2,
+        delay: 1 << 29,
+        ref_id: 0x5052_494d,
+        t4: NOW,
+        ..Stat::default()
+    };
+    let backup = Stat {
+        peer: 1,
+        stratum: 3,
+        ref_id: 0x4241_434b,
+        ..primary
+    };
+    let lost = |stat: Stat| Stat { reach: 0, ..stat };
+    let events = [
+        primary,
+        backup,
+        lost(primary),
+        lost(backup),
+        backup,
+        primary,
+    ]
+    .map(|s| (NOW, s));
+    let got = drive(2, &events, true, |_| 0, |cycle| cycle % 79 > 57);
+    for (result, expected) in got.iter().zip([
+        None,
+        Some(primary),
+        Some(backup),
+        None,
+        Some(backup),
+        Some(primary),
+    ]) {
+        if let Some(peer) = expected {
+            assert_eq!(result.sel.valid, 1);
+            assert_eq!(result.sel.peer, peer.peer);
+            assert_eq!(result.sel.stratum, peer.stratum);
+            assert_eq!(result.sel.ref_id, peer.ref_id);
+        } else {
+            assert_eq!(result.sel.valid, 0);
+        }
+    }
 }

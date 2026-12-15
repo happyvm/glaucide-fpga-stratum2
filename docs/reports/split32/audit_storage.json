@@ -1,0 +1,278 @@
+{
+  "json_sha256": "780c1e34760fb234df3e72ec94af74356cb9dbcaf6eebe57960a6812e9fecfe3",
+  "ff": 42095,
+  "ff_by_clock": {
+    "core.a4p_chan.clk": 30547,
+    "core.clk": 1720,
+    "core.clk_sync": 9339,
+    "core.clk_rx": 274,
+    "core.clk_tx": 215
+  },
+  "named_channel_ff": 25986,
+  "internal_channel_ff": 25944,
+  "wide_named_channel_ff": 17896,
+  "wide_by_clock": {
+    "core.a4p_chan.clk": 14666,
+    "core.clk_sync": 3230
+  },
+  "channels": {
+    "core.sync.engine.st_chan": 812,
+    "core.n6m_chan": 772,
+    "core.udp6_rx.m_chan": 772,
+    "core.ipv6_rx.u_chan": 770,
+    "core.s6m_chan": 770,
+    "core.u6m_chan": 770,
+    "core.sync.engine.sel_chan": 734,
+    "core.smp_chan": 670,
+    "core.sync.a_chan": 670,
+    "core.i6m_chan": 660,
+    "core.ipv6_rx.i_chan": 660,
+    "core.a6r_chan": 650,
+    "core.ie6r_chan": 646,
+    "core.rm_chan": 646,
+    "core.q6_chan": 644,
+    "core.uq6_chan": 644,
+    "core.ut6r_chan": 630,
+    "core.sync.engine.ss_chan": 606,
+    "core.ipv6_rx.h_chan": 590,
+    "core.c6m_chan": 420,
+    "core.cm_chan": 420,
+    "core.sync.g_chan": 404,
+    "core.ipv4_rx.u_chan": 386,
+    "core.n4m_chan": 386,
+    "core.s4m_chan": 386,
+    "core.u4m_chan": 386,
+    "core.udp4_rx.m_chan": 386,
+    "core.ndl_chan": 354,
+    "core.v6m_chan": 322,
+    "core.ipv4_rx.h_chan": 306,
+    "core.fast_commands_chan": 260,
+    "core.eth_rx.h_chan": 230,
+    "core.v4m_chan": 228,
+    "core.c4m_chan": 226,
+    "core.sync.e_chan": 218,
+    "core.sync.engine.sv_chan": 202,
+    "core.a4r_chan": 198,
+    "core.commands_chan": 196,
+    "core.ie4r_chan": 196,
+    "core.q4_chan": 196,
+    "core.uq4_chan": 196,
+    "core.i4m_chan": 194,
+    "core.ipv4_rx.i_chan": 194,
+    "core.time_network.a_chan": 194,
+    "core.time_network.c_chan": 194,
+    "core.ut4r_chan": 182,
+    "core.time_sync.a_chan": 134,
+    "core.fcs_chan": 130,
+    "core.raw_stamps_chan": 130,
+    "core.rxs_chan": 130,
+    "core.time_sync.c_chan": 130,
+    "core.cq6_chan": 106,
+    "core.eh_chan": 106,
+    "core.cq4_chan": 104,
+    "core.arpm_chan": 100,
+    "core.h0_chan": 100,
+    "core.h1_chan": 100,
+    "core.h2_chan": 100,
+    "core.lr_chan": 100,
+    "core.ndr_chan": 100,
+    "core.a4p_chan": 78,
+    "core.a6p_chan": 78,
+    "core.arpp_chan": 78,
+    "core.c4p_chan": 78,
+    "core.c6p_chan": 78,
+    "core.cp_chan": 78,
+    "core.ef_chan": 78,
+    "core.ep_chan": 78,
+    "core.eth_rx.p_chan": 78,
+    "core.eth_tx.b_chan": 78,
+    "core.eth_tx.p_chan": 78,
+    "core.fast_words_chan": 78,
+    "core.fcf_chan": 78,
+    "core.i4p_chan": 78,
+    "core.i6p_chan": 78,
+    "core.ie4p_chan": 78,
+    "core.ie6p_chan": 78,
+    "core.ipv4_rx.p_chan": 78,
+    "core.ipv6_rx.p_chan": 78,
+    "core.n4p_chan": 78,
+    "core.n6p_chan": 78,
+    "core.p1_chan": 78,
+    "core.p2_chan": 78,
+    "core.raw_words_chan": 78,
+    "core.rx_path.d_chan": 78,
+    "core.rx_path.w_chan": 78,
+    "core.rxf_chan": 78,
+    "core.s4p_chan": 78,
+    "core.s6p_chan": 78,
+    "core.u4p_chan": 78,
+    "core.u6p_chan": 78,
+    "core.ut4p_chan": 78,
+    "core.ut6p_chan": 78,
+    "core.v4p_chan": 78,
+    "core.v6p_chan": 78,
+    "core.p0_chan": 76,
+    "core.tx_path.w_chan": 76,
+    "core.udp4_rx.native.c_chan": 74,
+    "core.udp6_rx.native.c_chan": 74,
+    "core.cy4_chan": 70,
+    "core.cy6_chan": 70,
+    "core.rp_chan": 70,
+    "core.uy4_chan": 70,
+    "core.uy6_chan": 70,
+    "core.y4_chan": 70,
+    "core.y6_chan": 70,
+    "core.udp4_rx.native.s_chan": 34,
+    "core.udp6_rx.native.s_chan": 34,
+    "core.arp.byte_chan": 22,
+    "core.icmp4.byte_chan": 22,
+    "core.icmp4.reply_chan": 22,
+    "core.icmp6.byte_chan": 22,
+    "core.icmp6.reply_chan": 22,
+    "core.rx_path.b_chan": 22,
+    "raw_chan": 22,
+    "core.arp.reply_chan": 20,
+    "txf_chan": 20,
+    "core.lk_chan": 8,
+    "core.res_chan": 8,
+    "core.miss_chan": 6,
+    "core.sync.c_chan": 6,
+    "core.ndlk_chan": 4,
+    "core.ndres_chan": 4,
+    "core.rx_path.e_chan": 4,
+    "core.rx_path.f_chan": 4,
+    "core.udp4_rx.native.r_chan": 4,
+    "core.udp6_rx.native.r_chan": 4,
+    "core.rx_path.c_chan": 2,
+    "core.rx_path.k_chan": 2,
+    "core.st_chan": 2
+  },
+  "ram_cells": {
+    "RAM32M core.client.m_fl": 2,
+    "RAM32M core.client.m_org": 4,
+    "RAM32M core.client.m_t1": 8,
+    "RAM32M core.client.m_tm": 12,
+    "RAM32M core.command_cross.mem": 22,
+    "RAM32M core.rx_path.egress.q": 11,
+    "RAM32M core.stamp_rx_cross.mem": 11,
+    "RAM32M core.sync.engine.filter.m_dly": 11,
+    "RAM32M core.sync.engine.filter.m_dsp": 11,
+    "RAM32M core.sync.engine.filter.m_eff": 11,
+    "RAM32M core.sync.engine.filter.m_off": 11,
+    "RAM32M core.sync.engine.filter.m_t4": 22,
+    "RAM32M core.sync.engine.filter.p_head": 1,
+    "RAM32M core.sync.engine.filter.p_hv": 1,
+    "RAM32M core.sync.engine.filter.p_meta": 13,
+    "RAM32M core.sync.engine.filter.p_rdly": 8,
+    "RAM32M core.sync.engine.filter.p_rdsp": 8,
+    "RAM32M core.sync.engine.filter.p_reach": 2,
+    "RAM32M core.sync.engine.filter.p_rjit": 8,
+    "RAM32M core.sync.engine.filter.p_roff": 8,
+    "RAM32M core.sync.engine.filter.p_tlast": 8,
+    "RAM32M core.sync.engine.filter.p_tnow": 11,
+    "RAM32M core.sync.misses.mem": 1,
+    "RAM32M core.sync.samples.mem": 56,
+    "RAM32M core.sync.status_cross.mem": 34,
+    "RAM32M core.time_network.cdc.mem": 16,
+    "RAM32M core.time_sync.cdc.mem": 11,
+    "RAM32M core.udp4_tx.mem": 6,
+    "RAM32M core.udp6_tx.mem": 6,
+    "RAM32M core.word_rx_cross.mem": 7,
+    "RAM32M core.word_tx_cross.mem": 7,
+    "RAM64M core.rx_path.data.mem": 104,
+    "RAMB36E1 core.server.rl": 4,
+    "RAMB36E1 core.tx_path.store.mem": 1
+  },
+  "dsp_cells": {
+    "$flatten\\core.\\client.": 4,
+    "$flatten\\core.\\sync.\\engine.\\selection.": 4,
+    "$flatten\\core.\\sync.\\engine.\\state.": 4
+  },
+  "top_named_ff_fanout_by_input_pin": [
+    [
+      586,
+      "core.uq6_chan.head_v"
+    ],
+    [
+      457,
+      "core.i6m_chan.head_v"
+    ],
+    [
+      407,
+      "core.sync.engine.filter.cp[1]"
+    ],
+    [
+      407,
+      "core.sync.engine.filter.cp[0]"
+    ],
+    [
+      401,
+      "core.sync.engine.st_chan.head_v"
+    ],
+    [
+      398,
+      "core.sync.engine.selection.prev_p[1]"
+    ],
+    [
+      398,
+      "core.sync.engine.selection.prev_p[0]"
+    ],
+    [
+      394,
+      "core.udp6_rx.native.core.st[2]"
+    ],
+    [
+      394,
+      "core.udp6_rx.native.core.st[1]"
+    ],
+    [
+      394,
+      "core.udp6_rx.native.core.st[0]"
+    ],
+    [
+      390,
+      "core.u6m_chan.head_v"
+    ],
+    [
+      390,
+      "core.ipv6_rx.mu.inp_valid"
+    ],
+    [
+      389,
+      "core.udp6_rx.m_chan.head_v"
+    ],
+    [
+      388,
+      "core.n6m_chan.head_v"
+    ],
+    [
+      371,
+      "core.sync.engine.sel_chan.head_v"
+    ],
+    [
+      367,
+      "core.sync.engine.selection.ok"
+    ],
+    [
+      345,
+      "core.smp_chan.head_v"
+    ],
+    [
+      342,
+      "core.sync.a_chan.head_v"
+    ],
+    [
+      337,
+      "core.a6r_chan.head_v"
+    ],
+    [
+      335,
+      "core.ipv6_rx.i_chan.head_v"
+    ]
+  ],
+  "selected_fanout_by_input_pin": {
+    "core.clock.inc[39]": 170,
+    "core.clock.step_en[0]": 255,
+    "core.v4p_chan.head_v[0]": 66
+  }
+}
