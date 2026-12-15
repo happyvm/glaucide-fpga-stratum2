@@ -89,9 +89,10 @@ cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --spli
 vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/aconet_rtl out/vivado_bringup_aconet
 ```
 
-Le réseau de banc conserve la carte à `192.0.2.10/24`. Pour joindre
-l'amont, la passerelle `192.0.2.254` doit fournir le routage et la
-traduction d'adresses IPv4 vers Internet, avec UDP 123 autorisé. La
-capture réseau doit montrer un ARP pour la passerelle et des requêtes
-NTP adressées à `193.171.23.163`. Après synchronisation, le résultat
-attendu est stratum 2, LI 0 et RefID `193.171.23.163`.
+Ce profil fixe l'adresse de l'Arty à `192.168.0.250/24` et la passerelle
+à `192.168.0.1`, sur le même LAN que le PC. Vérifiez que l'adresse de la
+carte reste libre dans le plan DHCP du routeur si vous gardez ce profil.
+La capture réseau doit montrer un ARP pour la passerelle et des requêtes
+NTP adressées à `193.171.23.163` sur UDP 123. Interrogez la carte avec
+`ntpdate -qu 192.168.0.250`. Après synchronisation, le résultat attendu
+est stratum 2, LI 0 et RefID `193.171.23.163`.

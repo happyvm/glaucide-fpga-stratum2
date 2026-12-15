@@ -169,14 +169,13 @@ impl ConfigSet for Board {
     const ENTROPY_SEED: u64 = 0x6E74_705F_7365_6564;
 }
 
-/// Bring-up image with one Internet upstream, ts1.aco.net (ACOnet stratum 1).
-/// The bench router at 192.0.2.254 must route and NAT the board's traffic.
+/// Bring-up image on the 192.168.0.0/24 LAN, using ACOnet via 192.168.0.1.
 #[derive(Default)]
 pub struct BoardAconet;
 impl ConfigSet for BoardAconet {
     const LOCAL_MAC: u64 = Board::LOCAL_MAC;
-    const LOCAL_IP4: u32 = Board::LOCAL_IP4;
-    const GATEWAY_IP4: u32 = Board::GATEWAY_IP4;
+    const LOCAL_IP4: u32 = u32::from_be_bytes([192, 168, 0, 250]);
+    const GATEWAY_IP4: u32 = u32::from_be_bytes([192, 168, 0, 1]);
     const NETMASK4: u32 = Board::NETMASK4;
     const GATEWAY_IP6: u128 = Board::GATEWAY_IP6;
     const LOCAL_GUA: u128 = Board::LOCAL_GUA;

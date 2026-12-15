@@ -1293,8 +1293,8 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
 fn aconet_upstream_through_gateway_serves_stratum_2() {
     const GATEWAY_MAC: u64 = 0x0200_0000_00fe;
     const UPSTREAM: u32 = u32::from_be_bytes([193, 171, 23, 163]);
-    let gateway = BoardAconet::GATEWAY_IP4;
-    let local_ip = BoardAconet::LOCAL_IP4;
+    let gateway = u32::from_be_bytes([192, 168, 0, 1]);
+    let local_ip = u32::from_be_bytes([192, 168, 0, 250]);
     let local_mac = BoardAconet::LOCAL_MAC;
     let gateway_reply = eth(
         local_mac,
