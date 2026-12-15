@@ -6,6 +6,38 @@ include!("support/split_client_cases.rs");
 include!("support/client_recovery_cases.rs");
 include!("support/native_gigabit_cases.rs");
 
+#[test]
+fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {
+    let clients: usize = std::env::var("NTP_LOAD_CLIENTS")
+        .map_or(512, |value| value.parse().expect("invalid NTP_LOAD_CLIENTS"));
+    assert!((1..=16_384).contains(&clients));
+    let mut requests = giga_requests(&[false], clients);
+    for (id, request) in requests.iter_mut().enumerate() {
+        let source = u32::from_be_bytes([10, 77, 0, 0]) + id as u32;
+        request[26..30].copy_from_slice(&source.to_be_bytes());
+        request[24..26].fill(0);
+        let checksum = !fold(sum16(0, &request[14..34]));
+        request[24..26].copy_from_slice(&checksum.to_be_bytes());
+        giga_set_udp_checksum(request);
+    }
+
+    let replies = run_giga::<GigaCfg<true>, DisciplinedClock>(
+        requests.iter().map(|request| with_fcs(request)),
+    );
+    let mut answered = vec![false; clients];
+    for (frame, _) in replies {
+        // Also checks that the reply goes directly to the request's source MAC.
+        let (id, ntp) = giga_reply(&frame, &requests);
+        assert!(!std::mem::replace(&mut answered[id], true), "duplicate {id}");
+        match ntp[1] {
+            0 => assert_eq!(&ntp[12..16], b"RATE"),
+            16 => {} // This bench has no upstream time source.
+            stratum => panic!("unexpected stratum {stratum}"),
+        }
+    }
+    assert!(answered.into_iter().all(|seen| seen), "one response per source");
+}
+
 #[derive(Debug)]
 struct RxCut {
     frame: usize,

@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # vivado -mode batch -source tools/vivado/bringup_debug.tcl \
-#     -tclargs <generated split-clock RTL directory> <output directory>
+#     -tclargs <generated split-clock RTL directory> <output directory> [--load-test]
 
-if {$argc != 2} { error "expected <generated split-clock RTL directory> <output directory>" }
+if {$argc != 2 && !($argc == 3 && [lindex $argv 2] eq "--load-test")} {
+    error "expected <generated split-clock RTL directory> <output directory> with optional --load-test"
+}
+set load_test [expr {$argc == 3}]
 set src [file normalize [lindex $argv 0]]
 set outdir [file normalize [lindex $argv 1]]
 set reports [file join $outdir reports]
@@ -109,12 +112,31 @@ set top [replace_one $top {  arty_top_core_sync_engine_filter filter(
   assign debug_discipline = {7'b0, state_o, synced, ssync, debug_seen, debug_disp_q8};
   arty_top_core_sync_engine_filter filter(
 }]
+set load_wiring {}
+set load_events {}
+set event_count 16
+if {$load_test} {
+    set event_count 22
+    set load_events {,
+      debug_load_events}
+    set load_wiring {
+  wire [5:0] debug_load_events;
+  arty_debug_load load_monitor (
+    .clk_net(clk_net), .rst_net(rst_net),
+    .clk_rx(clk_rx), .rst_rx(rst_rx), .rx_sfd(rx_sfd),
+    .clk_tx(clk_tx), .rst_tx(rst_tx), .tx_sfd(tx_sfd), .tx_underrun(tx_underrun),
+    .reply_fire(rp_tx_valid & rp_tx_ready), .reply_last(rp_tx_data[1]),
+    .reply_stratum(rp_tx_data[29:22]), .events(debug_load_events)
+  );
+}
+}
 set top [replace_one $top {  arty_top_core_server server(
-} {
+} [string map [list @WIRING@ $load_wiring @EVENTS@ $event_count @LOAD@ $load_events] {
   // FrameWord32 is packed {data[31:0], keep[3:0], last, err}.
   wire debug_rx_end = rxf_rx_valid & rxf_rx_ready & rxf_rx_data[1];
   wire debug_fcs_error = fcf_rx_valid & fcf_rx_ready & fcf_rx_data[1] & fcf_rx_data[0];
-  arty_debug_uart #(.EVENTS(16)) debug_uart (
+  @WIRING@
+  arty_debug_uart #(.EVENTS(@EVENTS@)) debug_uart (
     .clk(clk_net),
     .rst(rst_net),
     .phy(debug_phy),
@@ -135,12 +157,12 @@ set top [replace_one $top {  arty_top_core_server server(
       cq4_tx_valid & cq4_tx_ready,
       c4m_rx_valid & c4m_rx_ready,
       smp_tx_valid & smp_tx_ready,
-      miss_tx_valid & miss_tx_ready
+      miss_tx_valid & miss_tx_ready@LOAD@
     }),
     .tx(debug_uart_tx)
   );
   arty_top_core_server server(
-}]
+}]]
 set board [read_text [file join $src arty_top_board.v]]
 set board [replace_one $board {  input  wire       eth_crs
 );} {  input  wire       eth_crs,
@@ -155,8 +177,10 @@ file mkdir $generated
 write_text [file join $generated arty_top.v] $top
 write_text [file join $generated arty_top_board.v] $board
 
-read_verilog [list [file join $generated arty_top.v] [file join $src arty_reset.v] \
+set sources [list [file join $generated arty_top.v] [file join $src arty_reset.v] \
     [file join $generated arty_top_board.v] [file join $root rtl hdl arty_debug_uart.v]]
+if {$load_test} { lappend sources [file join $root rtl hdl arty_debug_load.v] }
+read_verilog $sources
 read_constraints $root $script_dir
 read_xdc [file join $script_dir bringup_debug.xdc]
 synth_design -top arty_top_board -part xc7a100tcsg324-1 -flatten_hierarchy rebuilt
@@ -183,4 +207,5 @@ puts "50 ps hold budget: WNS=$setup ns WHS=$hold ns"
 if {$setup eq "" || $hold eq "" || $setup < 0 || $hold < 0} {
     error "timing failure: see reports/timing_hold50.rpt"
 }
-write_bitstream -force [file join $outdir arty_ntp_debug.bit]
+set bitstream [expr {$load_test ? "arty_ntp_load.bit" : "arty_ntp_debug.bit"}]
+write_bitstream -force [file join $outdir $bitstream]

@@ -144,6 +144,73 @@ cargo test --release -p ntp_fpga --test clock_filter
 cargo test --release -p ntp_fpga --test top_split32 cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step
 ```
 
+## Banc de charge IPv4 à 16 384 clients
+
+Le bitstream `arty_ntp_load.bit` reprend le profil ACOnet à
+`192.168.0.250/24`, avec le limiteur et ses réponses `RATE`. Les
+réponses IPv4 du serveur reprennent la MAC source de la requête comme
+MAC de destination. Les IP synthétiques peuvent donc être hors du
+sous-réseau de la carte. Le générateur reçoit les réponses directement
+sur son interface Ethernet.
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --aconet-upstream out/load16k_rtl
+vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/load16k_rtl out/vivado_load16k --load-test
+```
+
+Branchez un générateur Ethernet natif sur le même segment que la carte.
+Utilisez une plage privée réservée à l'essai, par exemple `10.77.0.0/18`
+si elle est libre. Les trames vont en unicast directement à l'Arty.
+Avec la version native de ntpperf liée à libpcap, sur l'interface
+physique du générateur, un premier palier se lance ainsi.
+
+```sh
+sudo ./ntpperf -B -i eth0 -m 02:4e:54:50:00:01 -d 192.168.0.250 -s 10.77.0.0/18 -r 10000 -t 10
+```
+
+Dans cette version de ntpperf, le nombre de clients vaut le débit demandé
+divisé par dix, avec un plafond de 16 384. À `-r 163840`, on atteint les
+16 384 clients mais on dépasse la capacité du lien de l'Arty. Une
+requête NTP IPv4 minimale de 48 octets occupe 114 octets sur le fil avec
+les en-têtes Ethernet, le FCS, le préambule et l'intervalle entre trames.
+Le plafond est donc d'environ 109 600 requêtes/s à 100 Mbit/s. Pour
+tester les 16 384 IP sous ce plafond, utilisez un générateur qui règle
+indépendamment le nombre de sources et le débit, par exemple 10 000
+requêtes/s réparties sur les 16 384 IP.
+
+Le limiteur utilise 4 096 cases de hachage. Plusieurs IP peuvent partager
+une case et recevoir des `RATE` même si chacune émet à un rythme modéré.
+Le profil conserve ce comportement pour le mesurer sur le banc.
+
+Le format UART du bitstream de charge ajoute les six compteurs suivants
+après les seize compteurs historiques. Le mot de discipline vient en dernier.
+
+| Champ | Mesure |
+|---|---|
+| 17 | Débuts de trames détectés côté MII RX |
+| 18 | Débuts de trames émis côté MII TX |
+| 19 | Sous-alimentations du MII TX |
+| 20 | Réponses NTP avec heure synchronisée (stratum 1 à 15) |
+| 21 | Réponses `RATE` |
+| 22 | Réponses NTP non synchronisées (stratum 16) |
+
+Enregistrez le port série à 115200 bauds, 8N1, par exemple dans
+`uart.log`. Le premier relevé sert de référence pour calculer les
+écarts. Enregistrez une capture séparée après chaque redémarrage.
+
+```sh
+python3 tools/ntpperf/uart_load.py uart.log > counters.csv
+NTP_LOAD_CLIENTS=16384 cargo test --release -p ntp_fpga --test top_split32 split_clock_preserves_distinct_off_subnet_ipv4_load_clients
+```
+
+Sur un palier, comparez le nombre de trames envoyées par le générateur
+aux débuts MII RX, puis aux fins RX et aux requêtes remises au serveur.
+Comparez les réponses NTP utiles, `RATE` et stratum 16 aux trames remises
+au TX et à celles capturées en retour. Les compteurs MII englobent les
+autres protocoles, y compris les échanges avec ACOnet. Pour attribuer une
+perte à un étage précis, relevez les compteurs avant le palier puis
+après le drainage des files et filtrez la capture sur les requêtes du banc.
+
 Une seconde reproduction concerne l'attente avant le saut. Si le premier
 aller-retour est le plus court, la version actuelle conserve aussi sa
 dispersion initiale de 7,9375 s jusqu'à ce qu'une mesure de délai
