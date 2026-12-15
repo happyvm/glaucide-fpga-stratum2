@@ -1094,6 +1094,35 @@ fn lookup_miss_resolve_hit() {
     }
 }
 
+#[test]
+fn tagged_startup_bounds_resolution_and_counts_the_first_real_poll() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let mut b = bench_profile::<true, true>();
+        b.all_found = false;
+        b.slot(0, peer, v6, true);
+        b.run(300);
+        // Missing neighbour at t = 0, 2, ..., 12 s. At t = 14 s we
+        // should be backing off even though no NTP packet has left.
+        b.advance(14 * SEC, 14 * 64, 50);
+        assert_eq!(b.resolves.len(), 7 * RES_TRIES as usize);
+        assert!(b.reqs.is_empty() && b.misses.is_empty());
+        b.all_found = true;
+        b.advance(61 * SEC, 1, 200);
+        assert!(b.reqs.is_empty());
+        b.advance(SEC, 1, 300);
+        for i in 0..4 {
+            assert_eq!(b.reqs.len(), i + 1);
+            let q = b.reqs[i].clone();
+            b.confirm(q.t1(), q.t1());
+            b.feed(good_reply(&q, peer, 0));
+            b.advance(2 * SEC, 1, 300);
+        }
+        assert_eq!(b.reqs.len(), 4);
+        assert_eq!(b.samples_got.len(), 4);
+        assert!(b.misses.is_empty());
+    }
+}
+
 /// A next hop that never resolves: RES_TRIES lookups, then the poll is
 /// abandoned without a miss (no request was ever sent); once a request has
 /// been sent, an abandoned poll is one miss.
@@ -2260,6 +2289,67 @@ fn client_discards_a_pre_step_poll_even_if_the_stamp_arrives_late() {
     b.confirm(q.t1(), q.t1() + 91);
     b.feed(good_reply(&q, PEER4 as u128, 0));
     assert!(b.samples_got.is_empty());
+}
+
+#[test]
+fn acquisition_step_retires_old_requests_and_restarts_the_burst_only_once() {
+    let peer = PEER4 as u128;
+    let mut b = bench_profile::<true, true>();
+    b.slot(0, peer, false, true);
+    b.until_reqs(1, 300);
+    let stale = b.reqs[0].clone();
+    b.set_ntp(4_006_358_000 * SEC);
+    b.now |= 1;
+    b.run(100);
+    b.confirm(stale.t1(), stale.t1() + 1);
+    b.feed(good_reply(&stale, peer, 0));
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+    for i in 1..=4 {
+        b.advance(2 * SEC - SEC / 64, 1, 100);
+        assert_eq!(b.reqs.len(), i, "poll before the two-second guard");
+        b.advance(SEC / 64, 1, 300);
+        assert_eq!(b.reqs.len(), i + 1);
+        let q = b.reqs[i].clone();
+        b.confirm(q.t1(), q.t1());
+        b.feed(good_reply(&q, peer, 0));
+        assert_eq!(b.samples_got.len(), i);
+    }
+    // Further changes of epoch cannot reopen the burst.
+    for _ in 0..2 {
+        b.now ^= 1;
+        b.run(100);
+    }
+    b.advance(63 * SEC, 1, 300);
+    assert_eq!(b.reqs.len(), 5);
+    b.advance(SEC, 1, 300);
+    assert_eq!(b.reqs.len(), 6);
+    assert!(b.misses.is_empty());
+}
+
+#[test]
+fn acquisition_step_preserves_rate_at_the_cap_and_disabled_peers() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for (code, poll, wait_s) in [
+            (b"RATE", 6u8, 128), (b"RATE", 10, 1024),
+            (b"DENY", 6, 2048), (b"RSTR", 6, 2048),
+        ] {
+            let mut b = bench_profile::<true, true>();
+            b.poll.set(U::from(poll));
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            b.confirm(q.t1(), q.t1());
+            b.feed(kod_reply(&q, peer, code));
+            assert_eq!(b.misses.len(), 1);
+            b.set_ntp(4_006_358_000 * SEC);
+            b.now |= 1;
+            b.run(300);
+            b.advance((wait_s - 1) * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 1);
+            b.advance(SEC, 1, 300);
+            assert_eq!(b.reqs.len(), if code == b"RATE" { 2 } else { 1 });
+        }
+    }
 }
 
 #[test]

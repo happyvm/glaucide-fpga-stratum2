@@ -255,7 +255,12 @@ impl<const PIPE: bool, const MASKED: bool> Unit<(In<U<32>>, In<U<96>>, In<Bit>),
             // Perform the signed adjustment before cutting the zero upper bits.
             let prepared = (self.p_trim.get().sext::<96>() + INCR).slice::<0, 38>();
             let masked = Bit::from_bool(MASKED);
-            assume!(!masked | se | Bit::from(s == 0u8), "prepared steps are zero between pulses");
+            // Select the predicate explicitly. Negating an unsized Verilog
+            // constant in a formal expression can make it always true.
+            assume!(
+                mux(masked, se | Bit::from(s == 0u8), Bit::One),
+                "prepared steps are zero between pulses"
+            );
             let sadd = mux(masked | se, s, U::<96>::from(0u32));
             let plain_next = acc + inc + sadd;
             let sum = acc ^ inc ^ sadd;

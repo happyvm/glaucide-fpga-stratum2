@@ -127,7 +127,10 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     /// SCAN alternates preparation and decision. The table/timer verdict
     /// reaches these registers before it can command metadata acceptance.
     pub scan_ready: Reg<Bit>,
-    pub scan_action: Reg<U<5>>,
+    pub scan_action: Reg<U<6>>,
+    /// First acquisition step already handled for each slot. Later clock
+    /// corrections must not repeatedly trigger short polling intervals.
+    pub rebased: Reg<U<4>>,
     // Reply.
     pub hit: Reg<Bit>,
     pub rxts: Reg<U<64>>,
@@ -232,6 +235,7 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             pri: Default::default(),
             scan_ready: Default::default(),
             scan_action: Default::default(),
+            rebased: Default::default(),
             hit: Default::default(),
             rxts: Default::default(),
             rx_t1: Default::default(),
@@ -570,7 +574,11 @@ impl<const TAGGED: bool, C: ConfigSet>
 
             // ------------------------------------------- scheduler (SCAN)
             let dl_due = Bit::from((now_s - m_tsent) >= U::<32>::from(DEADLINE_S));
-            let in_burst = Bit::from(f_burst < U::<3>::from(IBURST_COUNT));
+            // A cold PHY may miss all four resolution attempts. Allow up to
+            // seven bounded polls at 2 s spacing before regular backoff.
+            // Start the actual four-packet burst on the first transmission.
+            let resolving = tagged & !f_sent & Bit::from(f_burst < 7u8);
+            let in_burst = resolving | Bit::from(f_burst < U::<3>::from(IBURST_COUNT));
             // Interval in ticks: 2 s in the iburst, else the slot's registered
             // regular interval `pt` (2^max(clamp(poll_log2), kx) s, the RATE
             // back-off of F9; a 4:1 register multiplexer in parallel with the
@@ -609,7 +617,9 @@ impl<const TAGGED: bool, C: ConfigSet>
             // Ticks since `last` (the arming or the previous poll start).
             let since = now_t - m_last;
             // First poll: `ix * 16` ticks (ix * 2^-2 s) after the arming.
-            let stagger = ix.zext::<32>() << 4u32;
+            // After a step start a new window with a full 2 s guard.
+            // At power-on the ordinary slot stagger is unchanged.
+            let stagger = (ix.zext::<32>() << 4u32) | (f_sent.zext::<32>() << 7u32);
             let due = mux(
                 Bit::from(f_burst == U::<3>::from(0u8)),
                 f_arm & Bit::from(since >= stagger),
@@ -624,17 +634,22 @@ impl<const TAGGED: bool, C: ConfigSet>
             let sc_dl_n = s_en & f_out & dl_due;
             let sc_fire_n = s_en & !f_out & !f_pend & due;
             let sc_lkp_n = s_en & !f_out & f_pend & rt_ok;
-            let action_n = sc_dis_n.zext::<5>()
-                | (sc_arm_n.zext::<5>() << 1u32)
-                | (sc_dl_n.zext::<5>() << 2u32)
-                | (sc_fire_n.zext::<5>() << 3u32)
-                | (sc_lkp_n.zext::<5>() << 4u32);
+            // Epoch starts at zero. Rebase once, on the first step, using
+            // the new time rather than measuring an interval across epochs.
+            let rebase_n = s_en & epoch & Bit::from((self.rebased.get() & slot_bit) == 0u8);
+            let action_n = sc_dis_n.zext::<6>()
+                | (sc_arm_n.zext::<6>() << 1u32)
+                | (sc_dl_n.zext::<6>() << 2u32)
+                | (sc_fire_n.zext::<6>() << 3u32)
+                | (sc_lkp_n.zext::<6>() << 4u32)
+                | (rebase_n.zext::<6>() << 5u32);
             let action = self.scan_action.get();
+            let sc_rebase = action.bit(5);
             let sc_dis = action.bit(0);
-            let sc_arm = action.bit(1);
-            let sc_dl = action.bit(2);
-            let sc_fire = action.bit(3);
-            let sc_lkp = action.bit(4);
+            let sc_arm = action.bit(1) | sc_rebase;
+            let sc_dl = action.bit(2) & !sc_rebase;
+            let sc_fire = action.bit(3) & !sc_rebase;
+            let sc_lkp = action.bit(4) & !sc_rebase;
             let sc_act = sc_dis | sc_dl | sc_arm | sc_fire | sc_lkp;
             let scan_decide = is_scan & self.scan_ready.get();
 
@@ -936,8 +951,12 @@ impl<const TAGGED: bool, C: ConfigSet>
             let fl_dead = fl & U::<11>::from(0b11111111101u16);
             // deadline / authentic reply: out 0
             let fl_noout = fl & U::<11>::from(0b11111111110u16);
-            // authentic RATE / DENY / RSTR: out 0 and the iburst ends (burst 4)
-            let fl_kod = (fl_noout & U::<11>::from(0b11111000111u16)) | U::<11>::from(0b100000u8);
+            // Once sent, burst=7 marks a KoD even for RATE at the poll cap.
+            // Preserve regular backoff (or a dead peer) across acquisition.
+            let fl_kod = fl_noout | U::<11>::from(7u8 << 3);
+            let suppressed = f_sent & Bit::from(f_burst == 7u8);
+            let fl_rebase = mux(suppressed, U::<11>::from(0b111100u8),
+                U::<11>::from(1u16 << 10) | (f_sent.zext::<11>() << 2u32));
             // lookup failed: tries + 1, or abandon (pend 0, tries 0)
             let fl_fail = mux(
                 give_up,
@@ -945,7 +964,9 @@ impl<const TAGGED: bool, C: ConfigSet>
                 (fl & U::<11>::from(0b00000111111u16)) | (tries_n.zext::<11>() << 6u32),
             );
             // request sent: out 1, pend 0, sent 1, tries 0
-            let fl_sent = (fl & U::<11>::from(0b00000111000u16)) | U::<11>::from(0b101u8);
+            let sent_count = mux(tagged & !f_sent, U::<3>::from(1u8), f_burst);
+            let fl_sent = (sent_count.zext::<11>() << 3u32) | U::<11>::from(0b101u8);
+            let w_rebase = do_sc & sc_rebase;
             let w_dis = do_sc & sc_dis;
             let w_arm = do_sc & sc_arm;
             let w_dl = do_sc & !sc_dis & sc_dl;
@@ -961,7 +982,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     fl_fire,
                     mux(
                         w_arm,
-                        fl | U::<11>::from(0b10000000000u16),
+                        mux(sc_rebase, fl_rebase, fl | U::<11>::from(0b10000000000u16)),
                         mux(
                             fail,
                             fl_fail,
@@ -976,7 +997,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             );
             let w_t40 = send_p & at40;
             let retire = mux(confirmed, hits, U::<4>::from(0u8))
-                | mux(w_dis | w_dl, slot_bit, U::<4>::from(0u8));
+                | mux(w_dis | w_dl | w_rebase, slot_bit, U::<4>::from(0u8));
             let armed = mux(w_t40, slot_bit, U::<4>::from(0u8));
             let write_t1 = mux(tagged, confirmed, w_t40);
             let t1_slot = mux(tagged, stamp_slot, ix);
@@ -1077,6 +1098,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                 t1p: now.slice::<32, 64>() + (mux(s_v6, tx_latency6.get(), tx_latency4.get()) + U::<64>::from(Self::TX_ADJ)),
                 t1_epoch: epoch,
                 scan_action: action_n,
+                w_rebase ? rebased: self.rebased.get() | slot_bit,
                 scan_ready: is_scan & !self.scan_ready.get(),
                 scan_decide ? pri: !self.pri.get(),
                 take_m ? {

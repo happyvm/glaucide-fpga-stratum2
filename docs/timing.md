@@ -1,5 +1,38 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Acquisition accélérée et démarrage de `xleave`, 15 décembre 2026
+
+Mesure après routage sur Arty A7-100T avec Vivado 2026.1, le profil
+français à quatre amonts, 1 024 clés de banc et les compteurs UART
+`--load-test`. Les marges intègrent 50 ps d’incertitude de hold ajoutés
+sur les trois horloges du MMCM.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,305 ns | +41 ps |
+| Réseau, 50 MHz | +2,856 ns | +21 ps |
+| Synchronisation, 25 MHz | +16,679 ns | +35 ps |
+| Ensemble du design, traversées incluses | **+1,026 ns** | **+20 ps** |
+
+Les 122 174 points contrôlés respectent les contraintes. Les 70 137
+connexions sont routées sans erreur. Aucun point interne ne reste sans
+contrainte. La marge de setup minimale se situe entre le registre de reset
+à 100 MHz et sa réplique à 25 MHz. Les marges de hold les plus faibles
+concernent les échantillons de 50 vers 25 MHz et les mots reçus de
+100 vers 50 MHz. Ces marges restent propres à ce placement.
+
+| Ressource | Avant (`9248664`) | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 37 803 | 37 793 | −10 |
+| Bascules | 42 623 | 42 625 | +2 |
+| Blocs RAM de 36 Kib équivalents | 51 | 51 | 0 |
+| DSP | 4 | 4 | 0 |
+| Slices | 14 182 | 14 475 | +293 |
+
+Vivado classe les 66 points de traversée MII comme sûrs. Les neuf
+avertissements DRC persistent, huit sur les registres de pipeline DSP
+et un sur les propriétés de tension de configuration.
+
 ## Quatre amonts français, 15 décembre 2026
 
 Vivado 2026.1 a routé le [profil français du banc](bringup-debug.md#quatre-sources-françaises-de-stratum-1)

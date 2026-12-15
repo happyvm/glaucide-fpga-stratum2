@@ -519,6 +519,15 @@ fn native_server_service_budget_with_early_packet_end() {
 // age boundary and epoch checks do not require hours of simulation.
 #[test]
 fn xleave_collision_history_expiry_and_step() {
+    check_xleave_history(false);
+}
+
+#[test]
+fn cold_queries_cannot_poison_xleave_after_the_initial_clock_step() {
+    check_xleave_history(true);
+}
+
+fn check_xleave_history(cold: bool) {
     use ntp_fpga::config::Board;
     use ntp_fpga::ntp_server32::NtpServer32Of;
     use ntp_fpga::tx_words32::peer_slot;
@@ -529,13 +538,14 @@ fn xleave_collision_history_expiry_and_step() {
     let (mt, mr) = chan::<NtpReplyMeta, DefaultClock>();
     let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let (time, t) = signal::<U<96>, DefaultClock>();
+    let (synced, sync_wire) = signal::<Bit, DefaultClock>();
     let (stamp, s) = signal::<U<128>, DefaultClock>();
     let (tag, g) = signal::<U<12>, DefaultClock>();
     let mut dut = NtpServer32Of::<Board, true>::default();
     let events = dut.xl_events.clone();
     let mut sim = Running::new(dut.run(
         (
-            m4, p4, m6, p6, t, tie(Bit::One), tie(U::from(2u8)),
+            m4, p4, m6, p6, t, sync_wire, tie(U::from(2u8)),
             tie(U::from(1u8)), tie(U::from(1u8)), tie(U::from(1u8)),
             tie(U::from(0u8)), tie(U::from(0u8)), tie(U::from(0xe8u8)),
             tie(U::from(LAT)), tie(U::from(0u8)), tie(Bit::Zero),
@@ -602,6 +612,23 @@ fn xleave_collision_history_expiry_and_step() {
         sim.cycle();
         flags
     };
+    if cold {
+        // FIRST is two seconds before the era wrap. Start at 100 seconds
+        // since reset, then step to a date more than half an era away.
+        synced.set(Bit::Zero);
+        assert_eq!(poll(IP, 102, None, false, true), 0);
+        assert_eq!(poll(IP, 103, Some(102), false, true), 4);
+        synced.set(Bit::One);
+        let now = 4_006_358_002;
+        let independent = IP + 1;
+        assert_ne!(slot(IP), slot(independent));
+        assert_eq!(poll(independent, now, None, true, true), 0);
+        assert_eq!(poll(independent, now + 1, Some(now), true, true), 8);
+        assert_eq!(poll(IP, now + 2, None, true, true) & 12, 0);
+        assert_eq!(poll(IP, now + 3, Some(now + 2), true, true), 8);
+        return;
+    }
+    synced.set(Bit::One);
     assert_eq!(poll(IP, 0, None, false, true), 0);
     // A colliding IP cannot use the cookie. The legitimate client can
     // still recover it from the second way after an era transition.
@@ -614,4 +641,10 @@ fn xleave_collision_history_expiry_and_step() {
     assert_eq!(poll(IP, 3078, Some(3076), true, false) & 12, 4);
     assert_eq!(poll(IP, 3079, Some(3078), true, true) & 12, 4);
     assert_eq!(poll(IP, 3080, Some(3079), true, true), 8);
+
+    // A real backwards step after acquisition must retain the barrier.
+    // Use a different slot while time catches up, leaving the old SFD intact.
+    assert_eq!(poll(IP + 1, 3070, None, false, true) & 12, 0);
+    assert_eq!(poll(IP, 3081, Some(3080), false, true) & 12, 4);
+    assert_eq!(poll(IP, 3082, Some(3081), false, true) & 12, 8);
 }

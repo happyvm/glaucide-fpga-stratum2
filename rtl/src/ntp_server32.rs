@@ -176,6 +176,9 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     pub xl_client_rx: Reg<U<64>>,
     pub xl_t3: Reg<U<64>>,
     pub xl_used: Reg<Bit>,
+    /// Cache only requests accepted with a usable clock. A request that
+    /// spans a step must not seed the next epoch's monotonicity floor.
+    pub xl_clock_ok: Reg<Bit>,
     pub xl_floor: Reg<U<64>>,
     pub xl_have_floor: Reg<Bit>,
     /// After a backwards step, old cookies must remain unusable even if
@@ -274,6 +277,7 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             xl_client_rx: Default::default(),
             xl_t3: Default::default(),
             xl_used: Default::default(),
+            xl_clock_ok: Default::default(),
             xl_floor: Default::default(),
             xl_have_floor: Default::default(),
             xl_barrier: Default::default(),
@@ -288,6 +292,11 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             m_t: Default::default(),
         }
     }
+}
+
+impl<C: ConfigSet, const XL: bool> NtpServer32Of<C, XL> {
+    // Standalone cores without upstreams have no acquisition step.
+    const FREE_RUNNING: bool = crate::top::n_enabled::<C>() == 0;
 }
 
 #[lower]
@@ -563,7 +572,12 @@ impl<C: ConfigSet, const XL: bool>
             let fresh = Bit::from(age != 0u64) & Bit::from(age < (2048u64 << 32))
                 & (!self.xl_barred.get() | newer(cookie, self.xl_barrier.get()));
             let xl_version = Bit::from(self.vn.get() == 4u8);
-            let xl_reply = xl_on & xl_version & go_n & monotonic & !clock_step & matching & fresh
+            // Before initial discipline the counter starts at zero. Today's
+            // NTP seconds are more than half an era away: storing a cold
+            // cookie would make every later T2 look like a backwards step.
+            let clock_ok = sync | Bit::from(Self::FREE_RUNNING);
+            let cache_ok = xl_on & self.xl_clock_ok.get() & !clock_step;
+            let xl_reply = cache_ok & xl_version & go_n & monotonic & matching & fresh
                 & Bit::from(client_rx != org_now) & Bit::from(client_rx != 0u64)
                 & Bit::from(previous_tx != rx);
             let origin = mux(xl_reply, client_rx, org_now);
@@ -584,7 +598,7 @@ impl<C: ConfigSet, const XL: bool>
 
             // ---------------------------------------------------- META
             let send_m = is_meta & reply_meta.ready();
-            let save_ctx = xl_on & xl_version & send_m & !kod & monotonic & !clock_step
+            let save_ctx = cache_ok & xl_version & send_m & !kod & monotonic
                 & Bit::from(rx != 0u64);
             if send_m.to_bool() {
                 reply_meta.send(NtpReplyMeta {
@@ -703,6 +717,7 @@ impl<C: ConfigSet, const XL: bool>
                 | eviction.zext::<4>() << 1u32
                 | (attempt & matching & expired).zext::<4>();
             with!(self <= {
+                xl_on & (take_m | clock_step) ? xl_clock_ok: take_m & clock_ok & !clock_step,
                 xl_on ? { xl_ctx_q: ctx_read, xl_peer_q: peer_read, xl_stamps_q: stamps_read, xl_epoch: epoch },
                 xl_on & take & (Bit::from(pos == 24u8) | Bit::from(pos == 28u8)) ?
                     xl_lookup: lookup_next,

@@ -52,6 +52,14 @@ toutes les 1 024 secondes. En l’absence d’une entrée utilisable,
 le serveur répond en mode classique. Une réponse signée couvre le T3
 entrelacé dans son tag AES-CMAC.
 
+Sur un FPGA avec client amont, les requêtes reçues avant la synchronisation
+obtiennent une réponse classique de stratum 16, LI 3. Elles ne fixent aucun
+seuil d’horodatage dans le cache. Une requête traversant un saut d’horloge
+ne peut pas non plus alimenter le cache. Le premier échange synchronisé
+fournit le cookie utilisable dès l’échange suivant. Après une correction
+arrière, le serveur conserve le seuil atteint avant le saut pour empêcher
+la réutilisation d’anciens cookies.
+
 Le cache comporte deux partitions indépendantes. Chacune comporte 1 024
 ensembles de deux entrées. L’une utilise un hachage de l’adresse IP, l’autre
 l’identifiant de la clé validée. Chaque ensemble conserve la requête la

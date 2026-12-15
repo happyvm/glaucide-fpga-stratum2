@@ -115,11 +115,24 @@ prototype individuel. Revérifier les enregistrements DNS et les conditions
 d'accès avant réutilisation. Si une adresse change, il faut régénérer le
 bitstream.
 
-Le client échelonne les départs de 250 ms, envoie quatre requêtes espacées
-de deux secondes à chaque source, puis interroge chaque source toutes les
-64 secondes en régime normal. Les échanges amont utilisent NTP sans
-authentification. L'option de clés ci-dessous active le service mixte
-pour les clients du FPGA. Voir le [format des clés](server-cmac.md).
+Le client échelonne les départs de 250 ms par source. Tant que le lien
+est indisponible, il autorise au plus sept tentatives rapprochées de
+résolution du prochain saut, toutes les deux secondes, puis revient à
+l’intervalle normal de 64 secondes. Une tentative comporte au plus huit
+recherches ARP ou ND. La première émission NTP ouvre la salve initiale
+de quatre requêtes espacées de deux secondes.
+
+Le premier saut d’horloge invalide les demandes en vol et remet les
+temporisateurs à l’heure. Les sources déjà interrogées attendent deux
+secondes plus leur décalage de départ avant la seconde salve de quatre
+requêtes. Celle-ci remplit la nouvelle fenêtre du filtre. Les sauts
+suivants ne relancent plus de salve. Un KoD `RATE` conserve le délai
+majoré, y compris au plafond. `DENY` et `RSTR` maintiennent la source
+désactivée. En régime normal, l’intervalle est de 64 secondes par source.
+
+Les échanges amont utilisent NTP sans authentification. L'option de clés
+ci-dessous active le service mixte pour les clients du FPGA.
+Voir le [format des clés](server-cmac.md).
 
 ```sh
 cargo run --release -p ntp_fpga --bin top_gen -- out/fr4/rtl \
@@ -134,12 +147,56 @@ Une fois l'horloge synchronisée, `ntpdate -qu 192.168.0.250` doit indiquer
 stratum 2 et LI 0, avec l'IPv4 du serveur retenu comme RefID.
 Les simulations couvrent les quatre sources actives avec le serveur mixte,
 une source muette, une avance erronée de 30 secondes et un démarrage avec
-deux sources sur quatre.
-Elles utilisent des serveurs simulés derrière une passerelle MII.
+deux sources sur quatre. Elles utilisent des serveurs simulés derrière
+une passerelle MII. Un essai retarde les réponses ARP de sept secondes
+et vérifie que le serveur passe en stratum 2 en moins de 30 secondes
+simulées. Cette borne suppose des amonts disponibles et concordants.
 
 ```sh
 cargo test --release -p ntp_fpga --test top_split32 cold_france
 ```
+
+### Mesure du démarrage sur Arty A7-100T
+
+Le 15 décembre 2026, sur le même LAN et avec les mêmes quatre amonts,
+le temps d’acquisition mesuré par UART est passé de 455 à 24 secondes.
+La capture série à 1 Hz date le premier relevé qui signale chaque événement.
+L’origine des temps est estimée à partir des réponses NTP du compteur
+de démarrage. Chaque colonne décrit un démarrage avec trafic client
+précoce. Ces valeurs dépendent du lien et des réponses des amonts.
+
+| Événement | Avant (`9248664`) | Après |
+|---|---:|---:|
+| Premiers sondages amont observés par UART | 71 s | 9 s |
+| Saut appliqué à 100 MHz | 263 s | 15 s |
+| Synchronisation du serveur à 25 MHz | 455 s | 24 s |
+| Essais `xleave` après acquisition, clair et clés 1 et 1 024 sur les deux familles | 0/6 | 6/6 |
+
+Lors de l’essai corrigé, 21 requêtes ont obtenu une réponse avant le saut.
+Le premier paquet en stratum 2, LI 0 est arrivé à 23,1 secondes. Les 31
+premières mesures amont avaient été acceptées au relevé de synchronisation.
+Sur 315 secondes, les 47 sondages amont ont fourni 47 mesures. Le RefID
+est passé de `109.190.177.203` à `82.65.124.136` sans perte de synchronisation
+observée. Aucun défaut FCS ni manque de données MII en émission n’a été relevé.
+
+Les 1 024 clés ont chacune fourni une réponse de stratum 2 correctement
+authentifiée en IPv4 et en IPv6. Ce parcours séquentiel contrôle la table de
+clés. Les quatre tags altérés ont été rejetés. Une rafale de 16 demandes
+par famille a produit sept KoD `RATE` en IPv4 et huit en IPv6. La requête
+signée suivante a obtenu le stratum 2 après une seconde d’attente.
+
+Le compteur `xleave` a enregistré 50 succès sur 50 demandes valides, dont
+les six essais du tableau, 40 mesures et quatre contrôles après changement
+d’amont. Les 50 retours au mode classique correspondent aux 44 demandes
+avec cookie d’acquisition et aux six réutilisations de cookie consommé.
+
+| Durée médiane entre SFD RX et TX sur MII à 100 Mbit/s | Clair | AES-CMAC |
+|---|---:|---:|
+| IPv4, dix paires | 10,105 µs | 16,735 µs |
+| IPv6, dix paires | 11,805 µs | 18,430 µs |
+
+Ces durées mesurent le traitement sur la carte à faible charge. Voir les
+[marges après routage](timing.md) pour le même profil.
 
 ## Utiliser le serveur stratum 1 public d'ACOnet
 
@@ -183,9 +240,9 @@ Avec la correction, le chemin 100/50/25 MHz transporte l'époque avec
 l'heure locale. Après un saut, le filtre ouvre une nouvelle fenêtre et
 les sélections issues de l'ancienne époque ne disciplinent plus l'horloge.
 Le filtre actualise aussi la dispersion quand de nouveaux échantillons
-arrivent et que le meilleur délai reste le même. Avec un poll de 64 s, le
-remplissage de la fenêtre après le saut peut prendre plusieurs minutes.
-La suite normale vérifie ces deux régressions et le retour en stratum 2.
+arrivent et que le meilleur délai reste le même. La seconde salve évite
+d’attendre plusieurs minutes pour remplir la fenêtre après le premier
+saut. La suite normale vérifie ces régressions et le retour en stratum 2.
 
 ```sh
 cargo test --release -p ntp_fpga --test clock_filter
