@@ -82,8 +82,10 @@ impl ConfigSet for CliCfg {
 /// [`CliCfg`] with the IPv4 upstream only (the synchronisation test: one
 /// peer, no request queued behind another).
 #[derive(Default)]
-struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }>;
-impl<const POLL_LOG2: u8> ConfigSet for CliCfg4<POLL_LOG2> {
+struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0>;
+impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID> {
+    const CMAC_KEY: u128 = KEY;
+    const CMAC_KEY_ID: u32 = ID;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
     const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
     const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;

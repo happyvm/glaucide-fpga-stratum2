@@ -40,6 +40,7 @@ pub mod nbr_cache;
 pub mod network_transport32;
 pub mod ntp_client;
 pub mod ntp_client32;
+pub mod ntp_cmac;
 pub mod ntp_demux;
 pub mod ntp_demux32;
 pub mod ntp_reply_route;

@@ -211,6 +211,39 @@ autres protocoles, y compris les échanges avec ACOnet. Pour attribuer une
 perte à un étage précis, relevez les compteurs avant le palier puis
 après le drainage des files et filtrez la capture sur les requêtes du banc.
 
+## Chrony local comme amont AES-CMAC
+
+L'option `--cmac-upstream` sélectionne le client 32 bits authentifié sur
+le cœur 100/50/25 MHz. La carte utilise `192.168.0.250` et interroge
+l'amont IPv4 indiqué par `GLAUCIDE_CMAC_PEER4` (huit chiffres
+hexadécimaux en ordre réseau, `c0a80020` pour `192.168.0.32`).
+Le client émet et accepte le format de 68 octets, soit l'en-tête NTP
+de 48 octets, le Key ID de 4 octets et le tag AES-CMAC de 16 octets.
+Pour ce profil, toute réponse sans authentification valide est écartée
+avant le traitement des mesures et des KoD.
+
+Générez une clé AES-128 propre au banc et stockez-la dans un fichier
+privé. Le RTL généré et le bitstream contiennent cette clé.
+
+```sh
+umask 077
+openssl rand -hex 16 > /chemin/prive/glaucide-cmac.hex
+export GLAUCIDE_CMAC_KEY="$(cat /chemin/prive/glaucide-cmac.hex)"
+export GLAUCIDE_CMAC_ID=0000001e
+export GLAUCIDE_CMAC_PEER4=c0a80020
+cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --cmac-upstream out/cmac_rtl
+unset GLAUCIDE_CMAC_KEY
+vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/cmac_rtl out/vivado_cmac
+```
+
+Le fichier de clés Chrony contient une ligne `30 AES128 HEX:<clé>` avec
+la même clé et un identifiant décimal égal à celui compilé dans le FPGA.
+Sur un serveur de banc, la directive `local stratum 1` permet de vérifier
+le protocole avec l'horloge de l'hôte. Démarrez Chrony avec `-x` pour
+préserver le réglage de cette horloge. Après acquisition, la carte répond
+sur UDP 123 en stratum 2 et les compteurs UART permettent de suivre les
+réponses amont et les échantillons acceptés.
+
 Une seconde reproduction concerne l'attente avant le saut. Si le premier
 aller-retour est le plus court, la version actuelle conserve aussi sa
 dispersion initiale de 7,9375 s jusqu'à ce qu'une mesure de délai

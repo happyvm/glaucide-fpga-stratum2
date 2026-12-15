@@ -92,6 +92,9 @@ use std::marker::PhantomData;
 
 /// The configuration of one build: every constant the design reads.
 pub trait ConfigSet {
+    /// NTP symmetric authentication for the native client. Zero disables it.
+    const CMAC_KEY_ID: u32 = 0;
+    const CMAC_KEY: u128 = 0;
     /// Station MAC address, 48 bits, byte 0 in the top byte. Unicast.
     const LOCAL_MAC: u64;
     /// Station IPv4 address.
@@ -192,6 +195,54 @@ impl ConfigSet for BoardAconet {
     const KOD_ENABLE: bool = Board::KOD_ENABLE;
     const RATE_SECRET: u64 = Board::RATE_SECRET;
     const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
+}
+
+/// Isolated clock source for the AES-CMAC bench on the existing board LAN.
+#[derive(Default)]
+pub struct BoardChrony;
+
+const fn read_hex(input: Option<&str>, width: usize, fallback: u128) -> u128 {
+    let Some(input) = input else { return fallback };
+    let bytes = input.as_bytes();
+    assert!(bytes.len() == width, "invalid CMAC build variable length");
+    let mut value = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => panic!("invalid hexadecimal CMAC build variable"),
+        };
+        value = (value << 4) | digit as u128;
+        i += 1;
+    }
+    value
+}
+
+impl ConfigSet for BoardChrony {
+    const CMAC_KEY_ID: u32 = read_hex(option_env!("GLAUCIDE_CMAC_ID"), 8, 30) as u32;
+    const CMAC_KEY: u128 = read_hex(option_env!("GLAUCIDE_CMAC_KEY"), 32, 0);
+    const LOCAL_MAC: u64 = BoardAconet::LOCAL_MAC;
+    const LOCAL_IP4: u32 = BoardAconet::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = BoardAconet::GATEWAY_IP4;
+    const NETMASK4: u32 = BoardAconet::NETMASK4;
+    const GATEWAY_IP6: u128 = BoardAconet::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = BoardAconet::LOCAL_GUA;
+    const GUA_ENABLED: bool = BoardAconet::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = [
+        (false, read_hex(option_env!("GLAUCIDE_CMAC_PEER4"), 8, 0xc0a80020), true),
+        (false, 0, false),
+        (false, 0, false),
+        (false, 0, false),
+    ];
+    const POLL_LOG2: u8 = 4;
+    const PRECISION_LOG2: i8 = BoardAconet::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = BoardAconet::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = BoardAconet::KOD_ENABLE;
+    const RATE_SECRET: u64 = BoardAconet::RATE_SECRET;
+    const ENTROPY_SEED: u64 = BoardAconet::ENTROPY_SEED;
 }
 
 /// The Python model (`tools/golden/vectors.py`): the addresses of the

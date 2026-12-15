@@ -73,7 +73,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub demux4: NtpDemux,
     pub demux6: NtpDemux,
     pub cmerge: MetaArb,
-    pub client: NtpClient32Of<true>,
+    pub client: NtpClient32Of<true, C>,
     pub entropy: Entropy,
     pub nbr: NbrCache,
     pub server: NtpServer,

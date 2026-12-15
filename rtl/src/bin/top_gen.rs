@@ -16,7 +16,7 @@
 //! `docs/top-client-hooks.md`), with the same file names (one module tree
 //! `arty_top.v` plus the same wrapper).
 //! `--aconet-upstream` selects the fixed ACOnet IPv4 source for the split-clock build.
-use ntp_fpga::config::BoardAconet;
+use ntp_fpga::config::{BoardAconet, BoardChrony, ConfigSet};
 use ntp_fpga::top::{
     fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32, ArtyBoardSplit32Of,
     ArtyBoardWithClient, ArtyBoardWithClient32, ArtyBoardWithClientUdp32,
@@ -35,6 +35,10 @@ fn main() {
     let split = args.iter().any(|a| a == "--split-clocks");
     let native32 = args.iter().any(|a| a == "--native32");
     let aconet = args.iter().any(|a| a == "--aconet-upstream");
+    let cmac = args.iter().any(|a| a == "--cmac-upstream");
+    assert!(!cmac || (split && !aconet), "select only one split-clock upstream profile");
+    assert!(!cmac || (BoardChrony::CMAC_KEY_ID != 0 && BoardChrony::CMAC_KEY != 0),
+        "set a non-zero GLAUCIDE_CMAC_KEY and GLAUCIDE_CMAC_ID for the CMAC build");
     assert!(!aconet || split, "--aconet-upstream requires --split-clocks");
     assert!(
         !split || (native32 && with_client),
@@ -58,7 +62,9 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("out").join("top"));
     std::fs::create_dir_all(&out).expect("create the output directory");
-    let v = if aconet {
+    let v = if cmac {
+        fix_rst_clash(&ArtyBoardSplit32Of::<BoardChrony>::verilog("arty_top"))
+    } else if aconet {
         fix_rst_clash(&ArtyBoardSplit32Of::<BoardAconet>::verilog("arty_top"))
     } else if split {
         fix_rst_clash(&ArtyBoardSplit32::verilog("arty_top"))

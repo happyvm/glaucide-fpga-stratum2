@@ -6,6 +6,120 @@ include!("support/split_client_cases.rs");
 include!("support/client_recovery_cases.rs");
 include!("support/native_gigabit_cases.rs");
 
+const CMAC_KEY: u128 = 0x2b7e151628aed2a6abf7158809cf4f3c;
+const CMAC_ID: u32 = 30;
+type CmacPeer = CliCfg4<4, CMAC_KEY, CMAC_ID>;
+
+fn cmac48(header: &[u8]) -> [u8; 16] {
+    use ntp_fpga::ntp_cmac::{round_column, schedule, subkey};
+    assert_eq!(header.len(), 48);
+    let keys = schedule(CMAC_KEY);
+    let mut tag = 0;
+    for (index, chunk) in header.chunks_exact(16).enumerate() {
+        let data = u128::from_be_bytes(chunk.try_into().unwrap());
+        let mask = if index == 2 { subkey(keys) } else { 0 };
+        let mut state = U::<128>::from(tag ^ data ^ mask ^ keys[0]);
+        for (r, key) in keys.iter().enumerate().skip(1) {
+            let mut next = 0;
+            for col in 0..4 {
+                let word = round_column(
+                    state, U::<128>::from(*key), U::<2>::from(col),
+                    Bit::from_bool(r == 10),
+                );
+                next = (next << 32) | word.raw();
+            }
+            state = U::from(next);
+        }
+        tag = state.raw();
+    }
+    tag.to_be_bytes()
+}
+
+#[test]
+fn cmac_matches_nist_three_block_vector() {
+    // NIST SP 800-38B AES-128, three complete blocks (no padding).
+    let input = [
+        0x6bc1bee22e409f96e93d7e117393172au128,
+        0xae2d8a571e03ac9c9eb76fac45af8e51,
+        0x30c81c46a35ce411e5fbc1191a0a52ef,
+    ];
+    let bytes: Vec<_> = input.into_iter().flat_map(u128::to_be_bytes).collect();
+    assert_eq!(cmac48(&bytes), 0xc47c4d9d64588f67fb9de6fe745d7fbfu128.to_be_bytes());
+}
+
+#[test]
+fn cmac_client_signs_and_requires_an_authenticated_reply() {
+    let mut bench = pins::<CmacPeer, WarpClock<A_PINS>>();
+    let request = loop {
+        let frame = bench.next(20_000).expect("upstream request");
+        if !answer_resolution(&mut bench, &frame) {
+            break frame;
+        }
+    };
+    let Kind::Req(false, origin) = kind(&request.bytes) else {
+        panic!("expected an IPv4 request");
+    };
+    assert_eq!(request.bytes.len(), 42 + 68 + 4);
+    assert_eq!(&request.bytes[90..94], &CMAC_ID.to_be_bytes());
+    assert_eq!(&request.bytes[94..110], &cmac48(&request.bytes[42..90]));
+    let t2 = bench.up_time(request.sfd_tick, 0);
+    let header = build_reply(1, 0x4c4f434c, origin, t2, t2);
+    let mut signed = header.clone();
+    signed.extend_from_slice(&CMAC_ID.to_be_bytes());
+    signed.extend_from_slice(&cmac48(&header));
+    let mut wrong_id = signed.clone();
+    wrong_id[51] ^= 1;
+    let mut wrong_tag = signed.clone();
+    wrong_tag[67] ^= 1;
+    let mut wrong_origin = header.clone();
+    wrong_origin[31] ^= 1;
+    let wrong_origin_tag = cmac48(&wrong_origin);
+    wrong_origin.extend_from_slice(&CMAC_ID.to_be_bytes());
+    wrong_origin.extend_from_slice(&wrong_origin_tag);
+    let mut extra_byte = signed.clone();
+    extra_byte.push(0);
+    for invalid in [header, wrong_id, wrong_tag, wrong_origin, extra_byte] {
+        let frame = udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, 123, &invalid);
+        bench.send(&frame, 12);
+        bench.run(1600);
+        assert!(bench.p.out(0), "invalid reply closed the request");
+        assert_eq!(bench.p.str0.get().raw(), 0, "invalid sample reached selection");
+    }
+    let frame = udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, 123, &signed);
+    bench.send(&frame, 12);
+    bench.run(4000);
+    assert!(!bench.p.out(0));
+    assert_eq!(bench.p.str0.get().raw(), 1);
+}
+
+#[test]
+fn cmac_client_t1_tracks_the_wire() {
+    for error in [
+        cmac_t1_error::<Rx40a, Tx40a>(),
+        cmac_t1_error::<Rx40b, Tx40b>(),
+    ] {
+        assert!(error.abs() <= 45.0, "authenticated T1 error {error:+.1} ns");
+    }
+}
+
+fn cmac_t1_error<R: Clock, T: Clock>() -> f64 {
+    let mut error = None;
+    let extra_latency = ((2600u64 << 32) + 500_000_000) / 1_000_000_000;
+    clocks::<R, T, CmacPeer, WarpClock<A_CLK>>(&[], 400_000, |frame, sfd, times, p| {
+        match kind(frame) {
+            Kind::ArpReq(UP4) => (vec![(arp_reply(UP4, UP4_MAC), 12)], false),
+            Kind::Req(false, _) => {
+                let t1 = p.m_t1.read(0usize).raw() as u64;
+                let real_t1 = times.unwarp(t1, CLIENT_TX_LATENCY_V4 + extra_latency);
+                error = Some(diff_ns(real_t1, ntp_at(sfd)));
+                (vec![], true)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    });
+    error.expect("signed request")
+}
+
 #[test]
 fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {
     let clients: usize = std::env::var("NTP_LOAD_CLIENTS")
