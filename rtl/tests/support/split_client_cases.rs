@@ -82,8 +82,8 @@ impl ConfigSet for CliCfg {
 /// [`CliCfg`] with the IPv4 upstream only (the synchronisation test: one
 /// peer, no request queued behind another).
 #[derive(Default)]
-struct CliCfg4;
-impl ConfigSet for CliCfg4 {
+struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }>;
+impl<const POLL_LOG2: u8> ConfigSet for CliCfg4<POLL_LOG2> {
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
     const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
     const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;
@@ -97,7 +97,7 @@ impl ConfigSet for CliCfg4 {
         (false, 0, false),
         (false, 0, false),
     ];
-    const POLL_LOG2: u8 = CliCfg::POLL_LOG2;
+    const POLL_LOG2: u8 = POLL_LOG2;
     const PRECISION_LOG2: i8 = CliCfg::PRECISION_LOG2;
     const RATE_LIMIT_PER_S: u16 = CliCfg::RATE_LIMIT_PER_S;
     const KOD_ENABLE: bool = false;
@@ -1212,6 +1212,75 @@ fn iburst_steps_the_clock_and_server_becomes_stratum_3() {
         println!("  T3 - upstream time = {e:+.6} s (warped)");
         assert!(e.abs() < 0.05, "T3 on the upstream's time");
     }
+}
+
+#[test]
+fn server_advertises_loss_and_recovery_after_upstream_outage() {
+    const ACCELERATION: u64 = 100_000;
+    const OFFSET: u64 = 100 << 32;
+    const PROBE_INTERVAL: usize = 8_000;
+    let (query, _) = exchanges("ntp4_basic.hex").remove(0);
+    // Poll every 16 simulated seconds after iburst.
+    let mut board = pins::<CliCfg4<4>, WarpClock<ACCELERATION>>();
+    // Establish sync, withhold all upstream replies until the server
+    // raises LI=3, then let it reacquire the original source.
+    let mut expected = [(3, 0), (16, 3), (3, 0)].into_iter();
+    let mut target = expected.next().unwrap();
+    let mut answer_upstream = true;
+    let mut phase_start = 0;
+    let mut answered = 0;
+    for cycle in 0..1_350_000 {
+        if cycle % PROBE_INTERVAL == 0 {
+            board.send(&query, 12);
+        }
+        let Some(frame) = board.cycle() else {
+            // This test checks state and packet fields only. Retain the
+            // cycle count but drop the per-cycle timestamp calibration log.
+            board.times.0.clear();
+            continue;
+        };
+        match kind(&frame.bytes) {
+            Kind::ArpReq(UP4) => assert!(answer_resolution(&mut board, &frame)),
+            Kind::Req(false, _) if answer_upstream => {
+                // Give successive replies a slightly smaller measured delay
+                // so the filter advances its chosen sample during iburst.
+                let processing = answered * ((1u64 << 32) / 1000);
+                answer_request(
+                    &mut board,
+                    &frame,
+                    2,
+                    0x4750_5300,
+                    None,
+                    OFFSET,
+                    processing,
+                    12,
+                );
+                answered += 1;
+            }
+            Kind::Req(false, _) => {}
+            Kind::Reply(false, stratum, li, rid) => {
+                assert!(matches!((stratum, li), (3, 0) | (16, 3)));
+                if (stratum, li) == target {
+                    if stratum == 3 {
+                        assert_eq!(rid, refid_ipv4(UP4));
+                    }
+                    println!(
+                        "After {} cycles: stratum {stratum}, LI {li}",
+                        cycle - phase_start
+                    );
+                    let Some(next) = expected.next() else { return };
+                    target = next;
+                    answer_upstream = stratum == 16;
+                    phase_start = cycle;
+                }
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+    panic!(
+        "timed out waiting for stratum {} and LI {}",
+        target.0, target.1
+    );
 }
 
 // ------------------------------------------------------------ clocks bench

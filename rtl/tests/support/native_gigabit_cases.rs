@@ -53,6 +53,7 @@ impl Unit<(), (Tx<FrameByte, GigaRx>, Out<Bit, GigaRx>)> for GigaSource {
 }
 struct GigaSink {
     log: Rc<RefCell<Vec<TxLog>>>,
+    hold_ticks: u64,
 }
 impl Unit<Rx<FrameByte, GigaTx>, (Out<Bit, GigaTx>, Out<Bit, GigaTx>)> for GigaSink {
     async fn run(
@@ -70,6 +71,9 @@ impl Unit<Rx<FrameByte, GigaTx>, (Out<Bit, GigaTx>, Out<Bit, GigaTx>)> for GigaS
             previous = false;
             let enable = (tick + 1) * 5 / 8 > tick * 5 / 8;
             tick += 1;
+            if tick <= self.hold_ticks {
+                continue;
+            }
             if !enable {
                 continue;
             }
@@ -146,8 +150,22 @@ fn giga_requests(families: &[bool], packets: usize) -> Vec<Vec<u8>> {
 
 // The caller supplies complete wire frames, including any deliberately bad FCS.
 fn run_giga<C: ConfigSet, K: TestClock>(frames: impl IntoIterator<Item = Vec<u8>>) -> Vec<TxLog> {
+    run_giga_with::<C, K>(frames, 0, None, |_| {}).0
+}
+
+fn run_giga_with<C: ConfigSet, K: TestClock>(
+    frames: impl IntoIterator<Item = Vec<u8>>,
+    hold_tx: u64,
+    idle_before: Option<(usize, usize)>,
+    start: impl FnOnce(&mut K),
+) -> (Vec<TxLog>, bool) {
     let mut acts = VecDeque::from(vec![Act::default(); 128]);
-    for raw in frames {
+    for (id, raw) in frames.into_iter().enumerate() {
+        if let Some((before, byte_times)) = idle_before {
+            if id == before {
+                acts.extend(std::iter::repeat_n(Act::default(), byte_times));
+            }
+        }
         let mut pre = vec![Act::default(); 8];
         // Advance the surrogate SFD pulse enough for the existing MII-origin
         // ingress pipeline; this test deliberately does not measure timestamp error.
@@ -165,7 +183,10 @@ fn run_giga<C: ConfigSet, K: TestClock>(frames: impl IntoIterator<Item = Vec<u8>
     let budget = acts.len() as u64 * 8 / 5 + 20_000;
     let log = Rc::new(RefCell::new(Vec::new()));
     let mut source = GigaSource { acts };
-    let mut sink = GigaSink { log: log.clone() };
+    let mut sink = GigaSink {
+        log: log.clone(),
+        hold_ticks: hold_tx,
+    };
     let (rt, rr) = chan::<FrameByte, GigaRx>();
     let (rs_o, rs) = signal::<Bit, GigaRx>();
     let (tt, tr) = chan::<FrameByte, GigaTx>();
@@ -173,6 +194,9 @@ fn run_giga<C: ConfigSet, K: TestClock>(frames: impl IntoIterator<Item = Vec<u8>
     let (un_o, un) = signal::<Bit, GigaTx>();
     let mut core = CoreW::<GigaRx, GigaTx, C, K>::default();
     core.clock.start();
+    start(&mut core.clock);
+    let skip = core.rx_path.ingress.skip.clone();
+    let mut dropped_while_tx_held = false;
     let begin = now();
     {
         let mut sim = Running::new(join2(
@@ -181,9 +205,12 @@ fn run_giga<C: ConfigSet, K: TestClock>(frames: impl IntoIterator<Item = Vec<u8>
         ));
         while now() - begin < budget {
             sim.step();
+            if now() - begin < hold_tx {
+                dropped_while_tx_held |= skip.get().to_bool();
+            }
         }
     }
-    log.take()
+    (log.take(), dropped_while_tx_held)
 }
 
 // Check the wire envelope and associate replies by Origin, allowing arbitration
@@ -483,4 +510,92 @@ fn gigabit_rate_allowance_renews_on_second_boundary() {
             "limiter inactive: {count} KoDs per 32 requests"
         );
     }
+}
+
+#[test]
+fn gigabit_recovers_from_rx_drops_while_tx_is_blocked() {
+    const BURST: usize = 512;
+    let requests = giga_requests(&[false, true], BURST + 32);
+    let (replies, dropped) = run_giga_with::<GigaCfg<false>, DisciplinedClock>(
+        requests.iter().map(|q| with_fcs(q)),
+        70_000,
+        Some((BURST, 24_000)),
+        |_| {},
+    );
+    assert!(dropped, "RX never dropped a frame during TX backpressure");
+    let mut seen = vec![false; requests.len()];
+    for (frame, _) in replies {
+        let (id, payload) = giga_reply(&frame, &requests);
+        assert_eq!(payload[1], 16);
+        assert!(!std::mem::replace(&mut seen[id], true), "duplicate {id}");
+    }
+    let delivered = seen[..BURST].iter().filter(|&&reply| reply).count();
+    assert!(
+        (1..BURST).contains(&delivered),
+        "unexpected burst delivery: {delivered}"
+    );
+    assert!(
+        seen[BURST..].iter().all(|&reply| reply),
+        "loss after recovery"
+    );
+}
+
+const ERA_ROLLOVER_CYCLES: u64 = 160;
+
+fn era_replies() -> (Vec<Vec<u8>>, Vec<TxLog>) {
+    let requests = giga_requests(&[false, true], 12);
+    let start_tick = now();
+    let (mut replies, _) = run_giga_with::<GigaCfg<false>, DisciplinedClock>(
+        requests.iter().map(|q| with_fcs(q)),
+        0,
+        None,
+        |clock| {
+            // The first request arrives before rollover, and later requests
+            // arrive after it. Use the real clock increment throughout.
+            let initial = (1u128 << 96) - ERA_ROLLOVER_CYCLES as u128 * INCR;
+            clock.acc = Reg::new(U::from(initial));
+            clock.g_prev = Reg::new(U::from(initial - INCR));
+        },
+    );
+    for (_, sfd) in &mut replies {
+        *sfd -= start_tick;
+    }
+    (requests, replies)
+}
+
+#[test]
+fn gigabit_receive_timestamp_crosses_ntp_era() {
+    let (requests, replies) = era_replies();
+    assert_eq!(replies.len(), requests.len());
+    let mut stamps = vec![None; requests.len()];
+    for (frame, _) in &replies {
+        let (id, payload) = giga_reply(frame, &requests);
+        assert!(stamps[id].replace(be64(&payload[32..40])).is_none());
+    }
+    let first = stamps[0].unwrap();
+    assert_eq!(first >> 32, u32::MAX as u64);
+    assert_eq!(stamps.last().unwrap().unwrap() >> 32, 0);
+    let mut expected_ns = 0;
+    for (id, (stamp, request)) in stamps.into_iter().zip(&requests).enumerate() {
+        let error = diff_ns(stamp.unwrap(), first) - expected_ns as f64;
+        assert!(error.abs() <= 20.5, "T2 spacing error for {id}: {error} ns");
+        expected_ns += (request.len() + 24) * 8;
+    }
+}
+
+#[test]
+#[ignore = "the unsigned T3 clamp can freeze a reply at T2 across rollover"]
+fn gigabit_reply_straddling_ntp_era_transmits_in_the_new_era() {
+    let (requests, replies) = era_replies();
+    let mut first_reply = None;
+    for (frame, sfd) in &replies {
+        let (id, payload) = giga_reply(frame, &requests);
+        if id == 0 {
+            assert!(*sfd > 2 * ERA_ROLLOVER_CYCLES, "TX SFD is after rollover");
+            first_reply = Some((be64(&payload[32..40]), be64(&payload[40..48])));
+        }
+    }
+    let (t2, t3) = first_reply.expect("reply to first request");
+    assert_eq!(t2 >> 32, u32::MAX as u64);
+    assert_eq!(t3 >> 32, 0, "reply crosses the era boundary on TX");
 }
