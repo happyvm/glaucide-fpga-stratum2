@@ -258,9 +258,8 @@
 //!
 //! An authentic reply of stratum 0 is a KoD; its kiss code is the Reference
 //! ID (bytes 12..15). `CHK` registers the kind (`kr`: RATE, `kd`: DENY or
-//! RSTR; both cleared in every other `SCAN` cycle) and the state `MISS`
-//! that follows applies it (slot `cs`; repeated, idempotent, while `miss`
-//! stalls), besides the miss:
+//! RSTR; both cleared in every other `SCAN` cycle). The following `MISS`
+//! applies it once to slot `cs` when the miss notification is sent:
 //!
 //! * `"RATE"` ([`KOD_RATE`]): back off. With `e` = max(clamp(`poll_log2`,
 //!   4, 17), `kx`), the exponent in use: if `e` < [`KOD_POLL_MAX`] (10),
@@ -885,9 +884,10 @@ impl
             let k_deny = kod
                 & (Bit::from(r_rid == U::<32>::from(KOD_DENY))
                     | Bit::from(r_rid == U::<32>::from(KOD_RSTR)));
-            // Applied in MISS (registered in CHK: off the Origin compare path).
-            let w_rate = is_miss & self.kr.get();
-            let w_deny = is_miss & self.kd.get();
+            // Commit the KoD with the miss so backpressure cannot repeat it.
+            let send_x = is_miss & miss.ready();
+            let w_rate = send_x & self.kr.get();
+            let w_deny = send_x & self.kd.get();
             let w_kod = w_rate | w_deny;
             let bo = w_rate & Bit::from(ecur < U::<8>::from(KOD_POLL_MAX));
             let enew = (ecur + U::<8>::from(1u8)).slice::<0, 4>();
@@ -937,7 +937,6 @@ impl
             }
 
             // ------------------------------------------- MISS
-            let send_x = is_miss & miss.ready();
             if send_x.to_bool() {
                 miss.send(cs);
             }

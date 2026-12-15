@@ -586,9 +586,10 @@ impl<const TAGGED: bool>
             let k_deny = kod
                 & (Bit::from(r_rid == U::<32>::from(KOD_DENY))
                     | Bit::from(r_rid == U::<32>::from(KOD_RSTR)));
-            // Applied in MISS (registered in CHK: off the Origin compare path).
-            let w_rate = is_miss & self.kr.get();
-            let w_deny = is_miss & self.kd.get();
+            // Commit the KoD with the miss so backpressure cannot repeat it.
+            let send_x = is_miss & miss.ready();
+            let w_rate = send_x & self.kr.get();
+            let w_deny = send_x & self.kd.get();
             let w_kod = w_rate | w_deny;
             let bo = w_rate & Bit::from(ecur < U::<8>::from(KOD_POLL_MAX));
             let enew = (ecur + U::<8>::from(1u8)).slice::<0, 4>();
@@ -638,7 +639,6 @@ impl<const TAGGED: bool>
             }
 
             // ------------------------------------------- MISS
-            let send_x = is_miss & miss.ready();
             if send_x.to_bool() {
                 miss.send(cs);
             }

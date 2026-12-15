@@ -2114,13 +2114,11 @@ fn native_unknown_kiss_preserves_iburst_after_a_stalled_miss() {
 }
 
 #[test]
-#[ignore = "RATE reapplies its interval change on each stalled MISS cycle"]
 fn rate_backs_off_once_when_miss_output_is_blocked() {
     assert_eq!(next_poll_after_stalled_miss::<false>(b"RATE"), 32);
 }
 
 #[test]
-#[ignore = "the native client also reapplies RATE while MISS is stalled"]
 fn native_rate_backs_off_once_when_miss_output_is_blocked() {
     assert_eq!(next_poll_after_stalled_miss::<true>(b"RATE"), 32);
 }
