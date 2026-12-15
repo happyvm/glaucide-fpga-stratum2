@@ -4,3 +4,8 @@ const CLIENT_TX_LATENCY_V4: u64 = ntp_fpga::top_native32::CLIENT_TX_LATENCY_V4;
 const CLIENT_TX_LATENCY_V6: u64 = ntp_fpga::top_native32::CLIENT_TX_LATENCY_V6;
 include!("support/top_client_cases.rs");
 include!("support/native_gigabit_cases.rs");
+
+#[test]
+fn gigabit_single_clock_sustains_consecutive_large_echo_recovery_cases() {
+    giga_echo_burst(&giga_echo_cases());
+}

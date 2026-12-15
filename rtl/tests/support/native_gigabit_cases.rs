@@ -513,17 +513,26 @@ fn gigabit_interleaves_arp_ndp_and_echo_with_ntp() {
         frames.extend(ntp[..2].iter().map(|q| with_fcs(q)));
         frames.push(with_fcs(&request));
         frames.extend(ntp[2..].iter().map(|q| with_fcs(q)));
-        expected_control.extend(replies.into_iter().map(|mut reply| {
-            reply.resize(reply.len().max(60), 0);
-            reply
-        }));
+        expected_control.extend(replies);
     }
 
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    giga_check_mixed_replies(&requests, replies, expected_control);
+}
+
+fn giga_check_mixed_replies(
+    requests: &[Vec<u8>],
+    replies: Vec<TxLog>,
+    mut expected_control: Vec<Vec<u8>>,
+) {
+    for frame in &mut expected_control {
+        frame.resize(frame.len().max(60), 0);
+    }
     let mut ntp_ids = Vec::new();
     let mut actual_control = Vec::new();
-    for (frame, _) in run_giga::<GigaCfg<false>, DisciplinedClock>(frames) {
+    for (frame, _) in replies {
         if matches!(kind(&frame), Kind::Reply(..)) {
-            let (id, ntp) = giga_reply(&frame, &requests);
+            let (id, ntp) = giga_reply(&frame, requests);
             assert_eq!(ntp[1], 16);
             ntp_ids.push(id);
         } else {
@@ -534,7 +543,184 @@ fn gigabit_interleaves_arp_ndp_and_echo_with_ntp() {
     assert_eq!(ntp_ids, (0..requests.len()).collect::<Vec<_>>());
     actual_control.sort_unstable();
     expected_control.sort_unstable();
-    assert_eq!(actual_control, expected_control);
+    assert_eq!(
+        actual_control.len(),
+        expected_control.len(),
+        "control reply count"
+    );
+    for (index, (got, want)) in actual_control.iter().zip(&expected_control).enumerate() {
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "length of sorted control reply {index}"
+        );
+        let diff = got.iter().zip(want).position(|(a, b)| a != b);
+        assert_eq!(
+            diff, None,
+            "first differing byte of sorted control reply {index}"
+        );
+    }
+}
+
+fn giga_ns(target: u128, source: u128, dest: u128, dest_mac: u64, options: &[u8]) -> Vec<u8> {
+    let mut payload = vec![135, 0, 0, 0, 0, 0, 0, 0];
+    payload.extend_from_slice(&target.to_be_bytes());
+    payload.extend_from_slice(options);
+    icmp6_frame(dest_mac, UP6_MAC, source, dest, payload)
+}
+
+fn giga_solicited_mac(target: u128) -> u64 {
+    0x3333_ff00_0000 | (target & 0x00ff_ffff) as u64
+}
+
+fn giga_na(target: u128, dest: u128, dest_mac: u64, solicited: bool) -> Vec<u8> {
+    let flags = if solicited { 0x60 } else { 0x20 };
+    let mut payload = vec![136, 0, 0, 0, flags, 0, 0, 0];
+    payload.extend_from_slice(&target.to_be_bytes());
+    payload.extend_from_slice(&[2, 1]);
+    payload.extend_from_slice(&mac6(MAC));
+    icmp6_frame(dest_mac, MAC, target, dest, payload)
+}
+
+#[test]
+fn gigabit_duplicate_address_detection_uses_unsolicited_multicast_reply() {
+    const ALL_NODES: u128 = 0xff02_0000_0000_0000_0000_0000_0000_0001;
+    let targets = [LL, Test::LOCAL_GUA];
+    let requests = giga_requests(&[false, true], 8);
+    let mut frames = Vec::new();
+    let mut expected = Vec::new();
+    for (index, target) in targets.into_iter().enumerate() {
+        let dest = sn_addr(target);
+        let dest_mac = giga_solicited_mac(target);
+        let option = [1, 1, 0x02, 0, 0, 0, 0x06, 0x99];
+        let probes = [
+            giga_ns(target, 0, dest, dest_mac, &[]),
+            giga_ns(target, 0, dest, dest_mac, &option), // DAD cannot carry SLLA
+            giga_ns(target, 0, target, MAC, &[]),        // DAD requires multicast
+            giga_ns(target, 0, dest, dest_mac ^ 0x20, &[]),
+        ];
+        for (probe, ntp) in probes.iter().zip(&requests[index * 4..index * 4 + 4]) {
+            frames.push(with_fcs(probe));
+            frames.push(with_fcs(ntp));
+        }
+        expected.push(giga_na(target, ALL_NODES, 0x3333_0000_0001, false));
+    }
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    giga_check_mixed_replies(&requests, replies, expected);
+}
+
+#[test]
+fn gigabit_ndp_option_rejections_recover_before_the_next_solicitation() {
+    let mut slla = vec![1, 1];
+    slla.extend_from_slice(&mac6(UP6_MAC));
+    let mut duplicate = slla.clone();
+    duplicate.extend_from_slice(&slla);
+    let options = [
+        vec![1, 0, 0, 0, 0, 0, 0, 0],
+        duplicate,
+        slla[..7].to_vec(),
+        vec![99, 2, 0, 0, 0, 0, 0, 0],
+    ];
+    let mut frames = Vec::new();
+    let mut expected = Vec::new();
+    for (index, invalid) in options.iter().enumerate() {
+        let src = UP6 + index as u128 + 1;
+        let dest = sn_addr(LL);
+        let dest_mac = giga_solicited_mac(LL);
+        frames.push(with_fcs(&giga_ns(LL, src, dest, dest_mac, invalid)));
+        // A well-formed unknown option is skipped, including when it comes
+        // before SLLA. Give this solicitation a distinct IPv6 source.
+        let mut valid = vec![99, 1, 1, 2, 3, 4, 5, 6];
+        valid.extend_from_slice(&slla);
+        let src = src + 0x10;
+        frames.push(with_fcs(&giga_ns(LL, src, dest, dest_mac, &valid)));
+        expected.push(giga_na(LL, src, UP6_MAC, true));
+    }
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    giga_check_mixed_replies(&[], replies, expected);
+}
+
+fn giga_echo_pair(v6: bool, len: usize, seq: u16) -> (Vec<u8>, Vec<u8>) {
+    let make = |reply: bool| {
+        let mut message = vec![
+            if v6 {
+                128 + u8::from(reply)
+            } else if reply {
+                0
+            } else {
+                8
+            },
+            0,
+            0,
+            0,
+            0x12,
+            0x34,
+        ];
+        message.extend_from_slice(&seq.to_be_bytes());
+        message.extend((0..len).map(|i| (i * 73 + usize::from(seq)) as u8));
+        let peer_mac = if v6 { UP6_MAC } else { UP4_MAC };
+        let (dst_mac, src_mac) = if reply {
+            (peer_mac, MAC)
+        } else {
+            (MAC, peer_mac)
+        };
+        if v6 {
+            let (src, dst) = if reply { (LL, UP6) } else { (UP6, LL) };
+            let mut frame = icmp6_frame(dst_mac, src_mac, src, dst, message);
+            frame[21] = 64;
+            frame
+        } else {
+            let (src, dst) = if reply { (IP4, UP4) } else { (UP4, IP4) };
+            let checksum = !fold(sum16(0, &message));
+            message[2..4].copy_from_slice(&checksum.to_be_bytes());
+            let mut ip = ip4_hdr(src, dst, 1, message.len());
+            ip.extend_from_slice(&message);
+            eth(dst_mac, src_mac, 0x0800, &ip)
+        }
+    };
+    (make(false), make(true))
+}
+
+fn giga_echo_cases() -> [(bool, usize); 12] {
+    std::array::from_fn(|id| {
+        let v6 = id % 2 != 0;
+        let max = if v6 { 1452 } else { 1472 };
+        let len = match id / 2 {
+            0..=3 => 31 + id / 2, // every final byte lane
+            4 => max - 1,
+            _ => max,
+        };
+        (v6, len)
+    })
+}
+
+fn giga_echo_burst(cases: &[(bool, usize)]) {
+    let families: Vec<_> = cases.iter().map(|&(v6, _)| v6).collect();
+    let requests = giga_requests(&families, cases.len());
+    let mut frames = Vec::new();
+    let mut expected = Vec::new();
+    for (id, ((v6, len), ntp)) in cases.iter().copied().zip(&requests).enumerate() {
+        let (mut corrupt, _) = giga_echo_pair(v6, len, (2 * id) as u16);
+        *corrupt.last_mut().unwrap() ^= 1; // bad ICMP checksum, good Ethernet FCS
+        let (valid, reply) = giga_echo_pair(v6, len, (2 * id + 1) as u16);
+        frames.push(with_fcs(&corrupt));
+        frames.push(with_fcs(ntp));
+        frames.push(with_fcs(&valid));
+        expected.push(reply);
+    }
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    giga_check_mixed_replies(&requests, replies, expected);
+}
+
+#[test]
+fn gigabit_discards_corrupt_echo_at_end_of_frame_then_replies_to_next_packet() {
+    let cases = giga_echo_cases();
+    giga_echo_burst(&cases[..8]);
+    // Keep each large pair back-to-back with the intervening NTP request.
+    // Let the queues drain between pairs to isolate checksum recovery.
+    for case in &cases[8..] {
+        giga_echo_burst(std::slice::from_ref(case));
+    }
 }
 
 #[test]
@@ -676,7 +862,7 @@ fn gigabit_requires_both_ethernet_and_ip_destination_to_match() {
             expected.push(id);
         }
     }
-    let solicited_mac = 0x3333_ff00_0000 | (LL & 0x00ff_ffff) as u64;
+    let solicited_mac = giga_solicited_mac(LL);
     for (dst_mac, src_mac, dst_ip, allowed) in [
         (MAC ^ 0x100, UP6_MAC, LL, false),
         (MAC, UP6_MAC, LL, true),
