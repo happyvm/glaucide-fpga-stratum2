@@ -4,15 +4,17 @@
 clock!(GigaRx, 1, 0);
 clock!(GigaTx, 1, 0);
 #[derive(Default)]
-struct GigaCfg<const LIMITED: bool, const POLLING: bool = false>;
-impl<const LIMITED: bool, const POLLING: bool> ConfigSet for GigaCfg<LIMITED, POLLING> {
+struct GigaCfg<const LIMITED: bool, const POLLING: bool = false, const GLOBAL: bool = true>;
+impl<const LIMITED: bool, const POLLING: bool, const GLOBAL: bool> ConfigSet
+    for GigaCfg<LIMITED, POLLING, GLOBAL>
+{
     const LOCAL_MAC: u64 = Test::LOCAL_MAC;
     const LOCAL_IP4: u32 = Test::LOCAL_IP4;
     const GATEWAY_IP4: u32 = Test::GATEWAY_IP4;
     const NETMASK4: u32 = Test::NETMASK4;
     const GATEWAY_IP6: u128 = Test::GATEWAY_IP6;
     const LOCAL_GUA: u128 = Test::LOCAL_GUA;
-    const GUA_ENABLED: bool = Test::GUA_ENABLED;
+    const GUA_ENABLED: bool = GLOBAL && Test::GUA_ENABLED;
     const UPSTREAM: [(bool, u128, bool); 4] = if POLLING {
         CliCfg::UPSTREAM
     } else {
@@ -382,16 +384,20 @@ fn giga_add_payload(frame: &mut Vec<u8>, extension: &[u8]) {
     giga_set_udp_checksum(frame);
 }
 
-fn giga_expect_reply_ids(requests: &[Vec<u8>], frames: Vec<Vec<u8>>, expected: Vec<usize>) {
-    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+fn giga_check_reply_ids(requests: &[Vec<u8>], replies: &[TxLog], expected: Vec<usize>) {
     let mut ids = Vec::new();
-    for (frame, _) in &replies {
+    for (frame, _) in replies {
         let (id, ntp) = giga_reply(frame, requests);
         assert_eq!(ntp[1], 16, "stratum for request {id}");
         ids.push(id);
     }
     ids.sort_unstable();
     assert_eq!(ids, expected);
+}
+
+fn giga_expect_reply_ids(requests: &[Vec<u8>], frames: Vec<Vec<u8>>, expected: Vec<usize>) {
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    giga_check_reply_ids(requests, &replies, expected);
 }
 
 #[test]
@@ -613,6 +619,111 @@ fn gigabit_matches_ntp_replies_to_each_link_local_global_and_routed_request() {
     // the return Ethernet hop. No extra neighbor discovery is expected.
     let frames = requests.iter().map(|q| with_fcs(q)).collect();
     giga_expect_reply_ids(&requests, frames, (0..requests.len()).collect());
+}
+
+#[test]
+fn gigabit_rejects_non_unicast_and_local_ip_sources() {
+    // Both headers and UDP checksums are generated for the actual source.
+    // Pair each rejected address with a unicast request in the same family.
+    let invalid4 = [0x0000_0000, 0x7f00_0001, 0xe000_0001, u32::MAX, IP4];
+    let invalid6 = [
+        0,
+        1,
+        0x0000_0000_0000_0000_0000_ffff_c000_0202,
+        0xff02_0000_0000_0000_0000_0000_0000_0001,
+        LL,
+        Test::LOCAL_GUA,
+    ];
+    let mut requests = Vec::new();
+    for source in invalid4 {
+        for src in [source, 0xc000_0202] {
+            let id = requests.len() as u64;
+            let payload = build_request(6, PREC, GIGA_ORIGIN + id);
+            requests.push(udp4_frame(MAC, UP4_MAC, src, IP4, 40000, 123, &payload));
+        }
+    }
+    for source in invalid6 {
+        for src in [source, UP6] {
+            let id = requests.len() as u64;
+            let payload = build_request(6, PREC, GIGA_ORIGIN + id);
+            requests.push(udp6_frame(MAC, UP6_MAC, src, LL, 40000, 123, &payload));
+        }
+    }
+    let frames = requests.iter().map(|q| with_fcs(q)).collect();
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn gigabit_requires_both_ethernet_and_ip_destination_to_match() {
+    let mut requests = Vec::new();
+    let mut expected = Vec::new();
+    for (dst_mac, src_mac, dst_ip, allowed) in [
+        (MAC ^ 0x100, UP4_MAC, IP4, false),
+        (MAC, UP4_MAC, IP4, true),
+        (MAC, UP4_MAC, IP4 ^ 0x40, false),
+        (MAC, UP4_MAC, IP4, true),
+        (0xffff_ffff_ffff, UP4_MAC, IP4, false),
+        (MAC, UP4_MAC, IP4, true),
+        (MAC, UP4_MAC | (1 << 40), IP4, false),
+        (MAC, UP4_MAC, IP4, true),
+    ] {
+        let id = requests.len();
+        let payload = build_request(6, PREC, GIGA_ORIGIN + id as u64);
+        requests.push(udp4_frame(
+            dst_mac, src_mac, UP4, dst_ip, 40000, 123, &payload,
+        ));
+        if allowed {
+            expected.push(id);
+        }
+    }
+    let solicited_mac = 0x3333_ff00_0000 | (LL & 0x00ff_ffff) as u64;
+    for (dst_mac, src_mac, dst_ip, allowed) in [
+        (MAC ^ 0x100, UP6_MAC, LL, false),
+        (MAC, UP6_MAC, LL, true),
+        (MAC, UP6_MAC, LL ^ 0x40, false),
+        (MAC, UP6_MAC, LL, true),
+        (solicited_mac, UP6_MAC, LL, false),
+        (MAC, UP6_MAC, LL, true),
+        (MAC, UP6_MAC, sn_addr(LL), false),
+        (MAC, UP6_MAC, LL, true),
+        (MAC, UP6_MAC | (1 << 40), LL, false),
+        (MAC, UP6_MAC, LL, true),
+    ] {
+        let id = requests.len();
+        let payload = build_request(6, PREC, GIGA_ORIGIN + id as u64);
+        requests.push(udp6_frame(
+            dst_mac, src_mac, UP6, dst_ip, 40000, 123, &payload,
+        ));
+        if allowed {
+            expected.push(id);
+        }
+    }
+    let frames = requests.iter().map(|q| with_fcs(q)).collect();
+    giga_expect_reply_ids(&requests, frames, expected);
+}
+
+#[test]
+fn gigabit_global_ipv6_disable_preserves_link_local_and_ipv4() {
+    let mut requests = Vec::new();
+    let mut without_global = Vec::new();
+    for id in 0..48 {
+        let payload = build_request(6, PREC, GIGA_ORIGIN + id as u64);
+        let request = match id % 3 {
+            0 => udp6_frame(MAC, UP6_MAC, UP6, Test::LOCAL_GUA, 40000, 123, &payload),
+            1 => udp6_frame(MAC, UP6_MAC, UP6, LL, 40000, 123, &payload),
+            _ => udp4_frame(MAC, UP4_MAC, UP4, IP4, 40000, 123, &payload),
+        };
+        if id % 3 != 0 {
+            without_global.push(id);
+        }
+        requests.push(request);
+    }
+    // Exercise both configurations with the same wire traffic.
+    let frames = || requests.iter().map(|q| with_fcs(q));
+    let enabled = run_giga::<GigaCfg<false>, DisciplinedClock>(frames());
+    giga_check_reply_ids(&requests, &enabled, (0..requests.len()).collect());
+    let disabled = run_giga::<GigaCfg<false, false, false>, DisciplinedClock>(frames());
+    giga_check_reply_ids(&requests, &disabled, without_global);
 }
 
 #[test]
