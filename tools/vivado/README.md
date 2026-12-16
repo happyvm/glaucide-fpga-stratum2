@@ -6,6 +6,12 @@ Pour le profil natif 32 bits à horloges scindées, utiliser
 Les résultats et la procédure JTAG sont dans [le suivi de timing](../../docs/timing.md)
 et [le guide de mise en service](../../docs/bringup-debug.md).
 
+Si une licence locale contient plusieurs éditions de Vivado, vérifier
+quelle édition est sélectionnée au lancement. Pour ce banc, le mode batch
+a reconnu BASIC lorsque `XILINXD_LICENSE_FILE` pointait vers un fichier local
+contenant uniquement les entrées BASIC signées déjà présentes dans la licence.
+Le fichier d’origine est conservé. Les fichiers de licence restent locaux.
+
 Le script historique `build.tcl` construit le profil de base en flot non-projet.
 Il produit la synthèse, les points de contrôle de l’implémentation, le bitstream et les rapports.
 Pour comparer les ressources de profils différents, utiliser le rapport post-routage du profil

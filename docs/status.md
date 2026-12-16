@@ -35,7 +35,28 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 - Le client écarte les réponses horaires dont la date de référence est postérieure à T3. La sélection et l’état publié prennent en compte le signe du délai racine.
 - La validation interne des extensions sans CMAC et la séparation de deux associations configurées sur le même point UDP restent à traiter. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
 - Le profil scindé a été placé, routé et chargé en SRAM sur l'Arty A7-100T. Les marges dépendent de l’image, du profil d’instrumentation et des contraintes. Voir [les rapports Vivado](timing.md) et [la mise en service](bringup-debug.md).
-- Pour l’image contenant les corrections du délai racine et de l’heure de référence, TxHDL a généré le Verilog du profil français avec 1 024 clés de test. La tentative de placement-routage s’est arrêtée au démarrage de Vivado 2026.1 sur une erreur de licence. Cette image attend la validation du budget de hold de 50 ps et le chargement JTAG.
+
+## Image des corrections RFC
+
+Vivado 2026.1 a placé et routé le commit `3ab7015` pour l’Arty A7-100T,
+avec quatre amonts français, 1 024 clés de test et l’instrumentation de charge.
+Le flux applique 50 ps d’incertitude de hold aux trois horloges. Le routage
+se termine sans erreur et aucun endpoint interne n’est dépourvu de contrainte.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,395 ns | +27 ps |
+| Réseau, 50 MHz | +2,011 ns | +6 ps |
+| Synchronisation, 25 MHz | +16,913 ns | +44 ps |
+| Ensemble du design, traversées incluses | **+1,064 ns** | **+6 ps** |
+
+L’image utilise 37 998 LUT sur 63 400 (59,93 %), 43 091 bascules
+(33,98 %), 52,5 tuiles BRAM sur 135 et 4 DSP. Le bitstream
+`arty_ntp_load.bit` a été chargé en SRAM par JTAG le 16 décembre 2026.
+La carte a retrouvé la strate 2 après redémarrage. Les échanges classiques
+et xleave ont réussi en IPv4 et en IPv6, sans clé et avec les clés de test
+1 et 1 024. Les rapports et les journaux locaux sont dans
+`out/vivado_rfc_corrections/`.
 
 ## Constats de la rédaction du guide de mise en service (T5.4)
 - **L'asymétrie de latence du PHY est invisible à NTP** : une carte à la fois client et serveur du même hôte ramène l'offset vu par l'hôte à environ 0 quel que soit le biais d'horodatage. Seule la somme des latences RX + TX est observable ; les biais ne peuvent pas être réglés par le seul offset. `docs/bringup.md` §5.3 donne le raisonnement (à confirmer) ; le design n'a pas de sortie PPS.
