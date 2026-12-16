@@ -1,10 +1,12 @@
 # Régressions NTP par RFC
 
+La [feuille de route des fonctionnalités](feature-roadmap.md#combien-de-tests-rfc-restent-utiles) estime les scénarios restants pour le profil actuel et pour les fonctions à venir.
+
 Les tests Rust dont le nom commence par `rfc<numéro>_s<section>_` ou `rfc<numéro>_a<annexe>_` vérifient le modèle matériel en simulation. Les entrées réseau et les horloges sont synthétiques. Les scénarios couvrent le profil client et serveur du FPGA. Ils ne constituent pas une certification complète de conformité.
 
 ## Relancer les contrôles
 
-La commande depuis la racine du dépôt sélectionne les 200 cas actifs NTP, CMAC, RefID et transport associé. Les trois tests RFC 1071 s’exécutent dans le banc `csum` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
+La commande depuis la racine du dépôt sélectionne les 202 cas actifs NTP, CMAC, RefID et transport associé. Les trois tests RFC 1071 s’exécutent dans le banc `csum` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
 
 ```sh
 cargo test --release -p ntp_fpga --test clock_filter --test client_sync --test ntp_client --test ntp_server --test ntp_server_native32 --test selection --test servo --test sync_state --test top_split32 --no-fail-fast -- rfc
@@ -53,23 +55,23 @@ Le [banc Rust](../rtl/tests/csum.rs) vérifie que les sommes partielles se recom
 
 | Exigence ou comportement à vérifier | Précondition | Preuve attendue |
 |---|---|---|
-| [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4), port source du client amont | Allocation et suivi des ports dans le client FPGA | Capturer le port choisi pour chaque association. Tester aussi deux associations vers la même adresse avec des ports locaux distincts et vérifier que réponses et KoD agissent uniquement sur le sondage correspondant. |
+| [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4), port source du client amont | Le profil français natif alloue déjà les ports par association | Vérifier aussi que les KoD reçus sur un port incorrect laissent les intervalles de sondage inchangés. |
 | [RFC 9769 §2](https://www.rfc-editor.org/rfc/rfc9769.html#section-2), mode entrelacé du client | Calcul et stockage des mesures entrelacées côté client | Enchaîner une réponse classique, une réponse entrelacée, une perte et un repli. Vérifier T1 à T4 contre une horloge et des temps de transit indépendants. |
-| [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) et [RFC 8573 §3](https://www.rfc-editor.org/rfc/rfc8573.html#section-3), extensions et MAC | Analyse des champs et authentification sur la longueur mise en œuvre | Rejouer les longueurs et fins ambiguës de la matrice. Vérifier le traitement d’une extension inconnue valide, d’une troncature et d’une modification dans les octets couverts par le MAC. |
+| [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) et [RFC 8573 §3](https://www.rfc-editor.org/rfc/rfc8573.html#section-3), extensions avec CMAC | Prise en charge du MAC après une chaîne de champs | Vérifier les limites de champs, la troncature du MAC et le rejet après modification du premier octet couvert par le MAC. |
 | [RFC 5905 §7.3](https://www.rfc-editor.org/rfc/rfc5905.html#section-7.3), seconde intercalaire | Gestion du calendrier des secondes intercalaires. Le [banc d’état](../rtl/tests/sync_state.rs) observe LI 0 avec une source sélectionnée qui annonce LI 1 ou LI 2, puis LI 3 à la perte de synchronisation. Le [banc MII](../rtl/tests/support/ntp_rfc_wire.rs) confirme que les clients IPv4 et IPv6 reçoivent LI 0 en strate 2 pendant les deux annonces amont. | Vérifier les annonces LI 1 et LI 2, le passage de la frontière temporelle, puis l’effacement de l’annonce. |
 | [RFC 7821 §3.2.2](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.2.2), émission facultative du complément UDP | Insertion et mise à jour de l’extension à l’émission dans le profil sans clé | Capturer le T3 et le SFD, recalculer la somme UDP sur la trame finale et vérifier le champ de complément. Faire le même échange signé pour vérifier l’absence de cette extension. |
 
 ## Extensions, authentification et ports UDP
 
-Le [banc client](../rtl/tests/support/ntp_rfc_client.rs) utilise les tailles de la [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) pour remplir un paquet IP de 1 500 octets. La charge UDP vaut 1 472 octets en IPv4 et 1 452 en IPv6. Le test compare un champ unique et une chaîne de champs courts. Les clients 8 et 32 bits doivent attendre la fin du datagramme et rejeter une erreur UDP tardive. Le serveur renvoie 48 octets, même en cas de limitation. Le profil sans clé ignore les données suivant l’en-tête et ne valide pas la structure interne de chaque extension.
+Le [banc client](../rtl/tests/support/ntp_rfc_client.rs) utilise les tailles de la [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) pour remplir un paquet IP de 1 500 octets. La charge UDP vaut 1 472 octets en IPv4 et 1 452 en IPv6. Le test compare un champ unique et une chaîne de champs courts. Les clients 8 et 32 bits doivent attendre la fin du datagramme et rejeter une erreur UDP tardive. Le serveur renvoie 48 octets, même en cas de limitation. Le chemin 32 bits sans clé valide les limites de chaque champ d’extension. La variante historique 8 bits traite encore le suffixe comme opaque.
 
 Le [banc MII](../rtl/tests/support/ntp_rfc_wire.rs) vérifie séparément le profil à clé partagée. Il n’accepte que 48 octets d’en-tête, 4 octets d’identifiant et 16 octets de signature. Une réponse de 48 à 67 octets, un crypto-NAK au sens de la [RFC 5905 §9.2](https://www.rfc-editor.org/rfc/rfc5905.html#section-9.2), une extension absente du calcul de signature ou des données après le MAC ne doivent produire aucune mesure ni appliquer un KoD. Une réponse valide doit encore pouvoir clore le même sondage.
 
-La [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4) recommande la randomisation du port source côté client. Le [serveur 32 bits](../rtl/tests/ntp_server_native32.rs) est testé face à ces clients sur tous les ports UDP pour chaque famille IP. Changer de port conserve le quota de la source. Une réponse RATE doit revenir sur le port de la requête concernée. Le client amont du FPGA conserve son port fixe 123.
+La [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4) recommande la randomisation du port source côté client. Le [serveur 32 bits](../rtl/tests/ntp_server_native32.rs) est testé face à ces clients sur tous les ports UDP pour chaque famille IP. Changer de port conserve le quota de la source. Une réponse RATE doit revenir sur le port de la requête concernée. Le profil français scindé alloue un port local dans 49152–65535 à chaque association amont et le conserve entre sondages. Les quatre slots occupent des sous-ensembles disjoints de la plage.
 
 ## Périmètre des RFC
 
-L’inventaire contient 203 tests Rust nommés par RFC. La commande principale en sélectionne 200. Le banc `csum` contient les trois autres. Un test paramétré compte une fois, même lorsqu’il exécute plusieurs milliers d’échanges.
+L’inventaire contient 205 tests Rust nommés par RFC. La commande principale en sélectionne 202. Le banc `csum` contient les trois autres. Un test paramétré compte une fois, même lorsqu’il exécute plusieurs milliers d’échanges.
 
 | RFC | Tests nommés |
 |---|---:|
@@ -85,7 +87,7 @@ L’inventaire contient 203 tests Rust nommés par RFC. La commande principale e
 | 8200 | 3 |
 | 8573 | 7 |
 | 8633 | 15 |
-| 9109 | 5 |
+| 9109 | 7 |
 | 9748 | 3 |
 | 9769 | 22 |
 
@@ -97,9 +99,9 @@ L’inventaire contient 203 tests Rust nommés par RFC. La commande principale e
 | 4493 / 8573 | Calcul AES-CMAC et authentification NTP par clé prépartagée | La production calcule le CMAC sur l’en-tête fixe de 48 octets. Les messages NTP authentifiés avec extensions exigeraient de traiter une taille variable. |
 | 7821 §3.2.4 et annexe A | Le [banc MII sans clé](../rtl/tests/support/ntp_rfc_wire.rs) vérifie que le client accepte un T3 compensé et que le serveur renvoie un T1 compensé dans le champ Origine, en IPv4 et en IPv6. Une modification sans compensation laisse le sondage ou le quota intact. | La compensation est appliquée par le banc. L’émission de l’extension par le FPGA reste hors du profil implémenté. [RFC 7821 §3.2.4](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.2.4) et [annexe A](https://www.rfc-editor.org/rfc/rfc7821.html#appendix-A) |
 | 7821 §3.4 | Le [client MII avec CMAC](../rtl/tests/support/ntp_rfc_auth.rs) écarte les réponses horaires et les KoD qui embarquent un complément avant ou après le MAC. Le sondage reste ouvert pour une réponse signée sans extension. | La vérification décrit le profil à en-tête fixe. [RFC 7821 §3.4](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.4) |
-| 7822 | Réception et vidage des extensions inconnues sans clé jusqu’à la MTU | Le profil sans clé traite la suite de l’en-tête comme des octets opaques. Il ne valide pas chaque longueur de champ et le profil signé ne traite pas les extensions. |
+| 7822 | Validation native des champs sans MAC jusqu’à la MTU | Le chemin historique 8 bits garde le suffixe opaque. Le profil serveur mixte conserve ses formats fixes. |
 | 8633 | Redondance et divergences d’amonts, limitation et KoD, isolement des modes de contrôle | Politique d’exploitation, surveillance, règles externes d’accès et cohérence de la politique de seconde intercalaire entre serveurs |
-| 9109 | Réponses aux clients utilisant des ports source dynamiques | Le client amont utilise le port UDP 123. Les tests de compatibilité côté serveur n’exercent pas la randomisation côté client FPGA. |
+| 9109 | Ports dynamiques côté serveur et allocation par association côté client natif | La randomisation est activée dans le profil français scindé. Les autres profils conservent leur configuration existante. |
 | 9748 §§4.1–4.3 | Un RefID expérimental de strate 1 reste exploitable lorsque ses octets coïncident avec l’adresse locale. Les mêmes octets en strate 2 déclenchent la protection contre les boucles. Le client conserve sa cadence et reprend après chacun des 109 KoD expérimentaux par famille IP. Le serveur sans CMAC répond aux 4 096 types d’extension privés ou expérimentaux dans les deux familles IP. | La procédure d’attribution et la gestion du registre relèvent de l’IANA. [RFC 9748 §§4.1–4.3](https://www.rfc-editor.org/rfc/rfc9748.html#section-4.1) |
 | 9769 | Serveur en mode entrelacé, repli classique, pertes, cache, changement de port et horodatages MII | Le client amont utilise le mode classique. Les modes entrelacés symétrique et diffusion sont absents. |
 | 8200 §8.1 | Checksum UDP obligatoire sur les réponses amont et les requêtes NTP signées en IPv6 | Le banc couvre la réception UDP NTP sans encapsulation de tunnel. |
@@ -120,18 +122,19 @@ Le [jeu de 23 suffixes](../rtl/tests/support/ntp_extension_tails.rs) comprend un
 
 | Profil testé en IPv4 et IPv6 | Comportement observé avec checksum UDP valide |
 |---|---|
-| Client amont sans clé, en 8 bits, 32 bits et 32 bits avec T1 confirmé | Accepte les 23 suffixes. La mesure provient de l’en-tête fixe. |
-| Serveur natif 32 bits avec CMAC désactivé | Répond aux 23 suffixes avec un en-tête NTP de 48 octets. |
+| Client amont sans clé, en 8 bits | Accepte les 23 suffixes. La mesure provient de l’en-tête fixe. |
+| Client amont natif 32 bits sans clé | Accepte les chaînes bien formées et laisse le sondage ouvert si l’extension est invalide. |
+| Serveur natif 32 bits avec CMAC désactivé | Répond avec un en-tête de 48 octets lorsque les champs sont bien formés. Les requêtes mal formées préservent le quota. |
 | Serveur mixte avec AES-CMAC activé, requêtes sans clé | Écarte les 23 suffixes sans réponse et conserve le quota pour les requêtes suivantes. |
 
-Une erreur UDP sur le dernier mot suffit à faire rejeter les mêmes datagrammes par le client et le serveur sans clé. Le client accepte ensuite la réponse valide au sondage en cours. Ces tests décrivent les profils existants et laissent les choix de validation pour une passe ultérieure.
+Une erreur UDP sur le dernier mot suffit à faire rejeter les mêmes datagrammes par le client et le serveur sans clé. Le client accepte ensuite la réponse valide au sondage en cours. La validation structurelle concerne le chemin natif 32 bits sans clé.
 
 | Règle de la [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) | Preuve et limite actuelle |
 |---|---|
-| Format de champ et politique en présence d’un type inconnu | Les vecteurs couvrent les types inconnus et les longueurs incohérentes. Les profils sans clé ignorent le suffixe entier, tandis que le serveur mixte le rejette. La validation des limites de chaque champ reste ouverte. |
+| Format de champ et politique en présence d’un type inconnu | Les vecteurs couvrent les types inconnus et les longueurs incohérentes. Le chemin natif sans clé vérifie les limites, puis ignore le contenu des types inconnus. Le serveur mixte rejette les extensions dans son profil à en-tête fixe. |
 | §7.5.1.1 et §7.5.1.2, extensions avec MAC et compatibilité des algorithmes | Le banc CMAC envoie des chaînes signées correctement et constate leur rejet par le profil fixe. La reconnaissance de plusieurs types ayant chacun des exigences de MAC et la vérification de leur compatibilité restent ouvertes. |
 | §7.5.1.3, MAC sans extension | Le profil CMAC exerce 20 octets, identifiant inclus, et rejette les longueurs inattendues. La négociation d’un MAC plus long reste hors du profil implémenté. |
-| §7.5.1.4, extensions sans MAC | Vecteurs aux seuils de 16 octets pour un champ intermédiaire et 28 pour le dernier. Le banc observe encore la même acceptation sans clé pour les chaînes valides et mal formées. |
+| §7.5.1.4, extensions sans MAC | Vecteurs aux seuils de 16 octets pour un champ intermédiaire et 28 pour le dernier. Le chemin natif rejette les chaînes mal formées selon ces seuils. |
 
 Le même balayage montre qu’un KoD `RATE` dont l’origine ou le checksum est incorrect laisse le sondage ouvert. Le `RATE` valide applique ensuite un seul recul. Un faux en-tête `DENY` placé dans un champ inconnu laisse la mesure et la cadence de rafale intactes. Côté serveur sans CMAC, les paquets opaques admis consomment le quota normal de leur adresse IP, même avec un port source différent à chaque requête. Le banc vérifie `RATE` avec le port et l’origine de chaque requête, puis le rejet silencieux lorsque les KoD sont désactivés.
 

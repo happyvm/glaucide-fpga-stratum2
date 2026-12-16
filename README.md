@@ -24,7 +24,8 @@ Il nécessite trois sources concordantes au démarrage.
 | Mise en service sur Arty A7-100T | Chargement JTAG volatil et essais sur le banc. Voir [la procédure et les mesures](docs/bringup-debug.md). |
 
 Le profil réseau natif 32 bits propose un serveur classique et xleave, avec coexistence des clients
-sans clé et AES-CMAC. Le client amont utilise le mode classique et un port UDP fixe. L’image de
+sans clé et AES-CMAC. Le client amont utilise le mode classique. Le profil français scindé alloue
+un port UDP dynamique par association. L’image de
 diagnostic propose des compteurs UART. La configuration réseau est statique. NTS, les modes
 symétrique, diffusion et contrôle, ainsi que l’annonce des secondes intercalaires restent
 hors du profil implémenté. Voir [l’état du projet](docs/status.md) et
@@ -123,7 +124,8 @@ Cargo sert à simuler et à générer le Verilog. TxHDL amont utilise Bazel ; ce
 | [docs/bringup.md](docs/bringup.md) | mise en service sur la carte, vérifications fonctionnelles, mesures, tableau de résultats |
 | [docs/status.md](docs/status.md) | état, chiffres mesurés en simulation, limites, reste à faire |
 | [docs/architecture.md](docs/architecture.md) | objectif, chaîne de données, décisions (statique, sans DHCP) |
-| [docs/roadmap.md](docs/roadmap.md) | tâches par agent et leur état |
+| [docs/feature-roadmap.md](docs/feature-roadmap.md) | fonctionnalités à développer et estimation des tests RFC restants |
+| [docs/roadmap.md](docs/roadmap.md) | découpage historique des tâches |
 | [docs/formal.md](docs/formal.md), [docs/formal-report.md](docs/formal-report.md) | méthode et suivi des preuves formelles |
 | [docs/research-network.md](docs/research-network.md) | idées adaptées de Forencich, Netnod et Taxi, et pistes de réduction des métadonnées |
 | [docs/reports/split32/README.md](docs/reports/split32/README.md) | mesures du cœur NTP32 et des domaines 100/50/25 MHz |

@@ -112,7 +112,8 @@ pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, 
     pub ip4: Reg<Bit, S>,
     pub ip6: Reg<Bit, S>,
     pub udp: Reg<Bit, S>,
-    pub ntp_port: Reg<Bit, S>,
+    pub ntp_source: Reg<Bit, S>,
+    pub ntp_destination: Reg<Bit, S>,
     pub dst_fold: Reg<U<16>, S>,
     pub signed_reply: Reg<Bit, S>,
     pub reply_slot: Reg<U<11>, S>,
@@ -198,7 +199,8 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
             ip4: Reg::default(),
             ip6: Reg::default(),
             udp: Reg::default(),
-            ntp_port: Reg::default(),
+            ntp_source: Reg::default(),
+            ntp_destination: Reg::default(),
             dst_fold: Reg::default(),
             signed_reply: Reg::default(),
             reply_slot: Reg::default(),
@@ -314,7 +316,9 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                     let cookie_hi = Bit::from(pos == first);
                     let cookie_mid = Bit::from(pos == first + 1u8);
                     let cookie_lo = Bit::from(pos == first + 2u8);
-                    let ntp = self.udp.get() & self.ntp_port.get() & (client | self.ntp_reply.get())
+                    let ntp = self.udp.get()
+                        & ((client & self.ntp_destination.get())
+                            | (self.ntp_reply.get() & self.ntp_source.get()))
                         & Bit::from(pos > first + 2u8);
                     // IP destination starts at byte 30 (v4) or 38 (v6).
                     let addr_first = (ip4 & Bit::from(pos == 7u8)) | (ip6 & Bit::from(pos == 9u8));
@@ -472,10 +476,13 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                         tagged & wr & addr_first ? dst_fold: lo,
                         tagged & wr & addr_mid ? dst_fold: fold ^ hi ^ lo,
                         tagged & wr & addr_end ? {
-                            ntp_port: Bit::from(lo == 123u16),
+                            ntp_source: Bit::from(lo == 123u16),
                             reply_slot: plain_slot(fold ^ hi, ip6),
                         },
-                        tagged & wr & length_word ? signed_reply: Bit::from(lo == 76u16),
+                        tagged & wr & length_word ? {
+                            ntp_destination: Bit::from(hi == 123u16),
+                            signed_reply: Bit::from(lo == 76u16),
+                        },
                         tagged & wr & id_word & self.signed_reply.get() & self.ntp_reply.get() ?
                             reply_slot: key_slot.zext::<11>() | U::<11>::from(1024u16),
                         tagged & wr & ((ip4 & Bit::from(pos == 10u8)) | (ip6 & Bit::from(pos == 15u8))) ?
@@ -492,7 +499,8 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                         },
                         tagged & (commit | rewind) ? {
                             word_pos: 0, ip4: Bit::Zero, ip6: Bit::Zero,
-                            udp: Bit::Zero, ntp_port: Bit::Zero, ntp_request: Bit::Zero, ntp_reply: Bit::Zero,
+                            udp: Bit::Zero, ntp_source: Bit::Zero, ntp_destination: Bit::Zero,
+                            ntp_request: Bit::Zero, ntp_reply: Bit::Zero,
                         },
                         tagged & (ok_e | bad_e) ? cookie_rd: cookie_rd + 1u8,
                         ok_e ? { pend: Bit::One, stamp: capv, completed_cookie: self.cookie_head.get() },

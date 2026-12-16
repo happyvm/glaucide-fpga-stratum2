@@ -10,7 +10,7 @@ const NOW: u64 = 0x12345678_90000000;
 const LAT: u64 = 1000;
 
 #[test]
-fn rfc7822_s3_plain_server_charges_opaque_tails_to_the_normal_quota() {
+fn rfc7822_s3_plain_server_charges_only_valid_tails_to_the_normal_quota() {
     for family in 0..2 {
         let inputs: Vec<_> = ntp_extension_tails::cases()
             .into_iter()
@@ -29,7 +29,7 @@ fn rfc7822_s3_plain_server_charges_opaque_tails_to_the_normal_quota() {
         // The helper verifies the KoD reference ID, request Origin and port.
         assert_eq!(
             exercise(inputs.clone(), limit, true, SECRET).len(),
-            inputs.len() / 2
+            inputs.iter().filter(|r| !r.err && ntp_extension_tails::valid(&r.bytes[48..])).count()
         );
         assert_eq!(
             exercise_policy(inputs, limit, true, SECRET, false).len(),
@@ -91,7 +91,7 @@ fn rfc9748_s4_3_private_extension_types_are_opaque_to_plain_time_service() {
 }
 
 #[test]
-fn rfc7822_s3_current_plain_server_answers_malformed_and_ambiguous_tails() {
+fn rfc7822_s3_plain_server_rejects_malformed_and_ambiguous_tails() {
     for family in 0..2 {
         let inputs = ntp_extension_tails::cases()
             .into_iter()
@@ -104,7 +104,7 @@ fn rfc7822_s3_current_plain_server_answers_malformed_and_ambiguous_tails() {
                 [bad, valid]
             })
             .collect::<Vec<_>>();
-        let expected = inputs.len() / 2;
+        let expected = inputs.iter().filter(|r| !r.err && ntp_extension_tails::valid(&r.bytes[48..])).count();
         // The helper checks the full reply and the exact 48-byte size.
         assert_eq!(exercise(inputs, 0, true, SECRET).len(), expected);
     }
@@ -243,6 +243,7 @@ fn exercise_with_status(
     for r in &requests {
         let b0 = r.bytes[0];
         let valid = r.bytes.len() >= 48
+            && ntp_extension_tails::valid(&r.bytes[48..])
             && !r.err
             && (b0 & 7) == 3
             && [3, 4].contains(&((b0 >> 3) & 7))
@@ -644,11 +645,15 @@ fn inactive_source_recovers_quota_when_the_same_low_seconds_recur() {
 #[test]
 fn extended_payload_keeps_original_nonce_and_checks_final_error() {
     let mut packets = Vec::new();
-    for extra in [1, 2, 3, 4, 16, 255, 1400] {
+    for extra in [1, 2, 3, 4, 16, 28, 255, 1400] {
         for err in [false, true] {
             for _ in 0..2 {
                 let mut r = req(packets.len());
                 r.bytes.resize(48 + extra, 0xa5);
+                if matches!(extra, 28 | 1400) {
+                    r.bytes[48..50].copy_from_slice(&[0xf9, 0]);
+                    r.bytes[50..52].copy_from_slice(&(extra as u16).to_be_bytes());
+                }
                 r.err = err;
                 packets.push(r);
             }
@@ -656,7 +661,7 @@ fn extended_payload_keeps_original_nonce_and_checks_final_error() {
     }
     // Both families, all four final keep masks. Even a late error after
     // the 48-byte header suppresses the entire reply, including metadata.
-    assert_eq!(exercise(packets, 0, true, SECRET).len(), 14);
+    assert_eq!(exercise(packets, 0, true, SECRET).len(), 4);
 }
 
 #[test]

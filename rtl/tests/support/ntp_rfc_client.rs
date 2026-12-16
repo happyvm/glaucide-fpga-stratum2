@@ -828,6 +828,7 @@ mod ntp_extension_tails {
 fn check_opaque_reply_tails<const WIDE: bool, const TAGGED: bool>() {
     for v6 in [false, true] {
         for (case, tail) in ntp_extension_tails::cases() {
+            let accepted = !WIDE || ntp_extension_tails::valid(&tail);
             let peer = if v6 { PEER6 } else { PEER4 as u128 };
             let mut b = bench_profile::<WIDE, TAGGED>();
             b.slot(0, peer, v6, true);
@@ -843,6 +844,11 @@ fn check_opaque_reply_tails<const WIDE: bool, const TAGGED: bool>() {
             b.feed(bad);
             assert!(b.samples_got.is_empty() && b.misses.is_empty(), "{case}");
             b.feed(reply.clone());
+            if !accepted {
+                assert!(b.samples_got.is_empty() && b.misses.is_empty(), "{case}");
+                reply.pay.truncate(48);
+                b.feed(reply.clone());
+            }
             assert_eq!(b.samples_got.len(), 1, "{case}, IPv6={v6}");
             check_good(&b.samples_got[0].0, &with_t1(&request, T0), &reply, 0);
         }
@@ -850,7 +856,7 @@ fn check_opaque_reply_tails<const WIDE: bool, const TAGGED: bool>() {
 }
 
 #[test]
-fn rfc7822_s3_current_unsigned_clients_accept_malformed_and_ambiguous_tails() {
+fn rfc7822_s3_unsigned_native_client_validates_each_field_and_can_recover() {
     check_opaque_reply_tails::<false, false>();
     check_opaque_reply_tails::<true, false>();
     check_opaque_reply_tails::<true, true>();
@@ -859,6 +865,7 @@ fn rfc7822_s3_current_unsigned_clients_accept_malformed_and_ambiguous_tails() {
 fn check_kiss_tail_matrix<const WIDE: bool, const TAGGED: bool>() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for (case, tail) in ntp_extension_tails::cases() {
+            let accepted = !WIDE || ntp_extension_tails::valid(&tail);
             let mut bench = bench_profile::<WIDE, TAGGED>();
             bench.poll.set(U::from(4u8));
             bench.slot(0, peer, v6, true);
@@ -879,7 +886,12 @@ fn check_kiss_tail_matrix<const WIDE: bool, const TAGGED: bool>() {
                 bench.samples_got.is_empty() && bench.misses.is_empty(),
                 "{case}"
             );
-            bench.feed(kiss);
+            bench.feed(kiss.clone());
+            if !accepted {
+                assert!(bench.samples_got.is_empty() && bench.misses.is_empty(), "{case}");
+                kiss.pay.truncate(48);
+                bench.feed(kiss);
+            }
             assert!(bench.samples_got.is_empty(), "{case}");
             assert_eq!(bench.misses.len(), 1, "{case}");
             expect_next_poll(&mut bench, 32 * SEC);

@@ -410,6 +410,8 @@ def gen_cases(seed=0x5EED, n=400):
         ext = b""
         if rng.random() < 0.1:
             ext = bytes(rng.randrange(256) for _ in range(rng.choice([4, 20, 68])))
+            size = max(28, len(ext))
+            ext = struct.pack(">HH", 0xf900, size) + ext[4:].ljust(size - 4, b"\0")
         ref_id = rng.randrange(1 << 32)
         if stratum == 0:
             ref_id = rng2.choice([KOD_RATE, KOD_DENY, KOD_RSTR, ref_id])

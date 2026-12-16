@@ -1003,6 +1003,69 @@ fn rfc5905_s9_1_empty_payload_and_wrong_destination_port_cannot_close_a_poll() {
     check_plain_upstream_wire_validation::<CliCfg6>(true);
 }
 
+fn check_random_upstream_port<C: ConfigSet + 'static>(v6: bool) {
+    let mut board = pins::<C, WarpClock<A_PINS>>();
+    let poll = next_upstream_poll(&mut board, v6, 60_000);
+    let Kind::Req(_, nonce) = kind(&poll.bytes) else { unreachable!() };
+    let udp = if v6 { 54 } else { 34 };
+    let port = u16::from_be_bytes(poll.bytes[udp..udp + 2].try_into().unwrap());
+    assert!((49152..=65535).contains(&port));
+    assert_eq!(&poll.bytes[udp + 2..udp + 4], &123u16.to_be_bytes());
+    let t = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let good = build_reply(1, reference, nonce, t, t + 1);
+    let good = if C::CMAC_KEY_ID == 0 { good } else { signed_request(&good, C::CMAC_KEY_ID, C::CMAC_KEY) };
+    let frame = |dst, packet: &[u8]| {
+        if v6 {
+            udp6_frame(MAC, UP6_MAC, UP6, LL, 123, dst, packet)
+        } else {
+            udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, dst, packet)
+        }
+    };
+    let slot = usize::from(v6);
+    for wrong in [123, port ^ 4] {
+        board.send(&frame(wrong, &good), 12);
+        assert!(board.run(850).is_empty());
+        assert!(board.p.out(slot), "reply on incorrect UDP port {wrong}");
+    }
+    board.send(&frame(port, &good), 12);
+    assert!(board.run(2000).is_empty());
+    assert!(!board.p.out(slot));
+    check_upstream_sample(&board.p, v6, reference);
+    let next = next_upstream_poll(&mut board, v6, 60_000);
+    assert_eq!(&next.bytes[udp..udp + 2], &port.to_be_bytes());
+}
+
+#[test]
+fn rfc9109_s4_native_upstream_reuses_only_its_allocated_port() {
+    check_random_upstream_port::<CliCfg4<4, 0, 0, true>>(false);
+    check_random_upstream_port::<CliCfg6<true>>(true);
+    check_random_upstream_port::<CliCfg4<4, CMAC_KEY, CMAC_ID, true>>(false);
+}
+
+#[test]
+fn rfc9109_s4_distinct_ports_demultiplex_two_polls_to_the_same_upstream() {
+    let mut board = pins::<CliCfg4<4, 0, 0, true, true>, WarpClock<A_PINS>>();
+    let polls = [
+        next_upstream_poll(&mut board, false, 60_000),
+        next_upstream_poll(&mut board, false, 60_000),
+    ];
+    let ports = polls.each_ref().map(|p| u16::from_be_bytes(p.bytes[34..36].try_into().unwrap()));
+    assert_eq!(ports.map(|p| p & 3), [0, 1]);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let frame = |port, payload: &[u8]| udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, port, payload);
+    let Kind::Req(false, nonce) = kind(&polls[1].bytes) else { unreachable!() };
+    let t = board.up_time(polls[1].sfd_tick, 0);
+    let reply = build_reply(1, reference, nonce, t, t + 1);
+    board.send(&frame(ports[0], &reply), 12);
+    assert!(board.run(850).is_empty());
+    assert!(board.p.out(0) && board.p.out(1));
+    board.send(&frame(ports[1], &reply), 12);
+    assert!(board.run(1500).is_empty());
+    assert!(board.p.out(0) && !board.p.out(1));
+    assert_eq!(board.p.rid1.get().raw(), u128::from(reference));
+}
+
 fn check_upstream_zero_udp_checksum<C: ConfigSet + 'static>(v6: bool) {
     let mut board = pins::<C, WarpClock<1_000>>();
     let poll = next_upstream_poll(&mut board, v6, 60_000);

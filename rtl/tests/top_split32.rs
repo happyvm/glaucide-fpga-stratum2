@@ -206,7 +206,7 @@ impl ConfigSet for Signed6 {
     const GATEWAY_IP6: u128 = CliCfg::GATEWAY_IP6;
     const LOCAL_GUA: u128 = CliCfg::LOCAL_GUA;
     const GUA_ENABLED: bool = CliCfg::GUA_ENABLED;
-    const UPSTREAM: [(bool, u128, bool); 4] = CliCfg6::UPSTREAM;
+    const UPSTREAM: [(bool, u128, bool); 4] = CliCfg6::<false>::UPSTREAM;
     const POLL_LOG2: u8 = CliCfg::POLL_LOG2;
     const PRECISION_LOG2: i8 = CliCfg::PRECISION_LOG2;
     const RATE_LIMIT_PER_S: u16 = CliCfg::RATE_LIMIT_PER_S;

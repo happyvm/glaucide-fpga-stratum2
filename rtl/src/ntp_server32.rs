@@ -73,6 +73,9 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     pub rr: Reg<Bit>,
     /// Payload bytes taken, saturating at the maximum length.
     pub pos: Reg<U<7>>,
+    pub ext_left: Reg<U<14>>,
+    pub ext_short: Reg<Bit>,
+    pub ext_bad: Reg<Bit>,
     /// Byte 0 says Mode 3 and VN 3 or 4.
     pub ok0: Reg<Bit>,
     pub vn: Reg<U<3>>,
@@ -214,6 +217,9 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             sel6: Default::default(),
             rr: Default::default(),
             pos: Default::default(),
+            ext_left: Default::default(),
+            ext_short: Default::default(),
+            ext_bad: Default::default(),
             ok0: Default::default(),
             vn: Default::default(),
             poll: Default::default(),
@@ -445,7 +451,16 @@ impl<C: ConfigSet, const XL: bool>
             let keep = mux(sel6, b6.keep, b4.keep);
             let count = word_bytes(keep).zext::<7>();
             let full_word = Bit::from(keep == 15u8) & !err;
-            let rx_valid = self.ok0.get() & Bit::from(pos + count >= 48u8) & !err;
+            let extension = Bit::from(pos >= 48u8);
+            let ext = super::ntp_types::unsigned_extension_word(
+                self.ext_left.get(), self.ext_short.get(), self.ext_bad.get(), data, keep,
+            );
+            let ext_left = ext.slice::<0, 14>();
+            let ext_short = ext.bit(14);
+            let ext_bad = ext.bit(15);
+            let ext_ok = Bit::from(ext_left == 0u8) & !ext_short & !ext_bad;
+            let rx_valid = self.ok0.get() & Bit::from(pos + count >= 48u8) & !err
+                & (auth | !extension | ext_ok);
             let wire_id = self.wire_id.get();
             let raw_key = self.key_read.get();
             let plain = !auth | (full_word & !self.bad_word.get() & Bit::from(pos == 44u8));
@@ -760,6 +775,7 @@ impl<C: ConfigSet, const XL: bool>
                     sel6: pick6,
                     rr: pick6,
                     pos: U::<7>::from(0u8),
+                    ext_left: U::<14>::from(0u8), ext_short: Bit::Zero, ext_bad: Bit::Zero,
                     bad_word: Bit::Zero,
                     signed: Bit::Zero,
                     ok0: Bit::Zero,
@@ -787,6 +803,7 @@ impl<C: ConfigSet, const XL: bool>
                 },
                 take & Bit::from(pos < max_length) ?
                     pos: mux(Bit::from(pos + count > max_length), max_length, pos + count),
+                take & extension & !auth ? { ext_left: ext_left, ext_short: ext_short, ext_bad: ext_bad },
                 take_auth & !full_word ? bad_word: Bit::One,
                 take_auth & Bit::from(pos < 16u8) ? cmac_a: a.concat::<32, 128>(data),
                 take_auth & Bit::from(pos >= 16u8) & Bit::from(pos < 32u8) ?

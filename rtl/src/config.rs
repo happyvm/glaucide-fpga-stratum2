@@ -92,6 +92,8 @@ use std::marker::PhantomData;
 
 /// The configuration of one build: every constant the design reads.
 pub trait ConfigSet {
+    /// Use a distinct ephemeral port for each native upstream association.
+    const RANDOMIZE_UPSTREAM_PORT: bool = false;
     /// NTP symmetric authentication for the native client. Zero disables it.
     const CMAC_KEY_ID: u32 = 0;
     const CMAC_KEY: u128 = 0;
@@ -149,6 +151,7 @@ pub trait ConfigSet {
 /// Keep the board and upstream configuration, with authenticated serving enabled.
 pub struct ServerCmac<C>(PhantomData<C>);
 impl<C: ConfigSet> ConfigSet for ServerCmac<C> {
+    const RANDOMIZE_UPSTREAM_PORT: bool = C::RANDOMIZE_UPSTREAM_PORT;
     const SERVER_CMAC: bool = true;
     const CMAC_KEY_ID: u32 = C::CMAC_KEY_ID;
     const CMAC_KEY: u128 = C::CMAC_KEY;
@@ -227,6 +230,7 @@ impl ConfigSet for BoardAconet {
 #[derive(Default)]
 pub struct BoardFrance;
 impl ConfigSet for BoardFrance {
+    const RANDOMIZE_UPSTREAM_PORT: bool = true;
     const LOCAL_MAC: u64 = BoardAconet::LOCAL_MAC;
     const LOCAL_IP4: u32 = BoardAconet::LOCAL_IP4;
     const GATEWAY_IP4: u32 = BoardAconet::GATEWAY_IP4;

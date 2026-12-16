@@ -51,6 +51,22 @@ pub(crate) fn valid_server_times(t2: U<64>, t3: U<64>, reference: U<64>, last_t3
     Bit::from(t2 != 0u64) & Bit::from(t3 != 0u64) & Bit::from(t3 != last_t3) & reference_ok
 }
 
+/// One word of an unsigned extension chain (RFC 7822 §3). Remaining
+/// counts body words after the header. The last field needs 28 bytes;
+/// earlier fields need 16. The caller bypasses this for the fixed CMAC format.
+#[txhdl::lower]
+pub(crate) fn unsigned_extension_word(
+    remaining: U<14>, short: Bit, bad: Bit, data: U<32>, keep: U<4>,
+) -> U<16> {
+    let header = Bit::from(remaining == 0u8);
+    let words = data.slice::<2, 14>();
+    let invalid_header = Bit::from(data.slice::<0, 2>() != 0u8) | Bit::from(words < 4u8);
+    let left = mux(header, words - 1u8, remaining - 1u8);
+    let next_short = mux(header, Bit::from(words < 7u8), short);
+    let next_bad = bad | Bit::from(keep != 15u8) | (header & invalid_header);
+    left.zext::<16>() | (next_short.zext::<16>() << 14u32) | (next_bad.zext::<16>() << 15u32)
+}
+
 /// Check arrival time even when RX wins arbitration over the timeout scan.
 /// Use T4, never the end of parsing/CMAC verification. A small negative
 /// measurement is not a delay of nearly one era.

@@ -448,7 +448,6 @@ fn gigabit_short_ntp_payloads_do_not_consume_the_next_request() {
             request[ntp] = if id / 4 % 2 == 0 { 0x23 } else { 0x24 };
         } else {
             request[ntp] = if id % 4 == 1 { 0x1b } else { 0x23 };
-            request.extend(std::iter::repeat_n(0x5a, id / 4 % 4));
         }
         giga_update_lengths(request);
         let mut wire = request.clone();
@@ -534,21 +533,27 @@ fn gigabit_ntp_payload_tails_and_ethernet_padding() {
     // Ethernet padding is outside both declared lengths and the UDP checksum.
     let mut requests = giga_requests(&[false, true], 72);
     let mut frames = Vec::new();
+    let mut expected = Vec::new();
     for (id, request) in requests.iter_mut().enumerate() {
         let length_case = id / 2 % 9;
         if length_case == 8 {
             let extra = if id % 2 == 0 { 1424 } else { 1404 };
-            giga_add_payload(request, &vec![0xa7; extra]);
+            let mut field = vec![0xa7; extra];
+            field[..2].copy_from_slice(&[0xf9, 0]);
+            field[2..4].copy_from_slice(&(extra as u16).to_be_bytes());
+            giga_add_payload(request, &field);
             assert_eq!(request.len(), 1514);
             frames.push(with_fcs(request));
+            expected.push(id);
         } else {
             giga_add_payload(request, &vec![0xa7; length_case]);
             let mut padded = request.clone();
             padded.extend(std::iter::repeat_n(0xd3, id / 18));
             frames.push(with_fcs(&padded));
+            if length_case == 0 { expected.push(id); }
         }
     }
-    giga_expect_reply_ids(&requests, frames, (0..requests.len()).collect());
+    giga_expect_reply_ids(&requests, frames, expected);
 }
 
 #[test]
@@ -557,7 +562,9 @@ fn gigabit_rejects_truncated_payloads_and_inconsistent_udp_lengths() {
     let mut requests = giga_requests(&[false, true, true, false], 64);
     let mut frames = Vec::new();
     for (id, request) in requests.iter_mut().enumerate() {
-        giga_add_payload(request, &[0xb3; 17]);
+        let mut field = [0xb3; 28];
+        field[..4].copy_from_slice(&[0xf9, 0, 0, 28]);
+        giga_add_payload(request, &field);
         let mut wire = request.clone();
         let udp = giga_udp_offset(request);
         match id % 8 {
@@ -587,7 +594,9 @@ fn gigabit_distinguishes_computed_zero_udp_checksum_from_absent_checksum() {
     let mut expected = Vec::new();
     for (id, request) in requests.iter_mut().enumerate() {
         let udp = giga_udp_offset(request);
-        giga_add_payload(request, &[0, 0]);
+        let mut field = [0; 28];
+        field[..4].copy_from_slice(&[0xf9, 0, 0, 28]);
+        giga_add_payload(request, &field);
         request[udp + 6..udp + 8].fill(0);
         let correction = !fold(sum16(giga_udp_pseudo(request, udp), &request[udp..]));
         let tail = request.len() - 2;

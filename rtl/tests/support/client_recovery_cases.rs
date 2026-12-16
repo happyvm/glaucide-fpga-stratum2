@@ -124,8 +124,9 @@ fn exercise_v3_extension<C: ConfigSet + 'static>(v6: bool) {
     let stamp = board.up_time(poll.sfd_tick, 0);
     let mut payload = build_reply(2, REF_ID, nonce, stamp, stamp);
     payload[0] = 0x9c; // LI=2, VN=3, mode=4
-                       // One 16-byte extension field, including its type and length.
-    payload.extend_from_slice(&[0x12, 0x34, 0, 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    // A final extension without a MAC occupies at least 28 bytes.
+    payload.extend_from_slice(&[0xf9, 0x34, 0, 28]);
+    payload.resize(76, 0);
     let slot = usize::from(v6);
     let truncated = client_upstream_frame(v6, &payload[..47]);
     let mut corrupt = client_upstream_frame(v6, &payload);

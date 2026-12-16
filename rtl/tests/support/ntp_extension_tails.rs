@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Bytes after the 48-byte header. All cases lack an intentional MAC.
+pub fn valid(mut tail: &[u8]) -> bool {
+    while !tail.is_empty() {
+        let Some(length) = tail.get(2..4) else { return false; };
+        let len = usize::from(u16::from_be_bytes(length.try_into().unwrap()));
+        if len < 16 || len > tail.len() || len % 4 != 0 || (len == tail.len() && len < 28) {
+            return false;
+        }
+        tail = &tail[len..];
+    }
+    true
+}
+
 pub fn cases() -> Vec<(&'static str, Vec<u8>)> {
     let field = |declared: u16, actual: usize| {
         let mut bytes = vec![0xa5; actual];

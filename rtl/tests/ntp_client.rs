@@ -1426,6 +1426,11 @@ fn check_extension_tails<const WIDE: bool>() {
             b.feed(corrupt);
             assert!(b.misses.is_empty() && b.samples_got.is_empty());
             b.feed(good.clone());
+            if WIDE && extra != 0 {
+                assert!(b.misses.is_empty() && b.samples_got.is_empty());
+                good.pay.truncate(48);
+                b.feed(good.clone());
+            }
             assert_eq!(b.samples_got.len(), 1);
             check_good(&b.samples_got[0].0, &poll, &good, 0);
             assert!(b.misses.is_empty());
@@ -2039,6 +2044,11 @@ fn native_replies_check_all_tail_masks_across_the_ntp_era() {
             b.feed(corrupt);
             assert!(b.samples_got.is_empty() && b.misses.is_empty());
             b.feed(reply.clone());
+            if extra != 0 {
+                assert!(b.misses.is_empty() && b.samples_got.is_empty());
+                reply.pay.truncate(48);
+                b.feed(reply.clone());
+            }
             assert_eq!(b.samples_got.len(), 1);
             check_good(&b.samples_got[0].0, &q, &reply, 0);
         }

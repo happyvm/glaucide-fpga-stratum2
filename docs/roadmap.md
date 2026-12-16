@@ -1,5 +1,7 @@
 # Roadmap — découpage pour agents
 
+Ce document conserve le découpage historique. Les priorités actuelles et le volume de tests restant figurent dans [la feuille de route des fonctionnalités](feature-roadmap.md).
+
 Chaque tâche est autonome : un agent peut la prendre avec seulement ce document, `docs/architecture.md` et les contrats de la section « Conventions ».
 
 **Modèle recommandé**

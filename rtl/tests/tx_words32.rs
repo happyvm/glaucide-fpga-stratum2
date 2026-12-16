@@ -60,6 +60,7 @@ fn completion_type_and_cookie_follow_only_successful_frames() {
         let underrun = i == 9 || i == 76;
         let control = i % 11 == 3;
         let kod = !client && i % 7 == 1;
+        let wrong_destination = client && i % 13 == 4;
         let base = if v6 { 62 } else { 42 };
         let signed = i % 8 >= 4;
         let len = if signed { 68 } else { 48 };
@@ -69,14 +70,16 @@ fn completion_type_and_cookie_follow_only_successful_frames() {
             else { 0x0a01_0200 } + i as u128;
         let width = if v6 { 16 } else { 4 };
         frame[base - 8 - width..base - 8].copy_from_slice(&ip.to_be_bytes()[16 - width..]);
-        frame[base - 6..base - 4].copy_from_slice(&76u16.to_be_bytes()); // port, not length
+        let destination_port: u16 = if client && !wrong_destination { 123 } else { 76 };
+        frame[base - 6..base - 4].copy_from_slice(&destination_port.to_be_bytes());
         frame[base - 4..base - 2].copy_from_slice(&((len + 8) as u16).to_be_bytes());
         if signed {
             frame[base + 48..base + 52].copy_from_slice(&key_id.to_be_bytes());
         }
         frame[12..14].copy_from_slice(if v6 { &[0x86, 0xdd] } else { &[8, 0] });
         frame[if v6 { 20 } else { 23 }] = if control { 1 } else { 17 };
-        frame[base - 8..base - 6].copy_from_slice(&123u16.to_be_bytes());
+        let source_port = if client && i % 8 >= 2 { 49152 + i as u16 } else { 123 };
+        frame[base - 8..base - 6].copy_from_slice(&source_port.to_be_bytes());
         frame[base] = if client { 0x23 } else { 0x24 };
         frame[base + 1] = if client || kod { 0 } else { 2 };
         let offset = base + if client { 40 } else { 32 };
@@ -100,7 +103,7 @@ fn completion_type_and_cookie_follow_only_successful_frames() {
                 } else {
                     ntp_fpga::tx_words32::peer_slot(U::new(ip), Bit::from_bool(v6)).raw()
                 };
-                expected.push(if control || kod { (false, 0, 0) } else { (client, cookie, slot) });
+                expected.push(if control || kod || wrong_destination { (false, 0, 0) } else { (client, cookie, slot) });
             }
         }
     }

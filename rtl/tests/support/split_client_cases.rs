@@ -82,8 +82,9 @@ impl ConfigSet for CliCfg {
 /// [`CliCfg`] with the IPv4 upstream only (the synchronisation test: one
 /// peer, no request queued behind another).
 #[derive(Default)]
-struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0>;
-impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID> {
+struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0, const RANDOM: bool = false, const DUPLICATE: bool = false>;
+impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32, const RANDOM: bool, const DUPLICATE: bool> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID, RANDOM, DUPLICATE> {
+    const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
     const CMAC_KEY: u128 = KEY;
     const CMAC_KEY_ID: u32 = ID;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
@@ -95,7 +96,7 @@ impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32> ConfigSet for CliCfg4<
     const GUA_ENABLED: bool = CliCfg::GUA_ENABLED;
     const UPSTREAM: [(bool, u128, bool); 4] = [
         (false, UP4 as u128, true),
-        (false, 0, false),
+        (false, UP4 as u128, DUPLICATE),
         (false, 0, false),
         (false, 0, false),
     ];
@@ -109,8 +110,9 @@ impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32> ConfigSet for CliCfg4<
 
 /// [`CliCfg`] with the IPv6 upstream only (slot 1).
 #[derive(Default)]
-struct CliCfg6;
-impl ConfigSet for CliCfg6 {
+struct CliCfg6<const RANDOM: bool = false>;
+impl<const RANDOM: bool> ConfigSet for CliCfg6<RANDOM> {
+    const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
     const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
     const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;
@@ -487,7 +489,7 @@ fn kind(f: &[u8]) -> Kind {
             u16::from_be_bytes([f[34], f[35]]),
             u16::from_be_bytes([f[36], f[37]]),
         );
-        if p[0] & 7 == 3 && sp == 123 && dp == 123 {
+        if p[0] & 7 == 3 && (sp == 123 || sp >= 49152) && dp == 123 {
             return Kind::Req(false, be64(&p[40..48]));
         }
         if p[0] & 7 == 4 {
@@ -503,7 +505,7 @@ fn kind(f: &[u8]) -> Kind {
             u16::from_be_bytes([f[54], f[55]]),
             u16::from_be_bytes([f[56], f[57]]),
         );
-        if p[0] & 7 == 3 && sp == 123 && dp == 123 {
+        if p[0] & 7 == 3 && (sp == 123 || sp >= 49152) && dp == 123 {
             return Kind::Req(true, be64(&p[40..48]));
         }
         if p[0] & 7 == 4 {
@@ -845,10 +847,12 @@ fn answer_request<F: Future<Output = ()>>(
     let sfd = 2 * (b.n + b.queue.len() as u64 + gap as u64 + 15);
     let t3 = b.up_time(sfd, delta).wrapping_add(proc / 2);
     let p = build_reply(stratum, ref_id, org.unwrap_or(t1), t2, t3);
+    let udp = if v6 { 54 } else { 34 };
+    let local_port = u16::from_be_bytes([f.bytes[udp], f.bytes[udp + 1]]);
     let fr = if v6 {
-        udp6_frame(MAC, UP6_MAC, UP6, LL, 123, 123, &p)
+        udp6_frame(MAC, UP6_MAC, UP6, LL, 123, local_port, &p)
     } else {
-        udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, 123, &p)
+        udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, local_port, &p)
     };
     let s = b.send(&fr, gap);
     assert_eq!(s, sfd);
@@ -1444,7 +1448,8 @@ fn cold_gateway<C: ConfigSet + 'static>(
                 let sfd = 2 * (board.n + board.queue.len() as u64 + 12 + 15);
                 let tx = board.up_time(sfd, delta).wrapping_add(processing / 2);
                 let payload = build_reply(1, u32::from_be_bytes(*b"GPS\0"), origin, rx, tx);
-                let reply = udp4_frame(local_mac, GATEWAY_MAC, ip, local_ip, 123, 123, &payload);
+                let local_port = u16::from_be_bytes([frame.bytes[34], frame.bytes[35]]);
+                let reply = udp4_frame(local_mac, GATEWAY_MAC, ip, local_ip, 123, local_port, &payload);
                 assert_eq!(board.send(&reply, 12), sfd);
             }
             Kind::Reply(false, 2, 0, ref_id) => {

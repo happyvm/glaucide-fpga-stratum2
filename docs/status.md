@@ -17,7 +17,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 | Horloge, config, top | `clock` (`DisciplinedClock`), `config` (statique, sans DHCP), `top`, `top_client`, `ip_arb`, `udp_arb` |
 
 **Vérification**
-- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 203 tests nommés sur 15 RFC. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
+- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 205 tests nommés sur 15 RFC. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Preuves formelles (SymbiYosys) : voir `docs/formal-report.md`.
 - Estimation de ressources : `docs/resources.md` (serveur seul ≈ 31 % des LUT et 12 % des bascules ; carte stratum 2 avec client ≈ 62 % des LUT, 24 % des bascules, 12 DSP).
 
@@ -31,9 +31,9 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 - **Configuration statique uniquement** (pas de DHCP/BOOTP/DHCPv6), adresse IPv6 globale statique, pas de SLAAC.
 - Le profil mixte accepte des clients sans clé et des clients AES-CMAC avec une table de 1 024 clés. Le serveur prend en charge xleave. NTS, le mode entrelacé client, les modes symétrique et diffusion et la propagation de seconde intercalaire restent hors du profil implémenté.
 - Les caches ARP et voisins ne vieillissent pas (`flush` possible).
-- Le client du profil scindé utilise le T1 confirmé au SFD TX. Ses amonts statiques utilisent le port UDP local 123.
+- Le client du profil scindé utilise le T1 confirmé au SFD TX. Le profil français choisit un port local dans la plage dynamique à la première émission de chaque association et le conserve pour les sondages suivants. Le port distant reste 123.
 - Le client écarte les réponses horaires dont la date de référence est postérieure à T3. La sélection et l’état publié prennent en compte le signe du délai racine.
-- La validation interne des extensions sans CMAC et la séparation de deux associations configurées sur le même point UDP restent à traiter. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
+- Le chemin natif 32 bits sans CMAC valide les limites des champs d’extension. Le serveur mixte conserve ses deux formats fixes de 48 et 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
 - Le profil scindé a été placé, routé et chargé en SRAM sur l'Arty A7-100T. Les marges dépendent de l’image, du profil d’instrumentation et des contraintes. Voir [les rapports Vivado](timing.md) et [la mise en service](bringup-debug.md).
 
 ## Image des corrections RFC

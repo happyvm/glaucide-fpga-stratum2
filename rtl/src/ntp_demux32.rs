@@ -21,6 +21,7 @@ pub struct NtpDemux32 {
     pub m_pv: Reg<Bit>,
     pub m_pt: Reg<Bit>,
     pub m_pd: Reg<U<32>>,
+    pub m_ephemeral: Reg<Bit>,
 }
 
 #[lower]
@@ -44,15 +45,17 @@ impl Unit<(Rx<Meta>, Rx<FrameWord32>), (Tx<Meta>, Tx<FrameWord32>, Tx<Meta>, Tx<
             // Decision on the first byte: mode 4 goes to the client pair.
             let is4 =
                 Bit::from(((b.data >> 24u32) & U::<32>::from(7u8)) == U::<32>::from(MODE_SERVER));
+            let ephemeral = Bit::from(m.dport.slice::<14, 2>() == 3u8);
+            let client = is4 | ephemeral;
 
             // Idle: take the meta and decide on byte 0 (not taken yet).
-            let room_m = mux(is4, cli_meta.ready(), srv_meta.ready());
+            let room_m = mux(client, cli_meta.ready(), srv_meta.ready());
             let go = !fwd & have & mv & room_m;
             let _ = meta.recv_if(go);
-            if (go & is4).to_bool() {
+            if (go & client).to_bool() {
                 cli_meta.send(m);
             }
-            if (go & !is4).to_bool() {
+            if (go & !client).to_bool() {
                 srv_meta.send(m);
             }
 
@@ -90,7 +93,7 @@ impl Unit<(Rx<Meta>, Rx<FrameWord32>), (Tx<Meta>, Tx<FrameWord32>, Tx<Meta>, Tx<
                 "the first byte has been offered and not taken"
             );
             check!(
-                !first | (Bit::from(((self.m_pd.get() >> 24u32) & 7u8) == MODE_SERVER) == sel),
+                !first | ((Bit::from(((self.m_pd.get() >> 24u32) & 7u8) == MODE_SERVER) | self.m_ephemeral.get()) == sel),
                 "the datagram's pair matches the mode of its first byte"
             );
             check!(
@@ -98,15 +101,15 @@ impl Unit<(Rx<Meta>, Rx<FrameWord32>), (Tx<Meta>, Tx<FrameWord32>, Tx<Meta>, Tx<
                 "the first byte is pending only inside a datagram"
             );
             check!(
-                !(take & first) | (is4 == sel),
-                "mode 4 goes to the client pair, every other mode to the server pair"
+                !(take & first) | ((is4 | self.m_ephemeral.get()) == sel),
+                "mode 4 and ephemeral destinations go to the client pair"
             );
             check!(
-                !(go & is4 & !cli_meta.ready()),
+                !(go & client & !cli_meta.ready()),
                 "the meta of a reply waits for room on the client pair"
             );
             check!(
-                !(go & !is4 & !srv_meta.ready()),
+                !(go & !client & !srv_meta.ready()),
                 "the meta of a request waits for room on the server pair"
             );
             check!(!(take & first & !have), "the first byte is a real byte");
@@ -117,7 +120,7 @@ impl Unit<(Rx<Meta>, Rx<FrameWord32>), (Tx<Meta>, Tx<FrameWord32>, Tx<Meta>, Tx<
             cover!(!room_b & fwd & have, "back-pressure during a datagram");
 
             with!(self <= {
-                go ? { fwd: Bit::One, to_cli: is4 },
+                go ? { fwd: Bit::One, to_cli: client, m_ephemeral: ephemeral },
                 take & b.last ? fwd: Bit::Zero,
                 go ? m_first: Bit::One,
                 take ? m_first: Bit::Zero,

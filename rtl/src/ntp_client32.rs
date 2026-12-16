@@ -2,7 +2,7 @@
 //! Word-wide version; packet grants and control policy are unchanged.
 use super::arp::ArpEntry;
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit};
-use super::ntp_types::{reply_expired, valid_server_times, wire_timestamp, Sample, PEERS, PHI_Q32};
+use super::ntp_types::{reply_expired, unsigned_extension_word, valid_server_times, wire_timestamp, Sample, PEERS, PHI_Q32};
 use super::stream::Meta;
 use super::stream32::{word_bytes, FrameWord32};
 use super::udp4_tx::UdpTxReq;
@@ -145,6 +145,10 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub tx_anchor: Reg<U<4>>,
     /// Payload bytes taken, saturating at the configured length.
     pub pos: Reg<U<7>>,
+    pub ext_left: Reg<U<14>>,
+    pub ext_short: Reg<Bit>,
+    pub ext_bad: Reg<Bit>,
+    pub m_port: Mem<U<16>, 4, DefaultClock>,
     /// Bytes 0..15, byte 0 in bits 127..120 once complete.
     pub hdr: Reg<U<128>>,
     pub reference_time: Reg<U<64>>,
@@ -251,6 +255,10 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             awaiting_tx: Default::default(),
             tx_anchor: Default::default(),
             pos: Default::default(),
+            ext_left: Default::default(),
+            ext_short: Default::default(),
+            ext_bad: Default::default(),
+            m_port: Default::default(),
             hdr: Default::default(),
             reference_time: Default::default(),
             org: Default::default(),
@@ -679,29 +687,35 @@ impl<const TAGGED: bool, C: ConfigSet>
             // Slot match of the Meta (lowest index).
             let fam = mh.family;
             let src = mh.src;
-            let p_ok = Bit::from(mh.sport == U::<16>::from(NTP_PORT));
-            let mt0 = e0
+            let use_port = Bit::from_bool(C::RANDOMIZE_UPSTREAM_PORT);
+            let p_ok = Bit::from(mh.sport == U::<16>::from(NTP_PORT))
+                & (use_port | Bit::from(mh.dport == U::<16>::from(NTP_PORT)));
+            let port0 = self.m_port.read(U::<2>::from(0u8));
+            let port1 = self.m_port.read(U::<2>::from(1u8));
+            let port2 = self.m_port.read(U::<2>::from(2u8));
+            let port3 = self.m_port.read(U::<2>::from(3u8));
+            let mt0 = e0 & (!use_port | (Bit::from(port0 != 0u8) & Bit::from(mh.dport == port0)))
                 & Bit::from(v0 == fam)
                 & mux(
                     v0,
                     Bit::from(a0 == src),
                     Bit::from(a0.slice::<0, 32>() == src.slice::<0, 32>()),
                 );
-            let mt1 = e1
+            let mt1 = e1 & (!use_port | (Bit::from(port1 != 0u8) & Bit::from(mh.dport == port1)))
                 & Bit::from(v1 == fam)
                 & mux(
                     v1,
                     Bit::from(a1 == src),
                     Bit::from(a1.slice::<0, 32>() == src.slice::<0, 32>()),
                 );
-            let mt2 = e2
+            let mt2 = e2 & (!use_port | (Bit::from(port2 != 0u8) & Bit::from(mh.dport == port2)))
                 & Bit::from(v2 == fam)
                 & mux(
                     v2,
                     Bit::from(a2 == src),
                     Bit::from(a2.slice::<0, 32>() == src.slice::<0, 32>()),
                 );
-            let mt3 = e3
+            let mt3 = e3 & (!use_port | (Bit::from(port3 != 0u8) & Bit::from(mh.dport == port3)))
                 & Bit::from(v3 == fam)
                 & mux(
                     v3,
@@ -728,10 +742,20 @@ impl<const TAGGED: bool, C: ConfigSet>
             let rx_done = take_b & b.last;
             let count = word_bytes(b.keep).zext::<7>();
             let rx_length = pos + count;
+            let extension = Bit::from(pos >= 48u8);
+            let ext = unsigned_extension_word(
+                self.ext_left.get(), self.ext_short.get(), self.ext_bad.get(), data, b.keep,
+            );
+            let ext_left = ext.slice::<0, 14>();
+            let ext_short = ext.bit(14);
+            let ext_bad = ext.bit(15);
+            let plain_length = mux(extension,
+                Bit::from(ext_left == 0u8) & !ext_short & !ext_bad,
+                Bit::from(rx_length == 48u8));
             let auth_length = Bit::from(pos == 64u8) & Bit::from(b.keep == 15u8)
                 & !self.cmac_partial.get() & Bit::from(self.cmac_wire_id.get() == C::CMAC_KEY_ID);
             let rx_ok = !b.err & self.hit.get()
-                & mux(cmac, auth_length & f_out & self.oke.get(), Bit::from(rx_length >= 48u8));
+                & mux(cmac, auth_length & f_out & self.oke.get(), plain_length);
             let d64 = data.zext::<64>();
 
             // ------------------------------------------- CHK
@@ -863,11 +887,19 @@ impl<const TAGGED: bool, C: ConfigSet>
             let mac = self.mac.get();
             let send_q4 = is_req & !s_v6 & req4.ready();
             let send_q6 = is_req & s_v6 & req6.ready();
+            let saved_port = self.m_port.read(ix);
+            let allocate_port = Bit::from(saved_port == 0u8);
+            // Assign disjoint quarters of the dynamic range to the four
+            // slots. Use separate RNG bits from the transmit nonce.
+            let new_port = U::<16>::from(0xc000u16)
+                | (rnd.get().slice::<32, 12>().zext::<16>() << 2u32)
+                | ix.zext::<16>();
+            let source_port = mux(use_port, mux(allocate_port, new_port, saved_port), U::<16>::from(NTP_PORT));
             if send_q4.to_bool() {
                 req4.send(UdpTxReq {
                     dst_mac: mac,
                     dst_ip: ip4,
-                    sport: U::<16>::from(NTP_PORT),
+                    sport: source_port,
                     dport: U::<16>::from(NTP_PORT),
                     len: U::<16>::from(Self::LENGTH),
                 });
@@ -877,7 +909,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     dst_mac: mac,
                     dst_ip: s_addr,
                     src_ip: src6,
-                    sport: U::<16>::from(NTP_PORT),
+                    sport: source_port,
                     dport: U::<16>::from(NTP_PORT),
                     len: U::<16>::from(Self::LENGTH),
                 });
@@ -1136,6 +1168,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     hit: m_hit,
                     rxts: mh.rx_ts,
                     pos: U::<7>::from(0u8),
+                    ext_left: U::<14>::from(0u8), ext_short: Bit::Zero, ext_bad: Bit::Zero,
                     cmac_partial: Bit::Zero,
                 },
                 do_sc ? {
@@ -1146,6 +1179,9 @@ impl<const TAGGED: bool, C: ConfigSet>
                 },
                 scan_decide & !sc_act ? sp: ix + U::<2>::from(1u8),
                 take_b & Bit::from(pos < Self::LENGTH) ? pos: mux(Bit::from(rx_length > Self::LENGTH), U::<7>::from(Self::LENGTH), rx_length),
+                take_b & extension & !cmac ? { ext_left: ext_left, ext_short: ext_short, ext_bad: ext_bad },
+                use_port & (send_q4 | send_q6) & allocate_port ? m_port.at(ix): new_port,
+                use_port & w_dis ? m_port.at(ix): U::<16>::from(0u8),
                 cmac & take_b & Bit::from(b.keep != 15u8) ? cmac_partial: Bit::One,
                 cmac & take_b & Bit::from(pos >= 16u8) & Bit::from(pos < 32u8) ?
                     cmac_mid: (self.cmac_mid.get() << 32u32) | data.zext::<128>(),
