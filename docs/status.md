@@ -17,7 +17,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 | Horloge, config, top | `clock` (`DisciplinedClock`), `config` (statique, sans DHCP), `top`, `top_client`, `ip_arb`, `udp_arb` |
 
 **Vérification**
-- ≈ 36 000 lignes de Rust (≈ 15 800 de source, ≈ 20 100 de test) plus les modèles Python : 38 suites de tests Rust, 59 + 81 tests Python (modèles de référence : `tools/golden/` pour le protocole, `tools/golden/ntpclient/` pour filtre/sélection/servo/client).
+- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 203 tests nommés sur 15 RFC. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Preuves formelles (SymbiYosys) : voir `docs/formal-report.md`.
 - Estimation de ressources : `docs/resources.md` (serveur seul ≈ 31 % des LUT et 12 % des bascules ; carte stratum 2 avec client ≈ 62 % des LUT, 24 % des bascules, 12 DSP).
 
@@ -29,15 +29,18 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 
 ## Hypothèses et limites connues
 - **Configuration statique uniquement** (pas de DHCP/BOOTP/DHCPv6), adresse IPv6 globale statique, pas de SLAAC.
-- Pas d'authentification NTP / NTS, pas de mode symétrique ni broadcast. Pas de propagation de seconde intercalaire (LI = 0 si synchronisé).
+- Le profil mixte accepte des clients sans clé et des clients AES-CMAC avec une table de 1 024 clés. Le serveur prend en charge xleave. NTS, le mode entrelacé client, les modes symétrique et diffusion et la propagation de seconde intercalaire restent hors du profil implémenté.
 - Les caches ARP et voisins ne vieillissent pas (`flush` possible).
-- Le client suppose un chemin d'émission libre pour prédire T1 (corrigé par l'étalement des créneaux).
-- **Rien n'a tourné sur la carte ni dans Vivado** : le script `tools/vivado/build.tcl`, le timing à 100 MHz, les croisements d'horloge (BUFG/BUFGCE sur les horloges du PHY), le front de capture TX du PHY et la latence du PHY ne sont pas vérifiés.
+- Le client du profil scindé utilise le T1 confirmé au SFD TX. Ses amonts statiques utilisent le port UDP local 123.
+- Le client écarte les réponses horaires dont la date de référence est postérieure à T3. La sélection et l’état publié prennent en compte le signe du délai racine.
+- La validation interne des extensions sans CMAC et la séparation de deux associations configurées sur le même point UDP restent à traiter. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
+- Le profil scindé a été placé, routé et chargé en SRAM sur l'Arty A7-100T. Les marges dépendent de l’image, du profil d’instrumentation et des contraintes. Voir [les rapports Vivado](timing.md) et [la mise en service](bringup-debug.md).
+- Pour l’image contenant les corrections du délai racine et de l’heure de référence, TxHDL a généré le Verilog du profil français avec 1 024 clés de test. La tentative de placement-routage s’est arrêtée au démarrage de Vivado 2026.1 sur une erreur de licence. Cette image attend la validation du budget de hold de 50 ps et le chargement JTAG.
 
 ## Constats de la rédaction du guide de mise en service (T5.4)
 - **L'asymétrie de latence du PHY est invisible à NTP** : une carte à la fois client et serveur du même hôte ramène l'offset vu par l'hôte à environ 0 quel que soit le biais d'horodatage. Seule la somme des latences RX + TX est observable ; les biais ne peuvent pas être réglés par le seul offset. `docs/bringup.md` §5.3 donne le raisonnement (à confirmer) ; le design n'a pas de sortie PPS.
 - **Le servo ne saute l'horloge qu'à l'état initial.** Ensuite un grand décalage est résorbé en glissement (500 ppm au plus, soit 0,5 ms par seconde) ; pendant ce temps `synced = 0`. Un nouveau saut demande un reset.
-- `kod_enable` est à 0 (silence quand la limite est dépassée) et le client ne se met pas en retrait sur un KoD amont.
+- La politique serveur permet les réponses RATE ou le rejet silencieux. Le client applique un recul borné pour RATE et suspend l’association concernée pour DENY ou RSTR.
 - Les requêtes de contrôle `ntpq` (mode 6) ne reçoivent pas de réponse : le serveur ne traite que le mode 3.
 - Avec la config `Board`, l'amont IPv6 passe par `fe80::1` : `2001:db8::1` n'est pas dans le /64 de la carte.
 - Le script `build.tcl` écrit le bitstream avant le verdict de timing : un échec laisse quand même un `arty_ntp.bit`.
@@ -46,8 +49,8 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 Voir `docs/chrony-interop.md` : le design simulé cycle par cycle, branché à un vrai `chronyd` (temps virtuel couplé à la simulation), est **sélectionné par chrony** en stratum 2 (reach 377, aucune ligne Invalid/Unacceptable), toutes les réponses sont exactes à l'octet, les champs vus par chrony (stratum, précision −24, dispersion racine, Reference ID) sont ceux attendus ; en stratum 16 chrony ne le sélectionne pas. L'offset résiduel mesuré par chrony (+4 ns, σ 0) correspond aux erreurs de timestamp de la simulation. **Limites : IPv4 seulement** (le conteneur n'a pas de sockets IPv6), une seule paire de phases MII, ni latence du PHY ni pile de l'hôte, la carte avec client non testée avec chrony. Reproduction : `tools/chrony/build.sh && tools/chrony/run.sh` (environ 5 minutes).
 
 ## Reste à faire
-1. **Sur machine avec Vivado** : `tools/vivado/README.md` ; revue de timing (T5.3). Points chauds : graine de checksum IPv6 (chaîne d'additions), multiplieurs de `ntp_server`/`selection`/`servo`.
-2. **Mise en service** (T5.4) : mesures contre chrony/ntpd, carte contre carte, latence PHY à ajouter aux biais.
+1. Rejouer le placement-routage sur chaque image candidate avec le budget de 50 ps et mettre à jour [les mesures](timing.md).
+2. Relancer les mesures longues contre Chrony et la caractérisation de l’asymétrie du PHY sur carte.
 3. **Revue de sécurité** (T5.5) : réflexion/amplification (réponse ≤ requête, limiteur par source), usurpation.
 4. **Preuves formelles restantes** : `docs/formal-report.md`.
 5. Documentation utilisateur finale (T5.6).

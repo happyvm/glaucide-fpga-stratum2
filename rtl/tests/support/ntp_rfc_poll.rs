@@ -211,6 +211,41 @@ fn rfc5905_s13_1_missing_confirmation_cannot_reuse_previous_sfd() {
 }
 
 #[test]
+fn rfc5905_s13_1_reconfigured_slot_requires_a_new_tx_confirmation() {
+    for (old_v6, old_addr) in [(false, PEER4 as u128), (true, PEER6)] {
+        for (new_v6, new_addr) in [(false, PEER4 as u128), (true, PEER6)] {
+            let mut b = bench_profile::<true, true>();
+            b.slot(0, old_addr, old_v6, true);
+            b.until_reqs(1, 300);
+            let old = b.reqs[0].clone();
+            b.slot(0, old_addr, old_v6, false);
+            b.run(300);
+
+            let now = T0 + SEC / 2;
+            b.set_ntp(now);
+            b.slot(0, new_addr, new_v6, true);
+            b.until_reqs(2, 300);
+            let new = b.reqs[1].clone();
+            assert_ne!(old.t1(), new.t1());
+            assert_eq!((new.v6, new.dst_ip), (new_v6, new_addr));
+
+            let reply = rfc_time_reply(&new, now);
+            b.confirm(old.t1(), T0);
+            b.feed(reply.clone());
+            assert!(b.samples_got.is_empty() && b.misses.is_empty());
+
+            b.confirm(new.t1(), now);
+            b.feed(kod_reply(&old, old_addr, b"DENY"));
+            b.feed(rfc_time_reply(&old, T0));
+            assert!(b.samples_got.is_empty() && b.misses.is_empty());
+            b.feed(reply.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &with_t1(&new, now), &reply, 0);
+        }
+    }
+}
+
+#[test]
 fn rfc5905_s13_2_failed_resolution_counts_once_and_paces_next_attempt() {
     for v6 in [false, true] {
         let (mut b, q, _) = rfc_poll(v6);

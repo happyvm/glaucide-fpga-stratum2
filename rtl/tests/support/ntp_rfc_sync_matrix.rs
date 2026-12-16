@@ -77,8 +77,8 @@ fn rfc5905_s12_root_fields_match_wide_arithmetic_through_a_mixed_stream() {
         };
         let prec = i as u8;
         let observed = publish(&mut b, x, now, corrected, prec, true);
-        let rounded = (u128::from(root_delay) + u128::from(delay).div_ceil(1 << 16))
-            .min(u128::from(u32::MAX)) as u32;
+        let rounded = (i128::from(root_delay as i32) + i128::from(delay.div_ceil(1 << 16)))
+            .min(i128::from(i32::MAX)) as i32 as u32;
         assert_eq!(
             observed,
             Snap {

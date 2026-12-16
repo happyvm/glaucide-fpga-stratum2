@@ -563,7 +563,7 @@ fn reply_bytes(
     v.extend_from_slice(&0x0000_0010u32.to_be_bytes());
     v.extend_from_slice(&0x0000_0020u32.to_be_bytes());
     v.extend_from_slice(&0x4750_5300u32.to_be_bytes());
-    v.extend_from_slice(&(T0 - 5 * SEC).to_be_bytes());
+    v.extend_from_slice(&0u64.to_be_bytes());
     v.extend_from_slice(&org.to_be_bytes());
     v.extend_from_slice(&t2.to_be_bytes());
     v.extend_from_slice(&t3.to_be_bytes());

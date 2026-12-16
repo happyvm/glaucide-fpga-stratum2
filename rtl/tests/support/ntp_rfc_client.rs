@@ -226,6 +226,170 @@ fn rfc5905_s8_t3_history_is_local_to_each_association() {
     assert!(b.misses.is_empty());
 }
 
+fn four_confirmed_polls() -> (Bench<impl Future<Output = ()>>, [ReqOut; 4]) {
+    let peers = [
+        (PEER4 as u128, false),
+        (PEER6, true),
+        (PEER4_OFF as u128, false),
+        (PEER6_LL, true),
+    ];
+    let mut b = bench_profile::<true, true>();
+    b.poll.set(U::from(4u8));
+    for (slot, (addr, v6)) in peers.into_iter().enumerate() {
+        b.slot(slot, addr, v6, true);
+    }
+    b.wait_reqs(peers.len());
+    let requests = peers.map(|(addr, _)| {
+        b.reqs.iter().find(|q| q.dst_ip == addr).unwrap().clone()
+    });
+    for q in &requests {
+        b.confirm(q.t1(), q.t1());
+    }
+    (b, requests)
+}
+
+#[test]
+fn rfc5905_s9_1_concurrent_polls_require_each_associations_own_origin() {
+    let (mut b, requests) = four_confirmed_polls();
+    for (slot, q) in requests.iter().enumerate() {
+        for (other, unrelated) in requests.iter().enumerate() {
+            if other == slot {
+                continue;
+            }
+            assert_ne!(q.t1(), unrelated.t1());
+            let mut answer = rfc_time_reply(q, q.t1());
+            let mut rate = kod_reply(q, q.dst_ip, b"RATE");
+            for packet in [&mut answer, &mut rate] {
+                packet.pay[24..32].copy_from_slice(&unrelated.t1().to_be_bytes());
+            }
+            b.feed(answer);
+            b.feed(rate);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty(), "slots {slot} and {other}");
+        }
+    }
+
+    for (i, slot) in [3, 0, 2, 1].into_iter().enumerate() {
+        let q = &requests[slot];
+        b.feed(rfc_time_reply(q, q.t1()));
+        assert_eq!(b.samples_got.len(), i + 1);
+        assert_eq!(b.samples_got[i].0.peer.raw(), slot as u128);
+    }
+    assert!(b.misses.is_empty());
+}
+
+#[test]
+fn rfc5905_s9_1_current_client_prefers_first_slot_at_a_shared_udp_endpoint() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let mut b = bench_profile::<true, true>();
+        b.rnd.set(U::from(0x1357_9bdfu64));
+        b.slot(1, peer, v6, true);
+        b.slot(2, peer, v6, true);
+        b.wait_reqs(2);
+        let requests = [b.reqs[0].clone(), b.reqs[1].clone()];
+        assert_ne!(requests[0].t1(), requests[1].t1());
+        assert_eq!(requests[0].sport, requests[1].sport);
+        assert_eq!(requests[0].dport, requests[1].dport);
+        let stamps = [
+            (requests[0].t1() ^ 0x1357_9bdf) + 19,
+            (requests[1].t1() ^ 0x1357_9bdf) + 97,
+        ];
+        for i in [1, 0] {
+            b.confirm(requests[i].t1(), stamps[i]);
+        }
+
+        b.feed(kod_reply(&requests[1], peer, b"DENY"));
+        b.feed(rfc_time_reply(&requests[1], stamps[1]));
+        assert!(b.samples_got.is_empty() && b.misses.is_empty());
+
+        let request = &requests[0];
+        let r = rfc_time_reply(request, stamps[0]);
+        b.feed(r.clone());
+        assert_eq!(b.samples_got.len(), 1, "IPv6={v6}");
+        check_good(
+            &b.samples_got[0].0,
+            &with_t1(request, stamps[0]),
+            &r,
+            1,
+        );
+        b.advance(2 * SEC, 32, 128);
+        assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), [2]);
+    }
+}
+
+#[test]
+fn rfc8633_s5_4_rate_backoff_is_local_to_one_of_four_concurrent_polls() {
+    for limited in 0..4 {
+        let (mut b, requests) = four_confirmed_polls();
+        let target = &requests[limited];
+        let mut rate = kod_reply(target, target.dst_ip, b"RATE");
+        rate.pay[2] = 127;
+        b.feed(rate);
+        assert_eq!(b.misses.len(), 1);
+        assert_eq!(usize::from(b.misses[0].0), limited);
+
+        for (slot, q) in requests.iter().enumerate() {
+            if slot != limited {
+                b.feed(rfc_time_reply(q, q.t1()));
+            }
+        }
+        assert_eq!(b.samples_got.len(), 3);
+        b.advance(2 * SEC, 32, 128);
+        assert_eq!(b.reqs.len(), 7);
+        for (slot, q) in requests.iter().enumerate() {
+            if slot != limited {
+                let retry = b.reqs[4..].iter().find(|r| r.dst_ip == q.dst_ip).unwrap();
+                assert_eq!(retry.t1().wrapping_sub(q.t1()), 2 * SEC, "slot {slot}");
+                b.slot(slot, q.dst_ip, q.v6, false);
+            }
+        }
+        b.run(300);
+
+        let deadline = target.t1().wrapping_add(32 * SEC);
+        b.set_ntp(deadline.wrapping_sub(POLL_TICK));
+        b.run(300);
+        assert_eq!(b.reqs.len(), 7, "early retry on slot {limited}");
+        b.advance(POLL_TICK, 1, 300);
+        assert_eq!(b.reqs.len(), 8, "missing retry on slot {limited}");
+        assert_eq!(b.reqs[7].dst_ip, target.dst_ip);
+        assert_eq!(b.reqs[7].t1(), deadline);
+    }
+}
+
+#[test]
+fn rfc5905_s7_4_deny_and_rstr_stop_only_the_matching_concurrent_association() {
+    for code in [b"DENY", b"RSTR"] {
+        for denied in 0..4 {
+            let (mut b, requests) = four_confirmed_polls();
+            let denied_request = &requests[denied];
+            b.feed(kod_reply(denied_request, denied_request.dst_ip, code));
+            assert_eq!(b.misses.len(), 1);
+            assert_eq!(usize::from(b.misses[0].0), denied);
+            assert!(b.samples_got.is_empty());
+
+            for (slot, q) in requests.iter().enumerate() {
+                b.feed(rfc_time_reply(q, q.t1()));
+                if slot != denied {
+                    assert_eq!(b.samples_got.last().unwrap().0.peer.raw(), slot as u128);
+                }
+            }
+            assert_eq!(b.samples_got.len(), 3);
+
+            b.advance(2 * SEC, 32, 128);
+            let mut retry_ips: Vec<_> = b.reqs[4..].iter().map(|q| q.dst_ip).collect();
+            retry_ips.sort_unstable();
+            let mut expected: Vec<_> = requests
+                .iter()
+                .enumerate()
+                .filter(|(slot, _)| *slot != denied)
+                .map(|(_, q)| q.dst_ip)
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(retry_ips, expected, "code={code:?}, denied slot {denied}");
+            assert_eq!(b.misses.len(), 1);
+        }
+    }
+}
+
 #[test]
 fn rfc5905_s8_t3_equality_uses_all_bits_and_only_accepted_samples() {
     for v6 in [false, true] {
@@ -533,6 +697,37 @@ fn rfc5905_s7_4_experimental_and_near_match_kisses_do_not_disable_the_peer() {
     }
 }
 
+#[test]
+fn rfc9748_s4_2_private_kiss_codes_preserve_normal_retry_and_recovery() {
+    let mut codes = vec![*b"X\0\0\0"];
+    for symbol in (b'0'..=b'9').chain(b'A'..=b'Z') {
+        codes.extend([
+            [b'X', symbol, 0, 0],
+            [b'X', b'A', symbol, 0],
+            [b'X', b'A', b'A', symbol],
+        ]);
+    }
+
+    for v6 in [false, true] {
+        for code in &codes {
+            let (mut b, poll, peer) = rfc_poll(v6);
+            let mut kiss = kod_reply(&poll, peer, code);
+            kiss.pay[32..48].fill(0);
+            b.feed(kiss);
+            assert!(b.samples_got.is_empty(), "IPv6={v6}, code={code:?}");
+            expect_next_poll(&mut b, 2 * SEC);
+
+            let retry = b.reqs[1].clone();
+            let t1 = T0 + 2 * SEC;
+            b.confirm(retry.t1(), t1);
+            let mut answer = good_reply(&with_t1(&retry, t1), peer, 0);
+            answer.pay[24..32].copy_from_slice(&retry.t1().to_be_bytes());
+            b.feed(answer);
+            assert_eq!(b.samples_got.len(), 1, "IPv6={v6}, code={code:?}");
+        }
+    }
+}
+
 // RFC 5905 §§6,8. Build timestamps from an independent physical model.
 // Neither network asymmetry nor the server's processing
 // time should masquerade as an effect of wrapping the 32-bit seconds.
@@ -624,6 +819,100 @@ fn mtu_extensions(v6: bool, many: bool) -> Vec<usize> {
     let mut fields = vec![16; count];
     fields.push(remaining - count * 16);
     fields
+}
+
+mod ntp_extension_tails {
+    include!("ntp_extension_tails.rs");
+}
+
+fn check_opaque_reply_tails<const WIDE: bool, const TAGGED: bool>() {
+    for v6 in [false, true] {
+        for (case, tail) in ntp_extension_tails::cases() {
+            let peer = if v6 { PEER6 } else { PEER4 as u128 };
+            let mut b = bench_profile::<WIDE, TAGGED>();
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let request = b.reqs[0].clone();
+            if TAGGED {
+                b.confirm(request.t1(), T0);
+            }
+            let mut reply = rfc_time_reply(&request, T0);
+            reply.pay.extend(tail);
+            let mut bad = reply.clone();
+            bad.err = true;
+            b.feed(bad);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty(), "{case}");
+            b.feed(reply.clone());
+            assert_eq!(b.samples_got.len(), 1, "{case}, IPv6={v6}");
+            check_good(&b.samples_got[0].0, &with_t1(&request, T0), &reply, 0);
+        }
+    }
+}
+
+#[test]
+fn rfc7822_s3_current_unsigned_clients_accept_malformed_and_ambiguous_tails() {
+    check_opaque_reply_tails::<false, false>();
+    check_opaque_reply_tails::<true, false>();
+    check_opaque_reply_tails::<true, true>();
+}
+
+fn check_kiss_tail_matrix<const WIDE: bool, const TAGGED: bool>() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for (case, tail) in ntp_extension_tails::cases() {
+            let mut bench = bench_profile::<WIDE, TAGGED>();
+            bench.poll.set(U::from(4u8));
+            bench.slot(0, peer, v6, true);
+            bench.until_reqs(1, 300);
+            let request = bench.reqs[0].clone();
+            if TAGGED {
+                bench.confirm(request.t1(), T0);
+            }
+            let mut kiss = kod_reply(&request, peer, b"RATE");
+            kiss.pay.extend(tail);
+            let mut bad_checksum = kiss.clone();
+            bad_checksum.err = true;
+            bench.feed(bad_checksum);
+            let mut wrong_origin = kiss.clone();
+            wrong_origin.pay[31] ^= 1;
+            bench.feed(wrong_origin);
+            assert!(
+                bench.samples_got.is_empty() && bench.misses.is_empty(),
+                "{case}"
+            );
+            bench.feed(kiss);
+            assert!(bench.samples_got.is_empty(), "{case}");
+            assert_eq!(bench.misses.len(), 1, "{case}");
+            expect_next_poll(&mut bench, 32 * SEC);
+        }
+    }
+}
+
+#[test]
+fn rfc7822_s3_opaque_trailers_do_not_bypass_kiss_validation() {
+    check_kiss_tail_matrix::<false, false>();
+    check_kiss_tail_matrix::<true, false>();
+    check_kiss_tail_matrix::<true, true>();
+}
+
+#[test]
+fn rfc7822_s3_second_header_in_unknown_field_cannot_override_a_time_reply() {
+    for v6 in [false, true] {
+        let (mut bench, request, peer) = rfc_poll(v6);
+        let original = rfc_time_reply(&request, T0);
+        let mut reply = original.clone();
+        reply.pay.extend([0xf9, 0, 0, 52]);
+        reply.pay.extend(kod_reply(&request, peer, b"DENY").pay);
+        bench.feed(reply);
+        assert!(bench.misses.is_empty());
+        assert_eq!(bench.samples_got.len(), 1);
+        check_good(
+            &bench.samples_got[0].0,
+            &with_t1(&request, T0),
+            &original,
+            0,
+        );
+        expect_next_poll(&mut bench, 2 * SEC);
+    }
 }
 
 fn check_mtu_reply<const WIDE: bool, const TAGGED: bool>() {

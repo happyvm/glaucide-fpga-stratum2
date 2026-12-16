@@ -99,7 +99,8 @@ def fresh(state: State, now: int) -> bool:
 
 
 def root_delay_of(sel: Selected) -> int:
-    return sat32(sel.root_delay + sat32(ceil16(sel.delay)))
+    signed = (sel.root_delay ^ 0x80000000) - 0x80000000
+    return min(signed + ceil16(sel.delay), 0x7FFFFFFF) & 0xFFFFFFFF
 
 
 def root_disp_of(sel: Selected, now: int, precision: int) -> int:

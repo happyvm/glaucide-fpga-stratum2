@@ -8,6 +8,107 @@ use txhdl::types::{Bit, U};
 const SECRET: u64 = 0x539d_21f4_87ab_361d;
 const NOW: u64 = 0x12345678_90000000;
 const LAT: u64 = 1000;
+
+#[test]
+fn rfc7822_s3_plain_server_charges_opaque_tails_to_the_normal_quota() {
+    for family in 0..2 {
+        let inputs: Vec<_> = ntp_extension_tails::cases()
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, (_, tail))| {
+                // req() cycles source addresses every eight indices.
+                let mut packet = req(8 * i + family);
+                packet.port = 40000 + i as u16;
+                packet.bytes.extend(tail);
+                let mut corrupt = packet.clone();
+                corrupt.err = true;
+                [corrupt, packet]
+            })
+            .collect();
+        let limit = 2;
+        // The helper verifies the KoD reference ID, request Origin and port.
+        assert_eq!(
+            exercise(inputs.clone(), limit, true, SECRET).len(),
+            inputs.len() / 2
+        );
+        assert_eq!(
+            exercise_policy(inputs, limit, true, SECRET, false).len(),
+            usize::from(limit)
+        );
+    }
+}
+
+#[path = "support/ntp_extension_tails.rs"]
+mod ntp_extension_tails;
+
+#[test]
+fn rfc4330_s5_minimal_unicast_queries_work_with_versions_three_and_four() {
+    let status = ReplyStatus {
+        synced: true,
+        stratum: 2,
+        ..ReplyStatus::default()
+    };
+    for version in 1..=4 {
+        let mut requests = Vec::new();
+        for timestamp in [0u64, 0x1234_5678_89ab_cdef] {
+            for port in [123, 54421] {
+                for _ in 0..2 {
+                    let mut request = req(requests.len());
+                    request.port = port;
+                    request.bytes.fill(0);
+                    request.bytes[0] = (version << 3) | 3;
+                    request.bytes[40..48].copy_from_slice(&timestamp.to_be_bytes());
+                    requests.push(request);
+                }
+            }
+        }
+        let count = if version >= 3 { requests.len() } else { 0 };
+        assert_eq!(
+            exercise_with_status(requests, 0, true, SECRET, true, status).len(),
+            count,
+            "SNTP unicast version {version}"
+        );
+    }
+}
+
+#[test]
+fn rfc9748_s4_3_private_extension_types_are_opaque_to_plain_time_service() {
+    for family in 0..2 {
+        for page in 0xf0..=0xffu16 {
+            let requests: Vec<_> = (0..=0xffu16)
+                .map(|code| {
+                    let field_type = (page << 8) | code;
+                    let mut request = req(2 * usize::from(field_type) + family);
+                    request.bytes.extend_from_slice(&field_type.to_be_bytes());
+                    request.bytes.extend_from_slice(&28u16.to_be_bytes());
+                    request.bytes.extend_from_slice(&[0; 24]);
+                    request
+                })
+                .collect();
+            assert_eq!(exercise(requests, 0, true, SECRET).len(), 256);
+        }
+    }
+}
+
+#[test]
+fn rfc7822_s3_current_plain_server_answers_malformed_and_ambiguous_tails() {
+    for family in 0..2 {
+        let inputs = ntp_extension_tails::cases()
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, (_, tail))| {
+                let mut valid = req(2 * i + family);
+                valid.bytes.extend(tail);
+                let mut bad = valid.clone();
+                bad.err = true;
+                [bad, valid]
+            })
+            .collect::<Vec<_>>();
+        let expected = inputs.len() / 2;
+        // The helper checks the full reply and the exact 48-byte size.
+        assert_eq!(exercise(inputs, 0, true, SECRET).len(), expected);
+    }
+}
 #[derive(Clone)]
 struct Request {
     v6: bool,
@@ -301,6 +402,45 @@ fn exercise_with_status(
 
 // RFC 9109 §4 clients can change UDP source ports on every request.
 // exercise() checks the full response, including the port in its metadata.
+#[test]
+fn rfc9109_s4_server_handles_all_ports_below_the_dynamic_range() {
+    const DENIED: [u16; 6] = [0, 7, 13, 17, 19, 37];
+    for family in 0..2 {
+        for batch in 0..96 {
+            let first = batch * 512;
+            let ports = first..first + 512;
+            let expected = ports.clone().filter(|port| !DENIED.contains(port)).count();
+            let requests = ports
+                .map(|port| {
+                    let mut r = req(2 * usize::from(port) + family);
+                    r.port = port;
+                    r
+                })
+                .collect();
+            assert_eq!(exercise(requests, 0, true, SECRET).len(), expected);
+        }
+    }
+}
+
+#[test]
+fn rfc9109_s4_denied_ports_preserve_quota_for_allowed_ports_of_the_same_peer() {
+    for family in 0..2 {
+        for blocked in [0, 7, 13, 17, 19, 37] {
+            let requests: Vec<_> = [blocked, 49151, blocked, 49152, blocked, 65535]
+                .into_iter()
+                .enumerate()
+                .map(|(i, port)| {
+                    let mut r = req(8 * i + family);
+                    r.port = port;
+                    r
+                })
+                .collect();
+            assert_eq!(exercise(requests.clone(), 2, true, SECRET).len(), 3);
+            assert_eq!(exercise_policy(requests, 2, true, SECRET, false).len(), 2);
+        }
+    }
+}
+
 #[test]
 fn rfc9109_s4_server_returns_to_every_dynamic_port_under_backpressure() {
     for family in 0..2 {
@@ -629,13 +769,23 @@ include!("support/ntp_rfc_xleave.rs");
 type XlPoll<'a> = dyn FnMut(u128, u64, u64, bool, Option<u64>) -> (u64, u64, u128) + 'a;
 
 fn with_xleave(latency: u64, test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>)) {
+    with_xleave_completion_cookie(latency, false, |cookie| cookie, test);
+}
+
+fn with_xleave_completion_cookie(
+    latency: u64,
+    v6: bool,
+    mut completion_cookie: impl FnMut(u64) -> u64,
+    test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>),
+) {
     use ntp_fpga::config::Board;
     use ntp_fpga::ntp_server32::NtpServer32Of;
     use ntp_fpga::tx_words32::peer_slot;
-    let (meta, m4) = chan::<Meta, DefaultClock>();
-    let (words, p4) = chan::<FrameWord32, DefaultClock>();
-    let (_v6, m6) = chan::<Meta, DefaultClock>();
-    let (_w6, p6) = chan::<FrameWord32, DefaultClock>();
+    let (meta4, m4) = chan::<Meta, DefaultClock>();
+    let (words4, p4) = chan::<FrameWord32, DefaultClock>();
+    let (meta6, m6) = chan::<Meta, DefaultClock>();
+    let (words6, p6) = chan::<FrameWord32, DefaultClock>();
+    let (meta, words) = if v6 { (&meta6, &words6) } else { (&meta4, &words4) };
     let (mt, mr) = chan::<NtpReplyMeta, DefaultClock>();
     let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let (time, t) = signal::<U<96>, DefaultClock>();
@@ -656,7 +806,7 @@ fn with_xleave(latency: u64, test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Ou
     ));
     const ORIGIN: u64 = 0x8765_4321_9876_5432;
     const CLIENT: u64 = 0x0123_4567_1011_1213;
-    let slot = |ip| peer_slot(U::new(ip), Bit::Zero).raw();
+    let slot = |ip| peer_slot(U::new(ip), Bit::from_bool(v6)).raw();
     let mut poll_at = |src: u128, ts: u64, cookie: u64, epoch: bool, sfd: Option<u64>| {
         let mut h = req(0).bytes;
         h[24..32].copy_from_slice(&cookie.to_be_bytes());
@@ -670,6 +820,7 @@ fn with_xleave(latency: u64, test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Ou
         for _ in 0..200 {
             if !sent && meta.ready().to_bool() {
                 meta.send(Meta {
+                    family: Bit::from_bool(v6),
                     src: U::new(src), sport: U::from(32123u16), dport: U::from(123u16),
                     rx_ts: U::from(ts), len: U::from(48u16), ..Default::default()
                 });
@@ -695,7 +846,9 @@ fn with_xleave(latency: u64, test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Ou
         let t2 = u64::from_be_bytes(response[32..40].try_into().unwrap());
         let t3 = u64::from_be_bytes(response[40..48].try_into().unwrap());
         assert_eq!(org, if flags & 8 != 0 { CLIENT } else { ORIGIN });
-        stamp.set(U::new(((t2 as u128) << 64) | sfd.unwrap_or(0) as u128));
+        stamp.set(U::new(
+            (u128::from(completion_cookie(t2)) << 64) | u128::from(sfd.unwrap_or(0)),
+        ));
         tag.set(U::new(slot(src) | ((sfd.is_some() as u128) << 11)));
         sim.cycle();
         tag.set(U::new(0));
@@ -828,23 +981,31 @@ fn rfc9769_s2_zero_sfd_cannot_displace_valid_history_in_the_second_way() {
 #[test]
 fn rfc9769_s6_evicted_client_recovers_without_using_another_peers_sfd() {
     use ntp_fpga::tx_words32::peer_slot;
-    let slot = |ip| peer_slot(U::new(ip), Bit::Zero).raw();
-    let peers = [IP, IP ^ 0x0001_0001, IP ^ 0x0002_0002];
-    assert!(peers.iter().all(|&ip| slot(ip) == slot(IP)));
-    with_xleave(LAT, |poll, _| {
-        for (i, src) in peers.into_iter().enumerate() {
-            let rx = SECOND * (i as u64 + 1);
-            let (_, tx, flags) = poll(src, rx, 0, false, Some(rx + 321));
-            assert_eq!(tx, rx + LAT);
-            assert_eq!(flags, if i == 2 { 2 } else { 0 });
+    const IPV6: u128 = 0x2001_0db8_0001_0002_0003_0004_0005_0006;
+    for (v6, source, mask) in [
+        (false, IP, 0x0001_0001),
+        (true, IPV6, (1 << 96) | (1 << 32)),
+    ] {
+        let slot = |ip| peer_slot(U::new(ip), Bit::from_bool(v6)).raw();
+        let peers = [source, source ^ mask, source ^ (mask << 1)];
+        assert!(peers.iter().all(|&ip| slot(ip) == slot(source)));
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            with_xleave_completion_cookie(LAT, v6, |cookie| cookie, |poll, _| {
+                for (i, index) in order.into_iter().enumerate() {
+                    let rx = SECOND * (i as u64 + 1);
+                    let (_, tx, flags) = poll(peers[index], rx, 0, false, Some(rx + 321));
+                    assert_eq!(tx, rx + LAT);
+                    assert_eq!(flags, if i == 2 { 2 } else { 0 });
+                }
+                let first = peers[order[0]];
+                let now = 4 * SECOND;
+                let (_, tx, flags) = poll(first, now, SECOND, false, Some(now + 49));
+                assert_eq!((tx, flags), (now + LAT, 4 | 2));
+                assert_eq!(
+                    poll(first, now + SECOND, now, false, None),
+                    (now + SECOND, now + 49, 8)
+                );
+            });
         }
-        let now = 4 * SECOND;
-        let (_, tx, flags) = poll(IP, now, SECOND, false, Some(now + 49));
-        assert_eq!(flags, 4 | 2);
-        assert_eq!(tx, now + LAT);
-        assert_eq!(
-            poll(IP, now + SECOND, now, false, None),
-            (now + SECOND, now + 49, 8)
-        );
-    });
+    }
 }

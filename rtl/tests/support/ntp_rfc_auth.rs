@@ -39,6 +39,55 @@ fn rfc4493_s4_empty_and_incomplete_block_vectors_use_k2() {
 }
 
 #[test]
+fn rfc4493_s2_4_padding_matches_openssl_at_every_final_block_length() {
+    // OpenSSL AES-128-CBC CMAC with the key from RFC 4493 §4.
+    // Vector n authenticates the first n bytes of 00 01 02 ... 1f.
+    const TAGS: [u128; 33] = [
+        0xbb1d6929e95937287fa37d129b756746,
+        0x2beceaa81bbd0f09a26bc4ad28b7dd18,
+        0x211a9792c8485ef94af554694afcf301,
+        0x91ea709961f279e840b1f4a5545a5695,
+        0xf094c567e65d63f205ab7b336401ea13,
+        0xbe94d527e7a61a0808a66691193af651,
+        0x9b572ea92e7ae50d3e1198aeb11f78f2,
+        0x2100a51b59ef580e11e60693faa74934,
+        0x19a9b1e855ff77859261d2ee682b3a0b,
+        0xa03ad99457d0520a39a74ded6797fb5b,
+        0x2949fcc4b59e67656cc0dd60e948f244,
+        0xf6a468741f488f758b2a59dc8ca4e070,
+        0xf519413b937f87352e480b964c7f51e8,
+        0x00282b7322d2b544400c78b4ba5bbd6b,
+        0xfe7d2683a9e389d45db57c5a5a9bc8d8,
+        0xca408858080e7bd3b33d01bacf371965,
+        0x5c7efb43900da87c2b8d87ee066d791b,
+        0x039b5275a5bb111e9d2daf0c79442ea1,
+        0x8deda026ec207220bf9dc23346259583,
+        0x806c52fbbbac9a66b4b9e2a0843a3c88,
+        0xb917fe970f3d5a2d722211c6d7329416,
+        0xec26f07c0bee2e40fa3699d9ea8fe266,
+        0x2d390afe1bca7e6bc11b848d25b4c998,
+        0xc41eb0fe68fb865d2b39a4e8c097bed4,
+        0x2a8574da1a6d949ca6496a642cb5a651,
+        0x50a9e55674c44e960a12687c554f226e,
+        0x609b4181ad7b687d0a9a0f71b6458f7a,
+        0x5c8101ea99580f726437ad9bbadae2d8,
+        0xcb22e85500b29c05b9293450eaaccb6c,
+        0x83cd2f25bb4a71215bfca12bdff2fee9,
+        0xb616d82115ba6863f4fa19580c211400,
+        0xd4798230bf11307900db0f0266145ab9,
+        0xe9085e5b1ceb861cd00b0bf72ff5111b,
+    ];
+    let message: Vec<u8> = (0..32).collect();
+    for (length, tag) in TAGS.into_iter().enumerate() {
+        assert_eq!(
+            cmac_test_message(&message[..length], CMAC_KEY),
+            tag.to_be_bytes(),
+            "message length {length}"
+        );
+    }
+}
+
+#[test]
 fn rfc4493_s2_3_key_schedule_and_provisioned_subkeys_agree_for_sparse_keys() {
     use ntp_fpga::ntp_cmac::{next_key, schedule, server_subkeys, subkey, xtime};
     // OpenSSL AES-128-ECB of zero, followed by CMAC doubling. Cover both
@@ -96,6 +145,14 @@ fn rfc7822_s3_mixed_server_rejects_unsupported_extensions_in_both_profiles() {
         let h = build_request(6, 0xec, nonce);
         let signed = signed_request(&h, 1, CMAC_KEY);
         let mut frames = Vec::new();
+        mod tails {
+            include!("ntp_extension_tails.rs");
+        }
+        for (i, (_, tail)) in tails::cases().into_iter().enumerate() {
+            let mut bare = h.clone();
+            bare.extend(tail);
+            frames.push((rfc_request_from_port(v6, 41000 + i as u16, &bare), 120));
+        }
         for lengths in [&[16][..], &[28], &[16, 28], &[16, 32], &[64, 124]] {
             let extended = auth_extension_message(&h, 1, CMAC_KEY, lengths);
             // Both a valid tag covering the extensions and an unsupported
@@ -106,14 +163,15 @@ fn rfc7822_s3_mixed_server_rejects_unsupported_extensions_in_both_profiles() {
         }
         let mut expected = VecDeque::new();
         let limit = Test::RATE_LIMIT_PER_S;
-        for i in 0..=limit {
+        for i in 0..limit + 8 {
             let packet = if i % 2 == 0 { &h } else { &signed };
             frames.push((rfc_request_from_port(v6, 40000 + i, packet), 120));
-            expected.push_back((40000 + i, i % 2 != 0, i == limit));
+            expected.push_back((40000 + i, i % 2 != 0, i >= limit));
         }
+        let mut saw_rate = false;
         let sent = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
             &frames,
-            160_000,
+            240_000,
             &[U::from(CMAC_KEY)],
             |frame, _, _, _| {
                 let (port, auth, rate) = expected.pop_front().expect("unexpected reply");
@@ -123,7 +181,14 @@ fn rfc7822_s3_mixed_server_rejects_unsupported_extensions_in_both_profiles() {
                 assert_eq!(&eth[off - 6..off - 4], &port.to_be_bytes());
                 assert_eq!(be64(&p[24..32]), nonce);
                 assert_eq!(p.len(), if auth { 68 } else { 48 });
-                assert_eq!(p[1], if rate { 0 } else { 16 });
+                if p[1] == 0 {
+                    assert!(rate, "early RATE on port {port}");
+                    assert_eq!(&p[12..16], b"RATE");
+                    saw_rate = true;
+                } else {
+                    // The limiter can leak a normal reply beyond the quota.
+                    assert_eq!(p[1], 16);
+                }
                 if auth {
                     assert_eq!(&p[48..52], &1u32.to_be_bytes());
                     assert_eq!(&p[52..], &cmac48(&p[..48]));
@@ -133,6 +198,7 @@ fn rfc7822_s3_mixed_server_rejects_unsupported_extensions_in_both_profiles() {
         );
         assert_eq!(sent.len(), frames.len());
         assert!(expected.is_empty());
+        assert!(saw_rate, "IPv6={v6}");
     }
 }
 
@@ -169,6 +235,48 @@ fn auth_extension_upstream<C: ConfigSet + 'static>(v6: bool) {
 fn rfc8573_s3_upstream_keeps_poll_open_after_correctly_signed_unsupported_extensions() {
     auth_extension_upstream::<CmacPeer>(false);
     auth_extension_upstream::<Signed6>(true);
+}
+
+fn check_signed_upstream_checksum_complement<C: ConfigSet + 'static>(v6: bool) {
+    let mut board = pins::<C, WarpClock<1_000>>();
+    let poll = next_upstream_poll(&mut board, v6, 60_000);
+    let Kind::Req(_, nonce) = kind(&poll.bytes) else {
+        unreachable!()
+    };
+    let t = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let good = build_reply(1, reference, nonce, t, t + 1);
+    let deny = build_reply(0, u32::from_be_bytes(*b"DENY"), nonce, 0, 0);
+    let mut extension = [0; 28];
+    extension[..4].copy_from_slice(&[0x20, 0x05, 0, 28]);
+    let slot = usize::from(v6);
+    for header in [&good, &deny] {
+        let mut before_mac = header.clone();
+        before_mac.extend_from_slice(&extension);
+        let tag = cmac_test_message(&before_mac, CMAC_KEY);
+        before_mac.extend_from_slice(&CMAC_ID.to_be_bytes());
+        before_mac.extend_from_slice(&tag);
+        let mut after_mac = signed_request(header, CMAC_ID, CMAC_KEY);
+        after_mac.extend_from_slice(&extension);
+        for (position, packet) in [("before MAC", before_mac), ("after MAC", after_mac)] {
+            board.send(&client_upstream_frame(v6, &packet), 12);
+            assert!(board.run(850).is_empty());
+            assert!(board.p.out(slot), "extension {position}, IPv6={v6}");
+            assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+        }
+    }
+
+    let valid = signed_request(&good, CMAC_ID, CMAC_KEY);
+    board.send(&client_upstream_frame(v6, &valid), 12);
+    assert!(board.run(2_000).is_empty());
+    assert!(!board.p.out(slot));
+    check_upstream_sample(&board.p, v6, reference);
+}
+
+#[test]
+fn rfc7821_s3_4_checksum_complement_cannot_complete_an_authenticated_poll() {
+    check_signed_upstream_checksum_complement::<CmacPeer>(false);
+    check_signed_upstream_checksum_complement::<Signed6>(true);
 }
 
 #[test]
@@ -228,6 +336,60 @@ fn rfc8573_s3_sparse_key_ids_select_the_correct_key_in_both_directions() {
     assert!(replies.is_empty());
 }
 
+#[test]
+fn rfc8573_s3_every_provisioned_slot_signs_ipv4_and_ipv6_replies() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    let keys: Vec<_> = (1..=1024u128)
+        .map(|id| U::from(CMAC_KEY ^ id.rotate_left(71)))
+        .collect();
+    for v6 in [false, true] {
+        for batch in 0..8u32 {
+            let mut expected = VecDeque::new();
+            let frames: Vec<_> = (0..128u32)
+                .map(|offset| {
+                    // Visit every address in a permuted order.
+                    let id = 1 + ((128 * batch + offset) * 317) % 1024;
+                    let nonce = 0x8573_0240_0000_0000 + u64::from(id);
+                    let port = 49_152 + id as u16;
+                    let key = keys[id as usize - 1].raw();
+                    let header = build_request(6, 0xec, nonce);
+                    expected.push_back((id, nonce, port, key));
+                    (
+                        rfc_request_from_port(v6, port, &signed_request(&header, id, key)),
+                        120,
+                    )
+                })
+                .collect();
+            let seen = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+                &frames,
+                480_000,
+                &keys,
+                |frame, _, _, _| {
+                    let (id, nonce, port, key) = expected.pop_front().expect("unexpected reply");
+                    let packet = body(frame, frame.len() - 4, "full key table");
+                    let off = if v6 { 62 } else { 42 };
+                    let ntp = &packet[off..];
+                    assert_eq!(ntp.len(), 68, "ID {id}, IPv6={v6}");
+                    assert_eq!(&packet[off - 6..off - 4], &port.to_be_bytes());
+                    assert_eq!(be64(&ntp[24..32]), nonce);
+                    assert_eq!(&ntp[48..52], &id.to_be_bytes());
+                    assert_eq!(
+                        &ntp[52..],
+                        &cmac48_with_key(&ntp[..48], key),
+                        "ID {id}, IPv6={v6}"
+                    );
+                    (vec![], expected.is_empty())
+                },
+            );
+            assert_eq!(seen.len(), frames.len());
+            assert!(
+                expected.is_empty(),
+                "missing reply, batch {batch}, IPv6={v6}"
+            );
+        }
+    }
+}
+
 // Keep each NTP byte intact so only the transport checksum changes.
 fn bad_auth_udp_checksum(mut frame: Vec<u8>, v6: bool) -> Vec<u8> {
     let at = if v6 { 60 } else { 40 };
@@ -274,4 +436,99 @@ fn rfc8573_s3_signed_server_requests_also_require_a_valid_udp_checksum() {
         assert_eq!(seen.len(), frames.len());
         assert_eq!(count, limit + 1);
     }
+}
+
+#[test]
+fn rfc768_s1_signed_ipv4_server_accepts_absent_and_encoded_zero_checksum() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const UDP: usize = 34;
+    const NTP: usize = UDP + 8;
+    const NONCE: u64 = 0x3210_fedc_a980_7654;
+    const PORT: u16 = 39000;
+
+    let signed = signed_request(&build_request(6, 0xec, NONCE), 1, CMAC_KEY);
+    let mut invalid_tag = signed.clone();
+    invalid_tag[67] ^= 1;
+    let mut bad = rfc_request_from_port(false, PORT + 1, &invalid_tag);
+    bad[UDP + 6..NTP].fill(0);
+    let mut absent = rfc_request_from_port(false, PORT, &signed);
+    absent[UDP + 6..NTP].fill(0);
+    let mut encoded = rfc_request_from_port(false, 0, &signed);
+    encoded[UDP + 6..NTP].fill(0);
+    let port = !fold(sum16(giga_udp_pseudo(&encoded, UDP), &encoded[UDP..]));
+    assert!(![0, 7, 13, 17, 19, 37, PORT, PORT + 1].contains(&port));
+    encoded[UDP..UDP + 2].copy_from_slice(&port.to_be_bytes());
+    giga_set_udp_checksum(&mut encoded);
+    assert_eq!(&encoded[UDP + 6..NTP], &[0xff; 2]);
+
+    let frames = [(bad, 120), (absent, 120), (encoded, 120)];
+    let mut expected = VecDeque::from([PORT, port]);
+    let seen = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+        &frames,
+        60_000,
+        &[U::from(CMAC_KEY)],
+        |frame, _, _, _| {
+            let port = expected.pop_front().expect("unexpected signed IPv4 reply");
+            let eth = body(frame, frame.len() - 4, "signed IPv4 reply");
+            let p = &eth[NTP..];
+            assert_eq!(p.len(), 68);
+            assert_eq!(&eth[UDP + 2..UDP + 4], &port.to_be_bytes());
+            assert_eq!(be64(&p[24..32]), NONCE);
+            assert_eq!(&p[48..52], &1u32.to_be_bytes());
+            assert_eq!(&p[52..], &cmac48(&p[..48]));
+            (vec![], false)
+        },
+    );
+    assert_eq!(seen.len(), frames.len());
+    assert!(expected.is_empty());
+}
+
+#[test]
+fn rfc8200_s8_1_signed_server_accepts_encoded_zero_and_drops_absent_checksum() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<true>>;
+    const UDP: usize = 54;
+    const NTP: usize = UDP + 8;
+    const NONCE: u64 = 0x3210_fedc_a980_7654;
+
+    let signed = signed_request(&build_request(6, 0xec, NONCE), 1, CMAC_KEY);
+    let mut valid = rfc_request_from_port(true, 0, &signed);
+    valid[UDP + 6..NTP].fill(0);
+    // Balance the checksum with the source port, outside the signed NTP bytes.
+    let port = !fold(sum16(giga_udp_pseudo(&valid, UDP), &valid[UDP..]));
+    assert!(![0, 7, 13, 17, 19, 37].contains(&port));
+    valid[UDP..UDP + 2].copy_from_slice(&port.to_be_bytes());
+    assert_eq!(
+        fold(sum16(giga_udp_pseudo(&valid, UDP), &valid[UDP..])),
+        0xffff
+    );
+    giga_set_udp_checksum(&mut valid);
+    assert_eq!(&valid[UDP + 6..NTP], &[0xff; 2]);
+
+    // Give the rejected packets a distinct origin so even a RATE reply
+    // incorrectly caused by one of them is distinguishable.
+    let other = signed_request(&build_request(6, 0xec, NONCE + 1), 1, CMAC_KEY);
+    let mut absent = rfc_request_from_port(true, port, &other);
+    absent[UDP + 6..NTP].fill(0);
+    let limit = Test::RATE_LIMIT_PER_S;
+    let mut frames = vec![(absent, 120); usize::from(limit)];
+    frames.extend((0..=limit).map(|_| (valid.clone(), 120)));
+    let mut replies = 0;
+    let seen = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+        &frames,
+        160_000,
+        &[U::from(CMAC_KEY)],
+        |frame, _, _, _| {
+            let eth = body(frame, frame.len() - 4, "signed IPv6 reply");
+            let p = &eth[NTP..];
+            assert_eq!(&eth[UDP + 2..UDP + 4], &port.to_be_bytes());
+            assert_eq!(p.len(), 68);
+            assert_eq!(be64(&p[24..32]), NONCE);
+            assert_eq!(p[1], if replies == limit { 0 } else { 16 });
+            assert_eq!(&p[52..], &cmac48(&p[..48]));
+            replies += 1;
+            (vec![], false)
+        },
+    );
+    assert_eq!(seen.len(), frames.len());
+    assert_eq!(replies, limit + 1);
 }

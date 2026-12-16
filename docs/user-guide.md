@@ -4,10 +4,11 @@ Ce guide va du clonage du dépôt aux fichiers Verilog prêts pour Vivado, puis 
 preuves et l'emplacement de chaque module. La mise en service sur la carte est dans
 [bringup.md](bringup.md), la configuration réseau dans [config-guide.md](config-guide.md).
 
-**Ce qui a été exécuté et ce qui ne l'a pas été.** Tout ce qui précède la synthèse (génération du Verilog,
-tests, preuves, estimation de ressources) a été exécuté dans l'environnement de développement. Vivado ne
-l'a jamais été, et la carte non plus : les étapes Vivado de ce guide sont écrites d'après
-`tools/vivado/build.tcl` et ne sont pas vérifiées.
+Les régressions Rust et les modèles Python s’exécutent en local. Pour le profil scindé déployé sur
+Arty A7-100T, le flux `tools/vivado/bringup_debug.tcl` valide les horloges à 100/50/25 MHz avec
+50 ps d’incertitude de hold avant d’écrire le bitstream. Voir [le timing](timing.md) et
+[le guide de débogage sur carte](bringup-debug.md). Les preuves formelles sont répertoriées
+dans [leur rapport](formal-report.md).
 
 ## 1. Prérequis
 

@@ -108,7 +108,7 @@ class SyncTest(unittest.TestCase):
         s = sel(root_disp=0xFFFFFFF0, disp=1 << 40)
         self.assertEqual(sync.root_disp_of(s, NOW, 0xE8), 0xFFFFFFFF)
         s = sel(root_delay=0xFFFFFFFF, delay=1 << 32)
-        self.assertEqual(sync.root_delay_of(s), 0xFFFFFFFF)
+        self.assertEqual(sync.root_delay_of(s), 0xFFFF)
 
     def test_held_values_when_unsynchronised(self):
         st = sync.pop(State(), sel(peer=1), NOW)

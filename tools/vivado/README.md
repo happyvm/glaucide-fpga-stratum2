@@ -1,11 +1,15 @@
 # Construction Vivado (Arty A7-100T)
 
-Script non interactif (tâche T0.5) : synthèse, placement-routage, bitstream et rapports, en flot
-« non-projet ». **Il n'a pas été exécuté** : Vivado n'est pas disponible dans l'environnement où il a été
-écrit. Seule la partie Verilog a été vérifiée (yosys : `hierarchy -check`, `proc`, `check -assert`, et
-une synthèse `synth_xilinx` sans erreur jusqu'au mappage ABC, qui ne s'exécute pas avec le yosys WebAssembly
-disponible : environ 14 900 bascules et 343 primitives de RAM distribuée `RAM64M`/`RAM32M` avant
-optimisation par Vivado, aucun nombre de LUT fiable).
+Pour le profil natif 32 bits à horloges scindées, utiliser
+[`bringup_debug.tcl`](bringup_debug.tcl). Ce flux applique 50 ps d’incertitude de hold à
+100/50/25 MHz et écrit le bitstream seulement après validation du setup et du hold.
+Les résultats et la procédure JTAG sont dans [le suivi de timing](../../docs/timing.md)
+et [le guide de mise en service](../../docs/bringup-debug.md).
+
+Le script historique `build.tcl` construit le profil de base en flot non-projet.
+Il produit la synthèse, les points de contrôle de l’implémentation, le bitstream et les rapports.
+Pour comparer les ressources de profils différents, utiliser le rapport post-routage du profil
+correspondant dans [le suivi de timing](../../docs/timing.md).
 
 ## Utilisation
 

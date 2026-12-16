@@ -10,6 +10,9 @@ use txhdl::types::{Bit, U};
 const SECOND: u64 = 1 << 32;
 const POLL: u64 = 16 * SECOND;
 
+#[path = "support/ntp_refid_vectors.rs"]
+mod ntp_refid_vectors;
+
 #[test]
 fn rfc5905_s7_3_ipv6_refid_uses_all_address_bytes_in_network_order() {
     // Independent hashlib references on the 16 network-order octets.
@@ -60,12 +63,12 @@ fn simulate_refs<C: ConfigSet>(
     plan: impl IntoIterator<Item = (u8, u8)>,
     ref_id: impl Fn(u64, u8) -> u32,
 ) -> Vec<Snapshot> {
-    simulate_metrics::<C>(plan, |round, peer| (ref_id(round, peer), 0, 0))
+    simulate_metrics::<C>(plan, |round, peer| (ref_id(round, peer), 0, 0, 0))
 }
 
 fn simulate_metrics<C: ConfigSet>(
     plan: impl IntoIterator<Item = (u8, u8)>,
-    metrics: impl Fn(u64, u8) -> (u32, i64, u32),
+    metrics: impl Fn(u64, u8) -> (u32, i64, u32, u32),
 ) -> Vec<Snapshot> {
     const SETTLE: u64 = ntp_fpga::clock_filter::MAX_EVENT_CYCLES
         + ntp_fpga::selection::MAX_EVENT_CYCLES as u64
@@ -106,7 +109,7 @@ fn simulate_metrics<C: ConfigSet>(
             }
             if responding & (1 << peer) != 0 {
                 assert!(sample.ready().to_bool());
-                let (ref_id, offset, root_disp) = metrics(round, peer);
+                let (ref_id, offset, root_delay, root_disp) = metrics(round, peer);
                 sample.send(Sample {
                     epoch: Bit::One,
                     peer: U::from(peer),
@@ -116,6 +119,7 @@ fn simulate_metrics<C: ConfigSet>(
                     stratum: U::from(source_stratum),
                     ref_id: U::from(ref_id),
                     offset: U::from(offset as u64),
+                    root_delay: U::from(root_delay),
                     root_disp: U::from(root_disp),
                     ..Sample::default()
                 });
@@ -156,7 +160,7 @@ fn rfc5905_s11_2_3_four_sources_publish_one_local_increment_after_combining() {
         .sum();
     for theta in [0i64, 1 << 26, -(1 << 26)] {
         let snapshots = simulate_metrics::<BoardFrance>([(0xf, 1); 12], |_, _| {
-            (u32::from_be_bytes(*b"GPS\0"), theta, BASE)
+            (u32::from_be_bytes(*b"GPS\0"), theta, 0, BASE)
         });
         let local = filtered + 256 + u128::from(theta.unsigned_abs());
         let extra = local.max((1u128 << 32).div_ceil(200)).div_ceil(1 << 16);
@@ -167,6 +171,22 @@ fn rfc5905_s11_2_3_four_sources_publish_one_local_increment_after_combining() {
     }
 }
 
+#[test]
+fn rfc1305_s3_2_1_selection_accepts_small_negative_root_delay_samples() {
+    let snapshots = simulate_metrics::<BoardFrance>([(0xf, 1); 24], |round, _| {
+        // Signed 16.16: +/- 1/65536 s, much smaller than the 10 ms path delay.
+        let root_delay = if (8..16).contains(&round) { u32::MAX } else { 1 };
+        (u32::from_be_bytes(*b"GPS\0"), 0, root_delay, 0)
+    });
+    for (round, expected) in [(7, (true, 2)), (15, (true, 2)), (23, (true, 2))] {
+        assert_eq!(
+            (snapshots[round].0, snapshots[round].1),
+            expected,
+            "round {round}"
+        );
+    }
+}
+
 // RFC 8633 §§3.2 and 3.7.1 discuss the case of two mutually consistent
 // pairs using different time scales. Model a fixed gap over one window.
 #[test]
@@ -174,7 +194,7 @@ fn rfc8633_s3_2_two_time_scales_without_a_majority_raise_the_alarm() {
     for group in [0b0011u8, 0b0101, 0b1001] {
         let snapshots = simulate_metrics::<BoardFrance>([(0xf, 1); 12], |_, peer| {
             let theta = if group & (1 << peer) == 0 { 0 } else { 1 << 28 };
-            (u32::from_be_bytes(*b"GPS\0"), theta, 0)
+            (u32::from_be_bytes(*b"GPS\0"), theta, 0, 0)
         });
         for &(locked, level, _, _, _) in &snapshots[7..] {
             assert_eq!((locked, level), (false, 16), "group={group:04b}");
@@ -213,7 +233,7 @@ fn rfc8633_s3_7_1_two_sources_with_gradual_smear_lose_consensus_then_recover() {
                     } else {
                         0
                     };
-                    (GPS, ticks, 0)
+                    (GPS, ticks, 0, 0)
                 });
             assert_eq!((snapshots[15].0, snapshots[15].1), (true, 2));
             for snapshot in &snapshots[END as usize - 12..END as usize] {
@@ -240,11 +260,11 @@ fn rfc8633_s3_7_1_two_sources_with_gradual_smear_lose_consensus_then_recover() {
 const LOCAL_REFS: [u32; 3] = [0xc000_0201, 0x46a7_b639, 0x39ab_9b37];
 const EXTERNAL: u32 = 0xc633_6407;
 
-struct LinkLocalOnly;
+struct LinkLocalOnly<const IPV4: u32 = { Test::LOCAL_IP4 }>;
 
-impl ConfigSet for LinkLocalOnly {
+impl<const IPV4: u32> ConfigSet for LinkLocalOnly<IPV4> {
     const LOCAL_MAC: u64 = Test::LOCAL_MAC;
-    const LOCAL_IP4: u32 = Test::LOCAL_IP4;
+    const LOCAL_IP4: u32 = IPV4;
     const GATEWAY_IP4: u32 = Test::GATEWAY_IP4;
     const NETMASK4: u32 = Test::NETMASK4;
     const GATEWAY_IP6: u128 = Test::GATEWAY_IP6;
@@ -262,6 +282,25 @@ impl ConfigSet for LinkLocalOnly {
     const KOD_ENABLE: bool = Test::KOD_ENABLE;
     const RATE_SECRET: u64 = Test::RATE_SECRET;
     const ENTROPY_SEED: u64 = Test::ENTROPY_SEED;
+}
+
+#[test]
+fn rfc9748_s4_1_private_primary_refid_and_secondary_address_can_share_bytes() {
+    const PRIVATE_REFID: u32 = u32::from_be_bytes(*b"X1Z9");
+    let plan = [(3, 1); 8]
+        .into_iter()
+        .chain([(3, 2); 8])
+        .chain([(3, 1); 8]);
+    // Both upstreams report bytes equal to the local IPv4 address. Their
+    // meaning changes with stratum, independently of the transport family.
+    let trace = simulate_refs::<LinkLocalOnly<PRIVATE_REFID>>(plan, |_, _| PRIVATE_REFID);
+    for (round, expected) in [(7, (true, 2)), (15, (false, 16)), (23, (true, 2))] {
+        assert_eq!((trace[round].0, trace[round].1), expected, "round {round}");
+    }
+    let ipv4_upstream = Test::UPSTREAM[0].1 as u32;
+    assert_eq!(trace[7].2, ipv4_upstream);
+    assert_eq!(trace[23].2, ipv4_upstream);
+    assert_eq!(trace[23].3, 14 * POLL);
 }
 
 #[test]
@@ -403,6 +442,30 @@ fn four_peers_fail_over_across_era_then_recover_from_total_loss() {
             );
         }
     }
+}
+
+#[test]
+fn rfc5905_s11_2_3_stratum_ceiling_releases_sync_until_a_usable_update() {
+    let plan = [(0b1111, 14); 8]
+        .into_iter()
+        .chain([(0b1111, 15); 8])
+        .chain([(0b1111, 14); 8]);
+    let snapshots = simulate::<BoardFrance>(plan);
+    let upstreams = BoardFrance::UPSTREAM.map(|(_, ip, _)| ip as u32);
+    let (locked, level, id, _, _) = snapshots[7];
+    assert_eq!((locked, level), (true, 15));
+    assert!(upstreams.contains(&id));
+
+    let (locked, level, held_id, held_stamp, _) = snapshots[8];
+    assert_eq!((locked, level), (false, 16));
+    assert!(upstreams.contains(&held_id));
+    for &(locked, level, id, stamp, _) in &snapshots[9..16] {
+        assert_eq!((locked, level, id, stamp), (false, 16, held_id, held_stamp));
+    }
+    let (locked, level, id, recovered_stamp, _) = snapshots[23];
+    assert_eq!((locked, level), (true, 15));
+    assert!(upstreams.contains(&id));
+    assert_eq!(recovered_stamp, 14 * POLL);
 }
 
 // RFC 5905 §7.3. The Reference Timestamp identifies the last correction.

@@ -43,10 +43,12 @@ pub fn elapsed(now: U<64>, since: U<64>) -> U<64> {
 
 /// RFC 5905 §§6,8. Apply only to time samples, never KoD. Zero means
 /// unknown, so it can also mark an empty per-association T3 history.
-/// Compare for equality only: the server clock may step or change era.
+/// Compare previous T3 for equality only. The reference time may be
+/// unknown, or precede T3 across the era boundary (Appendix A.5.1.1).
 #[txhdl::lower]
-pub(crate) fn valid_server_times(t2: U<64>, t3: U<64>, last_t3: U<64>) -> Bit {
-    Bit::from(t2 != 0u64) & Bit::from(t3 != 0u64) & Bit::from(t3 != last_t3)
+pub(crate) fn valid_server_times(t2: U<64>, t3: U<64>, reference: U<64>, last_t3: U<64>) -> Bit {
+    let reference_ok = Bit::from(reference == 0u64) | !(t3 - reference).bit(63);
+    Bit::from(t2 != 0u64) & Bit::from(t3 != 0u64) & Bit::from(t3 != last_t3) & reference_ok
 }
 
 /// Check arrival time even when RX wins arbitration over the timeout scan.

@@ -439,6 +439,7 @@ pub struct NtpClient {
     pub pos: Reg<U<6>>,
     /// Bytes 0..15, byte 0 in bits 127..120 once complete.
     pub hdr: Reg<U<128>>,
+    pub reference_time: Reg<U<64>>,
     pub org: Reg<U<64>>,
     /// `org` == the nonce of slot `ix`, registered every cycle (task F3:
     /// the 64-bit compare ends at a register; in `CHK` it holds the
@@ -882,7 +883,7 @@ impl
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
                 & self.oke.get()
-                & (unusable | valid_server_times(t2, t3, self.m_last_t3.read(ix)));
+                & (unusable | valid_server_times(t2, t3, self.reference_time.get(), self.m_last_t3.read(ix)));
             // Kiss-o'-Death (F9): RATE backs off, DENY / RSTR kill the slot.
             let r_rid = hdr.slice::<0, 32>();
             let kod = Bit::from(r_st == U::<8>::from(0u8));
@@ -1202,6 +1203,8 @@ impl
                 scan_decide & !sc_act ? sp: ix + U::<2>::from(1u8),
                 take_b & Bit::from(pos < 48) ? pos: pos + U::<6>::from(1u8),
                 take_b & Bit::from(pos < 16) ? hdr: (hdr << 8u32) | data.zext::<128>(),
+                take_b & Bit::from(pos >= 16) & Bit::from(pos < 24) ?
+                    reference_time: (self.reference_time.get() << 8u32) | d64,
                 take_b & Bit::from(pos >= 24) & Bit::from(pos < 32) ? org: (self.org.get() << 8u32) | d64,
                 take_b & Bit::from(pos >= 32) & Bit::from(pos < 40) ? t2: (t2 << 8u32) | d64,
                 take_b & Bit::from(pos >= 40) & Bit::from(pos < 48) ? t3: (t3 << 8u32) | d64,

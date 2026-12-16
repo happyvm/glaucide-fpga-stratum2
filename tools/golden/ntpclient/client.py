@@ -223,7 +223,7 @@ def make_sample(slot: int, req: Request, reply: bytes, t4: int, *, src: Optional
     age = ((t4 >> 32) - (req.t1 >> 32)) & M32
     if not req.outstanding or DEADLINE_S <= age < (1 << 31):
         return Reject(R_IDLE)
-    b0, stratum, _poll, prec, rdel, rdisp, rid, _rts, org, t2, t3 = _unpack(reply)
+    b0, stratum, _poll, prec, rdel, rdisp, rid, rts, org, t2, t3 = _unpack(reply)
     li, vn, mode = b0 >> 6, (b0 >> 3) & 7, b0 & 7
     if mode != 4:
         return Reject(R_MODE)
@@ -237,7 +237,7 @@ def make_sample(slot: int, req: Request, reply: bytes, t4: int, *, src: Optional
         return Reject(R_STRATUM, miss=True)
     if li == 3:
         return Reject(R_LEAP, miss=True)
-    if not t2 or not t3:
+    if not t2 or not t3 or (rts and s64(t3 - rts) < 0):
         return Reject(R_UNKNOWN_TIME)
     if t3 == req.last_t3:
         return Reject(R_DUPLICATE)
@@ -416,7 +416,7 @@ def gen_cases(seed=0x5EED, n=400):
         pay = build_reply(li=li, vn=vn, mode=mode, stratum=stratum, poll=rng.randrange(4, 11),
                           precision=prec_peer, root_delay=rng.randrange(1 << 32),
                           root_disp=rng.randrange(1 << 32), ref_id=ref_id,
-                          ref_ts=rng.randrange(1 << 64), org=org, t2=t2, t3=t3, ext=ext)
+                          ref_ts=t3 - (rng.randrange(1 << 64) >> 1), org=org, t2=t2, t3=t3, ext=ext)
         if rng.random() < 0.03:
             pay = pay[:rng.randrange(1, 48)]
         cases.append((slot, Request(addr, v6, t1, True, our, rnd), src, fam, sport, err, t4, pay))

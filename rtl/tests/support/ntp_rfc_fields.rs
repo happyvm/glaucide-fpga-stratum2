@@ -46,6 +46,53 @@ fn rfc5905_s8_first_order_differences_are_widened_before_averaging() {
     check_wide_timestamp_differences::<true, true>();
 }
 
+fn check_subtick_offset_rounding<const WIDE: bool, const TAGGED: bool>() {
+    const START: u64 = u64::MAX - 0x7ff;
+    const BACK: u64 = 512;
+    const RESIDENCE: u64 = 4096;
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for bias in [-64i64, 0, 64] {
+            for asymmetry in -17i64..=17 {
+                let mut b = bench_profile::<WIDE, TAGGED>();
+                b.set_ntp(START);
+                b.slot(0, peer, v6, true);
+                b.until_reqs(1, 300);
+                let q = b.reqs[0].clone();
+                if TAGGED {
+                    b.confirm(q.t1(), START);
+                }
+                let outward = BACK.wrapping_add_signed(asymmetry);
+                let t2 = START.wrapping_add(outward).wrapping_add_signed(bias);
+                let t3 = t2.wrapping_add(RESIDENCE);
+                let t4 = START.wrapping_add(outward + RESIDENCE + BACK);
+                let mut r = rfc_time_reply(&q, START);
+                r.pay[32..40].copy_from_slice(&t2.to_be_bytes());
+                r.pay[40..48].copy_from_slice(&t3.to_be_bytes());
+                r.rx_ts = t4;
+                b.feed(r);
+
+                assert_eq!(b.samples_got.len(), 1);
+                let sample = &b.samples_got[0].0;
+                let expected = bias + asymmetry.div_euclid(2);
+                assert_eq!(
+                    sample.offset.raw() as u64 as i64,
+                    expected,
+                    "bias={bias}, asymmetry={asymmetry}, IPv6={v6}"
+                );
+                assert_eq!(sample.delay.raw(), u128::from(outward + BACK));
+                assert_eq!(sample.t4.raw(), u128::from(t4));
+            }
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s8_subtick_rounding_is_consistent_across_era_and_client_widths() {
+    check_subtick_offset_rounding::<false, false>();
+    check_subtick_offset_rounding::<true, false>();
+    check_subtick_offset_rounding::<true, true>();
+}
+
 fn check_wire_metadata<const WIDE: bool, const TAGGED: bool>(v6: bool, base: u8) {
     let mut b = bench_profile::<WIDE, TAGGED>();
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
@@ -73,6 +120,39 @@ fn check_wire_metadata<const WIDE: bool, const TAGGED: bool>(v6: bool, base: u8)
     assert_eq!(b.samples_got.len(), 1);
     assert!(b.misses.is_empty());
     check_good(&b.samples_got[0].0, &with_t1(&q, T0), &r, 0);
+}
+
+#[test]
+fn rfc5905_a5_1_1_client_rejects_reference_time_later_than_transmit() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let ms = SEC / 1000;
+        // Put T3 on either side of the wrap. The reference time may cross
+        // that boundary in either direction by two least-significant units.
+        for t3 in [u64::MAX, 1] {
+            let t1 = t3.wrapping_sub(2 * ms);
+            for reference in [0, t3.wrapping_sub(2), t3, t3.wrapping_add(2)] {
+                let mut b = bench_profile::<true, true>();
+                b.set_ntp(t1);
+                b.slot(0, peer, v6, true);
+                b.until_reqs(1, 300);
+                let q = b.reqs[0].clone();
+                b.confirm(q.t1(), t1);
+
+                let mut r = rfc_time_reply(&q, t1);
+                assert_eq!(&r.pay[40..48], &t3.to_be_bytes());
+                r.pay[16..24].copy_from_slice(&reference.to_be_bytes());
+                b.feed(r.clone());
+                if reference == t3.wrapping_add(2) {
+                    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+                    r.pay[16..24].copy_from_slice(&t3.to_be_bytes());
+                    b.feed(r.clone());
+                }
+                assert_eq!(b.samples_got.len(), 1, "T3={t3:#x}, ref={reference:#x}");
+                check_good(&b.samples_got[0].0, &with_t1(&q, t1), &r, 0);
+                assert!(b.misses.is_empty());
+            }
+        }
+    }
 }
 
 #[test]

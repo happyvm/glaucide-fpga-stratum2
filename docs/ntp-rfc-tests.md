@@ -4,7 +4,7 @@ Les tests Rust dont le nom commence par `rfc<numéro>_s<section>_` ou `rfc<numé
 
 ## Relancer les contrôles
 
-La commande depuis la racine du dépôt sélectionne les 165 cas actifs NTP, CMAC, RefID et transport associé. Le test RFC 1071 de somme de contrôle UDP s’exécute dans le banc `csum` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
+La commande depuis la racine du dépôt sélectionne les 200 cas actifs NTP, CMAC, RefID et transport associé. Les trois tests RFC 1071 s’exécutent dans le banc `csum` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
 
 ```sh
 cargo test --release -p ntp_fpga --test clock_filter --test client_sync --test ntp_client --test ntp_server --test ntp_server_native32 --test selection --test servo --test sync_state --test top_split32 --no-fail-fast -- rfc
@@ -21,7 +21,7 @@ cargo test --release -p ntp_fpga --test selection -- rfc5905_s11_2_1_
 cargo test --release -p ntp_fpga --test selection -- rfc_selection::
 cargo test --release -p ntp_fpga --test servo -- rfc_discipline::
 cargo test --release -p ntp_fpga --test ntp_client --test client_sync -- first_order_differences wire_metadata_is_independent ipv6_refid_uses_all single_block_md5
-cargo test --release -p ntp_fpga --test csum -- rfc1071_section3_example
+cargo test --release -p ntp_fpga --test csum -- rfc1071
 cargo test --release -p ntp_fpga --test ntp_client --test top_split32 -- every_nonempty_short all_address_and_source_port empty_payload_and_wrong_destination_port upstream_distinguishes_absent
 cargo test --release -p ntp_fpga --test clock_filter -- rfc_filter_matrix::
 cargo test --release -p ntp_fpga --test ntp_client -- every_four_poll_outcome disabled_association_forgets
@@ -38,8 +38,26 @@ cargo test --release -p ntp_fpga --test top_split32 -- rfc5905_s9_2_valid_cmac
 cargo test --release -p ntp_fpga --test sync_state -- rfc5905_s12_
 cargo test --release -p ntp_fpga --test sync_state --test client_sync --test top_split32 -- rfc5905_s7_2_ rfc5905_s11_2_3_ rfc5905_s12_ rfc8633_s3_2_
 cargo test --release -p ntp_fpga --test top_split32 -- server_advertises_loss rfc5905_s7_3_ipv6
+cargo test --release -p ntp_fpga --test client_sync --test top_split32 -- rfc1305
+cargo test --release -p ntp_fpga --test ntp_server_native32 -- rfc4330
+cargo test --release -p ntp_fpga --test top_split32 -- rfc768 rfc7821 rfc8200
+cargo test --release -p ntp_fpga --test client_sync --test ntp_client --test ntp_server_native32 -- rfc9748
 python3 -m unittest discover tools/golden/ntpclient
 ```
+
+## Somme de contrôle Internet
+
+Le [banc Rust](../rtl/tests/csum.rs) vérifie que les sommes partielles se recomposent après chacune des 1 768 positions de coupure testées, en réalignant les octets lorsque la coupure est impaire. Un second test vérifie l’effet de l’inversion des octets, avec remplissage à zéro de la dernière paire si nécessaire. Les jeux couvrent des octets nuls, des retenues répétées et des longueurs proches de la MTU. [RFC 1071 §2](https://www.rfc-editor.org/rfc/rfc1071.html#section-2)
+
+## Vérifications dépendant des fonctions à venir
+
+| Exigence ou comportement à vérifier | Précondition | Preuve attendue |
+|---|---|---|
+| [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4), port source du client amont | Allocation et suivi des ports dans le client FPGA | Capturer le port choisi pour chaque association. Tester aussi deux associations vers la même adresse avec des ports locaux distincts et vérifier que réponses et KoD agissent uniquement sur le sondage correspondant. |
+| [RFC 9769 §2](https://www.rfc-editor.org/rfc/rfc9769.html#section-2), mode entrelacé du client | Calcul et stockage des mesures entrelacées côté client | Enchaîner une réponse classique, une réponse entrelacée, une perte et un repli. Vérifier T1 à T4 contre une horloge et des temps de transit indépendants. |
+| [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) et [RFC 8573 §3](https://www.rfc-editor.org/rfc/rfc8573.html#section-3), extensions et MAC | Analyse des champs et authentification sur la longueur mise en œuvre | Rejouer les longueurs et fins ambiguës de la matrice. Vérifier le traitement d’une extension inconnue valide, d’une troncature et d’une modification dans les octets couverts par le MAC. |
+| [RFC 5905 §7.3](https://www.rfc-editor.org/rfc/rfc5905.html#section-7.3), seconde intercalaire | Gestion du calendrier des secondes intercalaires. Le [banc d’état](../rtl/tests/sync_state.rs) observe LI 0 avec une source sélectionnée qui annonce LI 1 ou LI 2, puis LI 3 à la perte de synchronisation. Le [banc MII](../rtl/tests/support/ntp_rfc_wire.rs) confirme que les clients IPv4 et IPv6 reçoivent LI 0 en strate 2 pendant les deux annonces amont. | Vérifier les annonces LI 1 et LI 2, le passage de la frontière temporelle, puis l’effacement de l’annonce. |
+| [RFC 7821 §3.2.2](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.2.2), émission facultative du complément UDP | Insertion et mise à jour de l’extension à l’émission dans le profil sans clé | Capturer le T3 et le SFD, recalculer la somme UDP sur la trame finale et vérifier le champ de complément. Faire le même échange signé pour vérifier l’absence de cette extension. |
 
 ## Extensions, authentification et ports UDP
 
@@ -47,28 +65,84 @@ Le [banc client](../rtl/tests/support/ntp_rfc_client.rs) utilise les tailles de 
 
 Le [banc MII](../rtl/tests/support/ntp_rfc_wire.rs) vérifie séparément le profil à clé partagée. Il n’accepte que 48 octets d’en-tête, 4 octets d’identifiant et 16 octets de signature. Une réponse de 48 à 67 octets, un crypto-NAK au sens de la [RFC 5905 §9.2](https://www.rfc-editor.org/rfc/rfc5905.html#section-9.2), une extension absente du calcul de signature ou des données après le MAC ne doivent produire aucune mesure ni appliquer un KoD. Une réponse valide doit encore pouvoir clore le même sondage.
 
-La [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4) recommande la randomisation du port source côté client. Le [serveur 32 bits](../rtl/tests/ntp_server_native32.rs) est testé face à ces clients sur les 16 384 ports de 49 152 à 65 535 pour chaque famille IP. Changer de port conserve le quota de la source. Une réponse RATE doit revenir sur le port de la requête concernée. Le client amont du FPGA conserve son port fixe 123.
+La [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4) recommande la randomisation du port source côté client. Le [serveur 32 bits](../rtl/tests/ntp_server_native32.rs) est testé face à ces clients sur tous les ports UDP pour chaque famille IP. Changer de port conserve le quota de la source. Une réponse RATE doit revenir sur le port de la requête concernée. Le client amont du FPGA conserve son port fixe 123.
 
 ## Périmètre des RFC
+
+L’inventaire contient 203 tests Rust nommés par RFC. La commande principale en sélectionne 200. Le banc `csum` contient les trois autres. Un test paramétré compte une fois, même lorsqu’il exécute plusieurs milliers d’échanges.
+
+| RFC | Tests nommés |
+|---|---:|
+| 768 | 1 |
+| 1071 | 3 |
+| 1305 | 2 |
+| 1321 | 2 |
+| 4330 | 1 |
+| 4493 | 4 |
+| 5905 | 122 |
+| 7821 | 3 |
+| 7822 | 10 |
+| 8200 | 3 |
+| 8573 | 7 |
+| 8633 | 15 |
+| 9109 | 5 |
+| 9748 | 3 |
+| 9769 | 22 |
 
 | RFC | Fonctions exercées en Rust | Fonctions ou exigences hors du profil actuel |
 |---|---|---|
 | 5905 | Formats, modes client et serveur, KoD, échanges amont, filtre, sélection, discipline et sondage | Modes symétrique, diffusion et manycast, association dynamique, gestion effective des secondes intercalaires et algorithme complet de discipline de référence |
+| 1305 §3.2.1 | Le [banc de synchronisation](../rtl/tests/client_sync.rs) fournit quatre sources cohérentes avec un délai racine de +1, −1 puis +1 unité 16.16. Le [banc MII](../rtl/tests/support/ntp_rfc_wire.rs) vérifie que le FPGA reste en strate 2 en IPv4 et en IPv6. La sélection conserve le signe, et l’état publié ajoute le délai local avant de saturer au maximum positif signé. | [RFC 1305 §3.2.1](https://www.rfc-editor.org/rfc/rfc1305.html#section-3.2.1) |
+| 4330 §5 | Le [serveur natif](../rtl/tests/ntp_server_native32.rs) répond aux requêtes SNTP unicast minimales v3 et v4 en IPv4 et en IPv6. Il vérifie le retour sur le port source, la version de la réponse et la copie intacte du champ Transmit dans Origine, y compris lorsqu’il vaut zéro. | Les versions 1 et 2 restent hors du profil implémenté et le banc observe leur rejet. La RFC 4330 a été remplacée par la RFC 5905. [RFC 4330 §5](https://www.rfc-editor.org/rfc/rfc4330.html#section-5) |
 | 4493 / 8573 | Calcul AES-CMAC et authentification NTP par clé prépartagée | La production calcule le CMAC sur l’en-tête fixe de 48 octets. Les messages NTP authentifiés avec extensions exigeraient de traiter une taille variable. |
+| 7821 §3.2.4 et annexe A | Le [banc MII sans clé](../rtl/tests/support/ntp_rfc_wire.rs) vérifie que le client accepte un T3 compensé et que le serveur renvoie un T1 compensé dans le champ Origine, en IPv4 et en IPv6. Une modification sans compensation laisse le sondage ou le quota intact. | La compensation est appliquée par le banc. L’émission de l’extension par le FPGA reste hors du profil implémenté. [RFC 7821 §3.2.4](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.2.4) et [annexe A](https://www.rfc-editor.org/rfc/rfc7821.html#appendix-A) |
+| 7821 §3.4 | Le [client MII avec CMAC](../rtl/tests/support/ntp_rfc_auth.rs) écarte les réponses horaires et les KoD qui embarquent un complément avant ou après le MAC. Le sondage reste ouvert pour une réponse signée sans extension. | La vérification décrit le profil à en-tête fixe. [RFC 7821 §3.4](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.4) |
 | 7822 | Réception et vidage des extensions inconnues sans clé jusqu’à la MTU | Le profil sans clé traite la suite de l’en-tête comme des octets opaques. Il ne valide pas chaque longueur de champ et le profil signé ne traite pas les extensions. |
 | 8633 | Redondance et divergences d’amonts, limitation et KoD, isolement des modes de contrôle | Politique d’exploitation, surveillance, règles externes d’accès et cohérence de la politique de seconde intercalaire entre serveurs |
 | 9109 | Réponses aux clients utilisant des ports source dynamiques | Le client amont utilise le port UDP 123. Les tests de compatibilité côté serveur n’exercent pas la randomisation côté client FPGA. |
+| 9748 §§4.1–4.3 | Un RefID expérimental de strate 1 reste exploitable lorsque ses octets coïncident avec l’adresse locale. Les mêmes octets en strate 2 déclenchent la protection contre les boucles. Le client conserve sa cadence et reprend après chacun des 109 KoD expérimentaux par famille IP. Le serveur sans CMAC répond aux 4 096 types d’extension privés ou expérimentaux dans les deux familles IP. | La procédure d’attribution et la gestion du registre relèvent de l’IANA. [RFC 9748 §§4.1–4.3](https://www.rfc-editor.org/rfc/rfc9748.html#section-4.1) |
 | 9769 | Serveur en mode entrelacé, repli classique, pertes, cache, changement de port et horodatages MII | Le client amont utilise le mode classique. Les modes entrelacés symétrique et diffusion sont absents. |
-| 8200 §8.1 | Checksum UDP obligatoire sur les réponses NTP IPv6 | Le banc couvre la réception UDP NTP sans encapsulation de tunnel. |
+| 8200 §8.1 | Checksum UDP obligatoire sur les réponses amont et les requêtes NTP signées en IPv6 | Le banc couvre la réception UDP NTP sans encapsulation de tunnel. |
+| 768 | Le [serveur MII](../rtl/tests/support/ntp_rfc_auth.rs) accepte les requêtes IPv4 signées avec checksum absent ou nul calculé encodé en `0xffff`. Un checksum absent laisse la vérification CMAC active. | Le cas couvre le transport IPv4 du service NTP. [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) |
 | 1321 / 1071 | Vecteurs du MD5 à bloc unique pour le RefID IPv6 et calcul de la somme de contrôle Internet | MD5 est utilisé pour l’identifiant IPv6. Le flux d’authentification NTP utilise AES-CMAC. |
 
 Les vecteurs IPv6 calculent le RefID sur les 16 octets réseau et vérifient les adresses globales, locales au lien et à représentation IPv4. Les tests client balaient les trois chemins de réception avec des différences d’horodatage signées dont la somme dépasse 64 bits. Ils vérifient le maintien des champs réseau 16.16 et le décodage de la précision sur les versions 3 et 4. Voir la [RFC 5905 §§6–8](https://www.rfc-editor.org/rfc/rfc5905.html#section-6).
+
+Le [banc MII d’authentification](../rtl/tests/support/ntp_rfc_auth.rs) parcourt également les 1 024 identifiants avec des clés distinctes, en IPv4 et en IPv6. Les 2 048 échanges vérifient le port de retour, l’origine NTP, l’identifiant restitué et le CMAC de la réponse calculé en logiciel. [RFC 8573 §3](https://www.rfc-editor.org/rfc/rfc8573.html#section-3)
+
+Le [banc AES-CMAC](../rtl/tests/support/ntp_rfc_auth.rs) compare à OpenSSL les tags de 33 longueurs, de 0 à 32 octets. Il vérifie l’usage de K1 pour un bloc complet et le placement de l’octet de bourrage avec K2 pour chaque taille de dernier bloc incomplet. Ce test valide aussi le générateur de vecteurs du banc. En production, le FPGA signe l’en-tête fixe NTP de 48 octets. [RFC 4493 §2.4](https://www.rfc-editor.org/rfc/rfc4493.html#section-2.4)
+
+## Extensions sans authentification et fins ambiguës
+
+Le [jeu de 23 suffixes](../rtl/tests/support/ntp_extension_tails.rs) comprend un champ valide de 28 octets, des longueurs nulles, trop courtes, non alignées ou supérieures au contenu disponible, un en-tête ou corps tronqué, un second champ tronqué et une fin de chaîne trop courte. Les autres cas contiennent un octet isolé, quatre octets nuls, un suffixe de 20 octets après un champ valide ou un champ seul de 20 ou 24 octets. Ces tailles ont aussi une interprétation possible comme fin d’authentificateur. Le banc ne leur attribue aucune signification cryptographique. La [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) prévoit notamment un minimum de 28 octets pour le dernier champ sans MAC et de 16 octets pour les champs précédents.
+
+À taille totale fixe, le banc compare une chaîne valide de deux champs de 16 et 28 octets à des longueurs qui décalent, sautent ou absorbent le second en-tête. Il couvre aussi un écart d’un mot sur la longueur du dernier champ et une longueur alignée de 65 532 octets déclarée dans un champ court.
+
+| Profil testé en IPv4 et IPv6 | Comportement observé avec checksum UDP valide |
+|---|---|
+| Client amont sans clé, en 8 bits, 32 bits et 32 bits avec T1 confirmé | Accepte les 23 suffixes. La mesure provient de l’en-tête fixe. |
+| Serveur natif 32 bits avec CMAC désactivé | Répond aux 23 suffixes avec un en-tête NTP de 48 octets. |
+| Serveur mixte avec AES-CMAC activé, requêtes sans clé | Écarte les 23 suffixes sans réponse et conserve le quota pour les requêtes suivantes. |
+
+Une erreur UDP sur le dernier mot suffit à faire rejeter les mêmes datagrammes par le client et le serveur sans clé. Le client accepte ensuite la réponse valide au sondage en cours. Ces tests décrivent les profils existants et laissent les choix de validation pour une passe ultérieure.
+
+| Règle de la [RFC 7822 §3](https://www.rfc-editor.org/rfc/rfc7822.html#section-3) | Preuve et limite actuelle |
+|---|---|
+| Format de champ et politique en présence d’un type inconnu | Les vecteurs couvrent les types inconnus et les longueurs incohérentes. Les profils sans clé ignorent le suffixe entier, tandis que le serveur mixte le rejette. La validation des limites de chaque champ reste ouverte. |
+| §7.5.1.1 et §7.5.1.2, extensions avec MAC et compatibilité des algorithmes | Le banc CMAC envoie des chaînes signées correctement et constate leur rejet par le profil fixe. La reconnaissance de plusieurs types ayant chacun des exigences de MAC et la vérification de leur compatibilité restent ouvertes. |
+| §7.5.1.3, MAC sans extension | Le profil CMAC exerce 20 octets, identifiant inclus, et rejette les longueurs inattendues. La négociation d’un MAC plus long reste hors du profil implémenté. |
+| §7.5.1.4, extensions sans MAC | Vecteurs aux seuils de 16 octets pour un champ intermédiaire et 28 pour le dernier. Le banc observe encore la même acceptation sans clé pour les chaînes valides et mal formées. |
+
+Le même balayage montre qu’un KoD `RATE` dont l’origine ou le checksum est incorrect laisse le sondage ouvert. Le `RATE` valide applique ensuite un seul recul. Un faux en-tête `DENY` placé dans un champ inconnu laisse la mesure et la cadence de rafale intactes. Côté serveur sans CMAC, les paquets opaques admis consomment le quota normal de leur adresse IP, même avec un port source différent à chaque requête. Le banc vérifie `RATE` avec le port et l’origine de chaque requête, puis le rejet silencieux lorsque les KoD sont désactivés.
+
+Le banc serveur natif balaie désormais les 65 536 valeurs du port source UDP dans chacune des deux familles IP, sous contre-pression. Il vérifie le retour sur le port d’origine et la conservation du quota après un rejet des ports 0, 7, 13, 17, 19 et 37. Ces exclusions relèvent de la politique du FPGA. La [RFC 9109 §4](https://www.rfc-editor.org/rfc/rfc9109.html#section-4) porte sur le choix du port par le client.
 
 ## Matrices de sondage, de filtrage et d’état publié
 
 - **Sondages.** Le [banc de cadence](../rtl/tests/support/ntp_rfc_poll_matrix.rs) parcourt 256 suites de quatre sondages par famille IP et par chemin client. Chaque sondage peut recevoir une mesure, expirer, recevoir `INIT` ou recevoir `RATE`. Les 1 536 suites vérifient l’instant du sondage suivant, le compte des réponses et des pertes, le passage de la rafale initiale au régime normal et le plafond du recul. Le banc vérifie aussi la désactivation et la réactivation après `RATE`, `DENY` et `RSTR`, avec rejet du rejeu après réactivation.
 - **Filtre.** Le [modèle à fenêtres glissantes](../rtl/tests/support/ntp_rfc_filter_matrix.rs) compare chaque sortie du FPGA à un modèle Rust qui trie les mesures par délai. Les 5 040 permutations précèdent chacune une nouvelle mesure de meilleur délai. Une séquence de 4 096 événements ajoute quatre sources, des pertes, des strates et indicateurs LI variés, des égalités, des décalages signés extrêmes et des dispersions hors limites. Des cas ciblés vérifient le vieillissement à 15 ppm et l’éviction autour du retour du compteur.
 - **État annoncé.** Le [banc de publication](../rtl/tests/support/ntp_rfc_sync_matrix.rs) compare 4 096 ensembles de champs à un calcul sur 128 bits. Il balaye les 256 valeurs de strate amont avec et sans verrouillage, et vérifie que l’expiration repose sur la dernière correction publiée malgré un âge de mesure différent.
+- **Transition au plafond de strate.** Le [banc de synchronisation](../rtl/tests/client_sync.rs) fait passer quatre sources concordantes de la strate 14 à 15, puis de nouveau à 14. Le FPGA publie successivement la strate 15, l’état non synchronisé à la strate 16 avec la dernière référence conservée, puis la strate 15 avec un horodatage de correction actualisé. [RFC 5905 §11.2.3](https://www.rfc-editor.org/rfc/rfc5905.html#section-11.2.3)
 
 ### Date de référence pendant la seconde zéro
 
@@ -79,7 +153,7 @@ L’arrondi de `Reference Timestamp` à la seconde entière produisait zéro lor
 Le [banc Rust xleave](../rtl/tests/support/ntp_rfc_xleave.rs) vérifie que le serveur associe une seule fois son heure de réception T2 à l’heure d’émission réellement confirmée pour la même réponse, conformément à la [RFC 9769 §2](https://www.rfc-editor.org/rfc/rfc9769.html#section-2).
 
 - Le client simulé conserve le T2 de la dernière réponse reçue. Sur cinq sondages, le banc explore 1 024 combinaisons de quatre événements possibles par sondage. L’échange aboutit, la requête se perd, la réponse se perd après émission ou la transmission reste sans confirmation. Le banc contrôle chaque réponse, puis exige le retour au mode entrelacé au plus tard au deuxième échange réussi, y compris au passage d’ère.
-- Le banc inverse séparément les 64 bits du champ Origin. Il vérifie qu’une erreur ne consomme pas la paire valide. Il teste les deux ordres de lecture des deux entrées du cache, leur expiration à 2 048 s et 16 paires d’adresses IPv4 qui partagent le même emplacement. La capacité et la durée de conservation sont des choix du FPGA.
+- Le banc inverse séparément les 64 bits du champ Origin. Il vérifie qu’une erreur ne consomme pas la paire valide. Il inverse aussi chaque bit du T2 transmis dans la confirmation interne du SFD. Si ce T2 diffère du T2 mémorisé, le serveur répond en mode classique. Une confirmation cohérente permet ensuite de reprendre le mode entrelacé. Le banc teste les deux ordres de lecture des deux entrées du cache, leur expiration à 2 048 s et 16 paires d’adresses IPv4 qui partagent le même emplacement. La capacité et la durée de conservation sont des choix du FPGA.
 - Le [§5](https://www.rfc-editor.org/rfc/rfc9769.html#section-5) décrit un client classique qui recopie T2 par erreur et ignore les réponses entrelacées. Sur 33 sondages, ce client reçoit 17 réponses classiques et ne perd jamais deux mesures consécutives. Un autre scénario vérifie le repli classique lorsque deux requêtes ont le même T2.
 
 ## Intervalle entre deux émissions et expiration des réponses
@@ -193,10 +267,11 @@ Le [banc du servo](../rtl/tests/support/ntp_rfc_discipline.rs) vérifie les tran
 | [RFC 5905 §6](https://datatracker.ietf.org/doc/html/rfc5905#section-6) · `rfc5905_s6_` | Heures inconnues, T1 aléatoire et horodatages avant, pendant et après la limite d’ère, y compris avec sortie bloquée | [Client](../rtl/tests/support/ntp_rfc_client.rs), [serveur 8 bits](../rtl/tests/ntp_server.rs) et [échanges 32 bits](../rtl/tests/support/ntp_rfc_exchange.rs) |
 | [RFC 5905 §7.2](https://datatracker.ietf.org/doc/html/rfc5905#section-7.2) · `rfc5905_s7_2_` | Minimum de dispersion appliqué à chaque saut des strates 1 à 15 et interaction avec les 256 valeurs de précision | [État de synchronisation](../rtl/tests/sync_state.rs) |
 | [RFC 5905 §7.3](https://datatracker.ietf.org/doc/html/rfc5905#section-7.3) · `rfc5905_s7_3_` | LI, version et mode face au limiteur, ordre des octets des champs 16.16, précision, RefID IPv6, date de correction et reprise | [Serveur](../rtl/tests/ntp_server_native32.rs), [client](../rtl/tests/support/ntp_rfc_fields.rs), [synchronisation](../rtl/tests/client_sync.rs), [servo](../rtl/tests/servo.rs), [expiration](../rtl/tests/sync_state.rs) et [MII](../rtl/tests/support/split_client_cases.rs) |
-| [RFC 5905 §7.4](https://datatracker.ietf.org/doc/html/rfc5905#section-7.4) · `rfc5905_s7_4_` | Codes expérimentaux et voisins de RATE, DENY et RSTR. Reprise distincte après un KoD RATE ou une réponse de strate 16 | [Client](../rtl/tests/support/ntp_rfc_client.rs) et [échanges](../rtl/tests/support/ntp_rfc_exchange.rs) |
-| [RFC 5905 §8](https://datatracker.ietf.org/doc/html/rfc5905#section-8) · `rfc5905_s8_` | T3 répété avec une origine correcte, indépendance des quatre amonts, précision locale, asymétrie, T1 confirmé, calcul d’offset sur plus de 64 bits, passage d’ère et contrôle de T4 à l’expiration | [Client](../rtl/tests/support/ntp_rfc_client.rs), [horodatage](../rtl/tests/support/ntp_rfc_fields.rs) et [réception](../rtl/tests/support/ntp_rfc_poll.rs) |
-| [RFC 5905 §9.1](https://datatracker.ietf.org/doc/html/rfc5905#section-9.1) · `rfc5905_s9_1_` | Adresses et ports du sondage, inversion individuelle des bits de l’adresse et du port source, mauvais port de destination et datagramme vide sur MII | [Client](../rtl/tests/support/ntp_rfc_fields.rs) et [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |
+| [RFC 5905 §7.4](https://datatracker.ietf.org/doc/html/rfc5905#section-7.4) · `rfc5905_s7_4_` | Codes expérimentaux et voisins de RATE, DENY et RSTR. Reprise distincte après un KoD RATE ou une réponse de strate 16. Avec quatre sondages ouverts, un DENY ou RSTR valide suspend uniquement l’association correspondante. | [Client](../rtl/tests/support/ntp_rfc_client.rs) et [échanges](../rtl/tests/support/ntp_rfc_exchange.rs) |
+| [RFC 5905 §8](https://datatracker.ietf.org/doc/html/rfc5905#section-8) · `rfc5905_s8_` | T3 répété avec une origine correcte, indépendance des quatre amonts, précision locale, asymétrie, T1 confirmé, calcul d’offset sur plus de 64 bits, passage d’ère et contrôle de T4 à l’expiration. Le banc compare aussi l’arrondi du modèle FPGA sur 630 échanges avec des écarts pairs et impairs autour de zéro au passage d’ère. | [Client](../rtl/tests/support/ntp_rfc_client.rs), [horodatage](../rtl/tests/support/ntp_rfc_fields.rs) et [réception](../rtl/tests/support/ntp_rfc_poll.rs) |
+| [RFC 5905 §9.1](https://datatracker.ietf.org/doc/html/rfc5905#section-9.1) · `rfc5905_s9_1_` | Validation des adresses, ports et origines sur quatre sondages ouverts. Si deux slots partagent la même adresse et les mêmes ports, le client sélectionne le premier slot avant de lire l’origine. La réponse destinée au second est écartée, puis son sondage expire. | [Client](../rtl/tests/support/ntp_rfc_fields.rs), [sondages concurrents](../rtl/tests/support/ntp_rfc_client.rs) et [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |
 | [RFC 5905 §9.2](https://datatracker.ietf.org/doc/html/rfc5905#section-9.2) · `rfc5905_s9_2_` | Aller-retour entre client et serveur, rejeu, heures invalides dans des réponses signées et rejet des 47 préfixes incomplets de l’en-tête NTP | [Client](../rtl/tests/support/ntp_rfc_fields.rs), [échanges](../rtl/tests/support/ntp_rfc_exchange.rs) et [MII](../rtl/tests/support/ntp_rfc_wire.rs) |
+| [RFC 5905 annexe A.5.1.1](https://www.rfc-editor.org/rfc/rfc5905.html#appendix-A.5.1.1) · `rfc5905_a5_1_1_` | Le client rejette une heure de référence ultérieure à T3 et garde le sondage ouvert. Il accepte une heure inconnue, antérieure ou égale à T3. Le banc vérifie aussi la comparaison au passage d’ère. | [Champs client](../rtl/tests/support/ntp_rfc_fields.rs) |
 | [RFC 5905 §10](https://datatracker.ietf.org/doc/html/rfc5905#section-10) · `rfc5905_s10_` | Poids des huit rangs de délai, vieillissement, échantillons manquants et gigue par rapport au meilleur échantillon | [Filtre](../rtl/tests/clock_filter.rs) |
 | [RFC 5905 annexe A.5.2](https://www.rfc-editor.org/rfc/rfc5905.html#appendix-A.5.2) · `rfc5905_a5_2_` | Éviction, rejet des estimations plus anciennes et réacquisition après huit pertes | [Filtre](../rtl/tests/support/ntp_rfc_filter_matrix.rs) |
 | [RFC 5905 §11.2](https://datatracker.ietf.org/doc/html/rfc5905#section-11.2) · `rfc5905_s11_2_` | Majorités opposées, seuil de rejet d’une source aberrante et combinaison avec des poids de 4, 2 et 1 | [Sélection](../rtl/tests/selection.rs) et [calcul indépendant](../rtl/tests/support/ntp_rfc_selection.rs) |
@@ -206,20 +281,23 @@ Le [banc du servo](../rtl/tests/support/ntp_rfc_discipline.rs) vérifie les tran
 | [RFC 5905 §11.3](https://datatracker.ietf.org/doc/html/rfc5905#section-11.3) · `rfc5905_s11_3_` | Seuils, pics de gigue, changement de cadence, perte du verrouillage et reprise | [Servo](../rtl/tests/servo.rs) et [discipline](../rtl/tests/support/ntp_rfc_discipline.rs) |
 | [RFC 5905 annexe A.5.5.6](https://www.rfc-editor.org/rfc/rfc5905.html#appendix-A.5.5.6) · `rfc5905_a5_5_6_` | Saut initial, panique, attente de 900 s, saturation et inversion de la correction | [Discipline](../rtl/tests/support/ntp_rfc_discipline.rs) |
 | [RFC 5905 §12](https://datatracker.ietf.org/doc/html/rfc5905#section-12) · `rfc5905_s12_` | Croissance de la dispersion à 15 ppm sur 1 024 s, arrondi au seuil du format 16.16 et contrôle des champs transmis dans les deux familles IP | [État de synchronisation](../rtl/tests/sync_state.rs) et [MII](../rtl/tests/support/ntp_rfc_wire.rs) |
-| [RFC 5905 §13.1](https://datatracker.ietf.org/doc/html/rfc5905#section-13.1) · `rfc5905_s13_1_` | Dernière émission par amont, confirmations décalées, absentes ou permutées, saut d’horloge et changement d’ère | [Sondages](../rtl/tests/support/ntp_rfc_poll.rs) |
+| [RFC 5905 §13.1](https://datatracker.ietf.org/doc/html/rfc5905#section-13.1) · `rfc5905_s13_1_` | Dernière émission par amont, confirmations décalées, absentes ou permutées, saut d’horloge et changement d’ère. Après réouverture d’une association, l’ancienne confirmation TX, la réponse horaire et le KoD retardés restent sans effet. | [Sondages](../rtl/tests/support/ntp_rfc_poll.rs) |
 | [RFC 5905 §13.2](https://datatracker.ietf.org/doc/html/rfc5905#section-13.2) · `rfc5905_s13_2_` | Historique des huit derniers sondages hors rafale, expiration unique, égalité de délais, cadence en rafale puis en régime normal | [Filtre](../rtl/tests/clock_filter.rs), [client](../rtl/tests/support/ntp_rfc_client.rs), [sondages](../rtl/tests/support/ntp_rfc_poll.rs) et [MII](../rtl/tests/support/ntp_rfc_wire.rs) |
 | [RFC 5905 annexe A.5.3](https://datatracker.ietf.org/doc/html/rfc5905#appendix-A.5.3) · `rfc5905_a5_3_` | Construction de la réponse immédiate, ports UDP, version, mode, Poll et origine en alternant requêtes signées et classiques | [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |
 | [RFC 7822 §3](https://datatracker.ietf.org/doc/html/rfc7822#section-3) · `rfc7822_s3_` | Extensions jusqu’à la MTU, erreur UDP sur le dernier mot, intégrité de l’origine et du KoD, rejet des extensions par le serveur mixte sans consommation de quota | [Client et serveur](../rtl/tests/support/ntp_rfc_client.rs) et [MII](../rtl/tests/support/ntp_rfc_auth.rs) |
-| [RFC 8200 §8.1](https://www.rfc-editor.org/rfc/rfc8200.html#section-8.1) · `rfc8200_s8_1_` | Réponse amont avec checksum absent en IPv4 et IPv6, puis checksum nul calculé transmis sous la forme `0xffff` en IPv6 | [MII](../rtl/tests/support/ntp_rfc_wire.rs) |
+| [RFC 8200 §8.1](https://www.rfc-editor.org/rfc/rfc8200.html#section-8.1) · `rfc8200_s8_1_` | Réponse amont avec checksum absent ou nul calculé. En IPv6, l’inversion individuelle des 16 bits du checksum empêche un KoD d’interrompre le sondage même si le CMAC reste valide. Le serveur mixte rejette les requêtes signées à checksum absent sans consommer le quota et accepte le zéro calculé encodé en `0xffff`. | [Client MII](../rtl/tests/support/ntp_rfc_wire.rs), [serveur MII](../rtl/tests/support/ntp_rfc_auth.rs) |
 | [RFC 9109 §4](https://datatracker.ietf.org/doc/html/rfc9109#section-4) · `rfc9109_s4_` | Retour sur le port dynamique du client et conservation du quota par source, y compris sur MII avec IPv4, IPv6 et CMAC | [Serveur](../rtl/tests/ntp_server_native32.rs) et [MII](../rtl/tests/support/ntp_rfc_ports_and_modes.rs) |
 | [RFC 8633 §3.2](https://datatracker.ietf.org/doc/html/rfc8633#section-3.2) · `rfc8633_s3_2_` | Perte de chaque amont et désaccord entre deux paires de sources | [Quatre sources](../rtl/tests/client_sync.rs) |
 | [RFC 8633 §3.4](https://datatracker.ietf.org/doc/html/rfc8633#section-3.4) · `rfc8633_s3_4_` | Mode 6 désactivé sur le FPGA. Les messages courts, complets et signés ne reçoivent aucune réponse et préservent tout le quota des requêtes horaires | [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |
 | [RFC 8633 §3.7.1](https://www.rfc-editor.org/rfc/rfc8633.html#section-3.7.1) · `rfc8633_s3_7_1_` | Divergence progressive de deux groupes de sources suivant des échelles de temps différentes | [Chaîne de synchronisation](../rtl/tests/client_sync.rs) |
 | [RFC 8633 §§5.5 et 5.6](https://www.rfc-editor.org/rfc/rfc8633.html#section-5.5) · `rfc8633_s5_5_` et `rfc8633_s5_6_` | Isolation des modes diffusion et symétrique | [MII](../rtl/tests/support/ntp_rfc_ports_and_modes.rs) |
-| [RFC 8633 §5.4](https://datatracker.ietf.org/doc/html/rfc8633#section-5.4) · `rfc8633_s5_4_` | Inversion de chaque bit de l’origine, 256 valeurs de Poll, progression de RATE jusqu’au plafond local, refus des KoD expirés | [Client](../rtl/tests/support/ntp_rfc_client.rs) et [sondages](../rtl/tests/support/ntp_rfc_poll.rs) |
+| [RFC 8633 §5.4](https://datatracker.ietf.org/doc/html/rfc8633#section-5.4) · `rfc8633_s5_4_` | Inversion de chaque bit de l’origine, 256 valeurs de Poll, progression de RATE jusqu’au plafond local, refus des KoD expirés. Avec quatre associations, l’amont qui émet RATE est resondé après 32 s et les trois autres poursuivent leur rafale à 2 s. | [Client](../rtl/tests/support/ntp_rfc_client.rs) et [sondages](../rtl/tests/support/ntp_rfc_poll.rs) |
 | [RFC 4493 §§2.3 et 4](https://www.rfc-editor.org/rfc/rfc4493.html#section-2.3) · `rfc4493_s2_3_` et `rfc4493_s4_` | Sous-clés, accord entre calcul et chargement des clés, vecteurs officiels complets, vides et partiels | [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) et [authentification](../rtl/tests/support/ntp_rfc_auth.rs) |
 | [RFC 1321 annexe A.5](https://www.rfc-editor.org/rfc/rfc1321.html#appendix-A.5) · `rfc1321_a5_` | Les cinq vecteurs officiels compatibles avec le MD5 à bloc unique qui produit le RefID IPv6 | [Chaîne de synchronisation](../rtl/tests/client_sync.rs) |
+| [RFC 1321 §3](https://www.rfc-editor.org/rfc/rfc1321.html#section-3) · `rfc1321_s3_` | Vecteurs indépendants pour les 56 longueurs acceptées par le calcul à bloc unique, de 0 à 55 octets. Vérification du RefID après inversion individuelle des 128 bits d’une adresse IPv6 selon la RFC 5905 §7.3. | [Vecteurs RefID et MD5](../rtl/tests/support/ntp_refid_vectors.rs) |
+| [RFC 1071 §2](https://www.rfc-editor.org/rfc/rfc1071.html#section-2) · `rfc1071_s2_` | Recomposition aux coupures paires et impaires, ordre des octets et remplissage du dernier mot | [Somme de contrôle](../rtl/tests/csum.rs) |
 | [RFC 8573 §3](https://datatracker.ietf.org/doc/html/rfc8573#section-3) · `rfc8573_s3_` | Signatures calculées avec OpenSSL, identifiants aux extrémités et clés distinctes, intégrité UDP, altération et rejeu des réponses amont | [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) et [authentification](../rtl/tests/support/ntp_rfc_auth.rs) |
+| [RFC 8573 §2](https://www.rfc-editor.org/rfc/rfc8573.html#section-2) | Le serveur mixte rejette un authentificateur MD5 historique calculé avec les mêmes octets de clé et le même en-tête NTP que le vecteur AES-CMAC accepté. Le test utilise deux identifiants provisionnés, en IPv4 et en IPv6. | [Vecteurs indépendants sur MII](../rtl/tests/support/ntp_rfc_wire.rs) |
 | [RFC 9769 §2](https://datatracker.ietf.org/doc/html/rfc9769#section-2) · `rfc9769_s2_` | Perte de réponse, usage unique du T2, refus des signatures incorrectes, changement de port, T2 et T3 distincts et paire historique préservée après RATE | [Serveur](../rtl/tests/ntp_server_native32.rs), [historique](../rtl/tests/support/ntp_rfc_xleave.rs), [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |
 | [RFC 9769 §5](https://datatracker.ietf.org/doc/html/rfc9769#section-5) · `rfc9769_s5_` | Un client qui recopie le T3 précédent reste en mode classique. Le client FPGA ignore une réponse entrelacée inattendue et peut encore accepter la réponse classique | [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |
-| [RFC 9769 §6](https://datatracker.ietf.org/doc/html/rfc9769#section-6) · `rfc9769_s6_` | Éviction par trois clients partageant deux emplacements et rejeu d’une trame signée à l’identique en IPv4 et IPv6. Reprise avec le nouvel horodatage | [Serveur](../rtl/tests/ntp_server_native32.rs), [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |
+| [RFC 9769 §6](https://datatracker.ietf.org/doc/html/rfc9769#section-6) · `rfc9769_s6_` | Trois clients partagent deux emplacements. Pour les six ordres d’insertion, en IPv4 et en IPv6, le client évincé reçoit une réponse classique avec son ancien horodatage de référence, puis reprend en mode entrelacé avec le nouveau. Les tests couvrent aussi l’isolation des paires sur 16 collisions par famille et le rejeu d’une trame signée. | [Serveur](../rtl/tests/ntp_server_native32.rs), [cache xleave](../rtl/tests/support/ntp_rfc_xleave.rs), [MII et CMAC](../rtl/tests/support/ntp_rfc_wire.rs) |

@@ -57,6 +57,33 @@ fn rfc9769_s2_unconfirmed_response_cannot_borrow_the_previous_sfd() {
 }
 
 #[test]
+fn rfc9769_s2_completion_cookie_must_match_every_saved_receive_bit() {
+    for bit in 0..64 {
+        let mut first_completion = true;
+        with_xleave_completion_cookie(
+            LAT,
+            false,
+            |t2| {
+                if std::mem::take(&mut first_completion) {
+                    t2 ^ (1u64 << bit)
+                } else {
+                    t2
+                }
+            },
+            |poll, _| {
+                let first = u64::MAX - SECOND;
+                let next = first.wrapping_add(2 * SECOND);
+                poll(IP, first, 0, false, Some(first + 73));
+                let (_, tx, flags) = poll(IP, next, first, false, Some(next + 89));
+                assert_eq!((tx, flags & 12), (next + LAT, 4), "completion bit {bit}");
+                let (_, tx, flags) = poll(IP, next + SECOND, next, false, None);
+                assert_eq!((tx, flags & 12), (next + 89, 8), "recovery after bit {bit}");
+            },
+        );
+    }
+}
+
+#[test]
 fn rfc9769_s2_collision_with_previous_tx_is_rejected_only_at_equality() {
     for delta in [0, 1, 2] {
         with_xleave(LAT, |poll, _| {
@@ -201,6 +228,26 @@ fn rfc9769_s6_colliding_addresses_cannot_exchange_saved_pairs() {
             assert_eq!((tx, flags & 12), (SECOND + 99, 8));
             let (_, tx, flags) = poll(other, 4 * SECOND, 2 * SECOND, false, None);
             assert_eq!((tx, flags & 12), (2 * SECOND + 101, 8));
+        });
+    }
+}
+
+#[test]
+fn rfc9769_s6_ipv6_collisions_keep_each_confirmed_pair_with_its_source() {
+    use ntp_fpga::tx_words32::peer_slot;
+    const SOURCE: u128 = 0x2001_0db8_0001_0002_0003_0004_0005_0006;
+    let slot = |ip| peer_slot(U::new(ip), Bit::One).raw();
+    for bit in 0..16 {
+        let other = SOURCE ^ ((1u128 << 32 | 1u128 << 96) << bit);
+        assert_eq!(slot(SOURCE), slot(other));
+        with_xleave_completion_cookie(LAT, true, |cookie| cookie, |poll, _| {
+            poll(SOURCE, SECOND, 0, false, Some(SECOND + 99));
+            let (_, tx, flags) = poll(other, 2 * SECOND, SECOND, false, Some(2 * SECOND + 101));
+            assert_eq!((tx, flags & 12), (2 * SECOND + LAT, 4));
+            let (_, tx, flags) = poll(other, 3 * SECOND, 2 * SECOND, false, None);
+            assert_eq!((tx, flags & 12), (2 * SECOND + 101, 8));
+            let (_, tx, flags) = poll(SOURCE, 4 * SECOND, SECOND, false, None);
+            assert_eq!((tx, flags & 12), (SECOND + 99, 8));
         });
     }
 }

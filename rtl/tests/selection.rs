@@ -690,9 +690,9 @@ fn rfc5905_s11_2_1_root_distance_rounding_and_saturation_never_revive_a_bad_sour
     let events: Vec<_> = cases.iter().map(|&s| (NOW, s)).collect();
     let got = drive(1, &events, true, |_| 0, |t| t % 47 > 17);
     for (s, out) in cases.into_iter().zip(got) {
-        let delay = (u128::from(s.root_delay) << 16) + u128::from(s.delay);
+        let delay = (i128::from(s.root_delay as i32) << 16) + i128::from(s.delay);
         let age = u128::from(NOW.wrapping_sub(s.t4));
-        let distance = delay.max(42_949_673) / 2
+        let distance = delay.max(42_949_673) as u128 / 2
             + (u128::from(s.root_disp) << 16)
             + u128::from(s.disp)
             + u128::from(s.jitter)

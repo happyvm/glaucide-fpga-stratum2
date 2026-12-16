@@ -142,7 +142,8 @@ def root_dist(p, now):
     age = max(s64(now - p.t4), 0)
     age = min(age, AGE_MAX)
     phi = ((age >> 16) * PHI_Q32) >> 16
-    half = max(MINDISP_Q32, (p.root_delay << 16) + p.delay) >> 1
+    root_delay = (p.root_delay ^ 0x80000000) - 0x80000000
+    half = max(MINDISP_Q32, (root_delay << 16) + p.delay) >> 1
     rd = half + (p.root_disp << 16) + p.disp + p.jitter + phi + RHO_Q32
     return min(rd, M64)
 
@@ -317,7 +318,7 @@ def float_select(peers, now, prev_sys):
         age = max(s64(now - p.t4), 0) / Q
         age = min(age, AGE_MAX / Q)
         r = (
-            max(0.01, p.root_delay / 65536.0 + p.delay / Q) / 2
+            max(0.01, ((p.root_delay ^ 0x80000000) - 0x80000000) / 65536.0 + p.delay / Q) / 2
             + p.root_disp / 65536.0
             + p.disp / Q
             + p.jitter / Q

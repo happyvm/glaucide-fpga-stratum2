@@ -147,6 +147,7 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub pos: Reg<U<7>>,
     /// Bytes 0..15, byte 0 in bits 127..120 once complete.
     pub hdr: Reg<U<128>>,
+    pub reference_time: Reg<U<64>>,
     pub org: Reg<U<64>>,
     /// `org` == the nonce of slot `ix`, registered every cycle (task F3:
     /// the 64-bit compare ends at a register; in `CHK` it holds the
@@ -251,6 +252,7 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             tx_anchor: Default::default(),
             pos: Default::default(),
             hdr: Default::default(),
+            reference_time: Default::default(),
             org: Default::default(),
             oke: Default::default(),
             m_path: Default::default(),
@@ -754,7 +756,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
                 & self.oke.get()
-                & (unusable | valid_server_times(t2, t3, self.m_last_t3.read(ix)));
+                & (unusable | valid_server_times(t2, t3, self.reference_time.get(), self.m_last_t3.read(ix)));
             // The confirmation may still be crossing the clock boundary.
             // Bound the wait so a failed TX cannot block the other peers.
             // On exhaustion leave the poll open for its normal deadline.
@@ -1156,6 +1158,8 @@ impl<const TAGGED: bool, C: ConfigSet>
                 wait_tx ? stamp_wait: self.stamp_wait.get() + 1u8,
                 is_rx | wait_tx | is_verify_done ? { rx_t1: t1s, rx_confirmed: !tx_pending },
                 take_b & Bit::from(pos < 16) ? hdr: (hdr << 32u32) | data.zext::<128>(),
+                take_b & Bit::from(pos >= 16) & Bit::from(pos < 24) ?
+                    reference_time: (self.reference_time.get() << 32u32) | d64,
                 take_b & Bit::from(pos >= 24) & Bit::from(pos < 32) ? org: (self.org.get() << 32u32) | d64,
                 take_b & Bit::from(pos >= 32) & Bit::from(pos < 40) ? t2: (t2 << 32u32) | d64,
                 take_b & Bit::from(pos >= 40) & Bit::from(pos < 48) ? t3: (t3 << 32u32) | d64,

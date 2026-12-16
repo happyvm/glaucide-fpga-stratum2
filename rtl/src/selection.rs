@@ -609,8 +609,8 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 self.ok2.get() & Bit::from(self.epoch2.get() == self.epoch.get()),
                 self.ok3.get() & Bit::from(self.epoch3.get() == self.epoch.get()),
             );
-            let dsum = (rdl.zext::<67>() << 16u32) + dly.zext::<67>();
-            let half = mux(dsum < MINDISP_Q32, U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
+            let dsum = (rdl.sext::<67>() << 16u32) + dly.zext::<67>();
+            let half = mux(dsum.bit(66) | Bit::from(dsum < MINDISP_Q32), U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
             let phi = mq >> 16u32;
             // Use the multiplier's existing four-phase schedule: these
             // inputs are stable throughout a peer's distance calculation.

@@ -12,7 +12,7 @@ Sur l'Arty du banc, le profil [`--fr-upstream`](docs/bringup-debug.md#quatre-sou
 câble quatre sources françaises de stratum 1 et fixe l'adresse de la carte à `192.168.0.250/24`.
 Il nécessite trois sources concordantes au démarrage.
 
-## État : simulé de bout en bout, jamais exécuté sur la carte
+## État du projet
 
 | Élément | État |
 |---|---|
@@ -20,13 +20,15 @@ Il nécessite trois sources concordantes au démarrage.
 | Simulation au cycle près, sur broches MII simulées à 25 MHz réels, avec les trames de référence | fait (`cargo test -p ntp_fpga`) |
 | Modèles de référence Python (protocole, filtre, sélection, servo, client) | faits |
 | Preuves formelles (SymbiYosys) | partielles : [docs/formal-report.md](docs/formal-report.md) |
-| Synthèse, placement-routage, timing sous **Vivado** | **non faits** : le script `tools/vivado/build.tcl` n'a jamais été exécuté |
-| Fonctionnement **sur la carte** (PHY, croisements d'horloge, précision mesurée) | **non vérifié** |
+| Synthèse, placement-routage et timing Vivado | Le profil scindé fonctionne à 100/50/25 MHz avec un budget de hold de 50 ps sur les images validées. Voir [les mesures par image](docs/timing.md). |
+| Mise en service sur Arty A7-100T | Chargement JTAG volatil et essais sur le banc. Voir [la procédure et les mesures](docs/bringup-debug.md). |
 
-Limites de conception : configuration statique uniquement (pas de DHCP), pas d'authentification ni de NTS,
-pas de mode symétrique ni broadcast, pas de mode 6/7 (`ntpq` ne peut pas interroger la carte), pas de
-propagation de seconde intercalaire, pas de LED ni de sortie UART de diagnostic. Détail et chiffres
-mesurés en simulation : [docs/status.md](docs/status.md).
+Le profil réseau natif 32 bits propose un serveur classique et xleave, avec coexistence des clients
+sans clé et AES-CMAC. Le client amont utilise le mode classique et un port UDP fixe. L’image de
+diagnostic propose des compteurs UART. La configuration réseau est statique. NTS, les modes
+symétrique, diffusion et contrôle, ainsi que l’annonce des secondes intercalaires restent
+hors du profil implémenté. Voir [l’état du projet](docs/status.md) et
+[les régressions par RFC](docs/ntp-rfc-tests.md).
 
 ## Architecture
 
@@ -85,7 +87,7 @@ cargo run -p ntp_fpga --bin top_gen           # écrit out/top/ (serveur seul)
 cargo run -p ntp_fpga --bin top_gen -- --with-client   # variante stratum 2, même dossier
 cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 out/native32 # NTP RX/TX natif32
 cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks out/top # horodatage100 / réseau50 / discipline25 MHz
-vivado -mode batch -source tools/vivado/build.tcl      # synthèse et bitstream : jamais exécuté, voir docs/bringup.md
+vivado -mode batch -source tools/vivado/build.tcl      # profil de base, voir docs/bringup.md
 ```
 
 Avant de construire pour un réseau réel, adaptez les adresses : [docs/config-guide.md](docs/config-guide.md).

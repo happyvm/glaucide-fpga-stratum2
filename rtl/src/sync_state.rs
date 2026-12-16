@@ -66,7 +66,8 @@
 //!   queries the server (security finding F10; RFC 5905 only asks for the
 //!   time of the last update, a one-second resolution is within the intent
 //!   of the field and what ntpd's reference time carries in practice).
-//! * `root_delay = sat32(S.root_delay + sat32(ceil16(S.delay)))`.
+//! * `root_delay` adds the local delay, rounded up to 16.16, to the signed
+//!   source delay and saturates at the largest signed 16.16 value.
 //! * `root_disp = sat32(S.root_disp + sat32(ceil48(T)))` with
 //!   `T = max(MIN_INCREMENT_Q32, S.disp + J + |S.offset|) * 2^32 + PHI * age`
 //!   in units of 2^-64 s. The minimum applies to the local increment at
@@ -125,6 +126,7 @@ pub const MAX_SRC_STRATUM: u8 = 14;
 /// RFC 5905 Figure 6, 5 ms rounded up to 32.32. The 10 ms parameter in
 /// selection.rs is the lower bound on delay *before halving* for ranking.
 const MIN_INCREMENT_Q32: u64 = 21_474_837;
+const SIGN32: u32 = 0x8000_0000;
 
 /// Saturate to 32 bits.
 #[lower]
@@ -366,9 +368,9 @@ impl<const TAGGED: bool>
             let jmax = mux(Bit::from(jit > floor), jit, floor);
             let dj = self.disp_with_offset.get().zext::<66>() + jmax.zext::<66>();
             let rdl = sat32(
-                self.s_rdl.get().zext::<96>()
+                (self.s_rdl.get() ^ U::<32>::from(SIGN32)).zext::<96>()
                     + sat32(ceil16(self.delay.get().zext::<96>())).zext::<96>(),
-            );
+            ) ^ U::<32>::from(SIGN32);
             let pe = self.peer.get();
             let rid = mux(
                 pe.bit(1),
@@ -430,12 +432,12 @@ impl<const TAGGED: bool>
                 U::<33>::from(0xFFFF_FFFFu32),
                 md_up.slice::<0, 33>(),
             );
-            let md_sum = self.ms_rdl.get().zext::<33>() + md32;
+            let md_sum = (self.ms_rdl.get() ^ U::<32>::from(SIGN32)).zext::<33>() + md32;
             let e_rdl = mux(
                 md_sum.bit(32),
                 U::<32>::from(0xFFFF_FFFFu32),
                 md_sum.slice::<0, 32>(),
-            );
+            ) ^ U::<32>::from(SIGN32);
             // Recompute the signed magnitude independently in the monitor.
             let m_floor = prec_table(precision.get());
             let m_j = mux(
@@ -523,15 +525,15 @@ impl<const TAGGED: bool>
                 "stage 3 ok: a usable source of stratum 1..=14, to publish with one more"
             );
             check!(
-                Bit::from(self.x1_rdl.get() >= self.x1_srdl.get()),
+                Bit::from((self.x1_rdl.get() ^ U::<32>::from(SIGN32)) >= (self.x1_srdl.get() ^ U::<32>::from(SIGN32))),
                 "stage 1: the root delay expected is never below that of the source"
             );
             check!(
-                Bit::from(self.x2_rdl.get() >= self.x2_srdl.get()),
+                Bit::from((self.x2_rdl.get() ^ U::<32>::from(SIGN32)) >= (self.x2_srdl.get() ^ U::<32>::from(SIGN32))),
                 "stage 2: the root delay expected is never below that of the source"
             );
             check!(
-                Bit::from(self.x3_rdl.get() >= self.x3_srdl.get())
+                Bit::from((self.x3_rdl.get() ^ U::<32>::from(SIGN32)) >= (self.x3_srdl.get() ^ U::<32>::from(SIGN32)))
                     & Bit::from(self.x3_rds.get() >= self.x3_srds.get()),
                 "stage 3: the roots expected are never below those of the source"
             );
@@ -573,12 +575,12 @@ impl<const TAGGED: bool>
             );
             check!(
                 !o_ok | Bit::from(self.o_rdl.get() == self.x3_rdl.get()),
-                "synced: root delay = sat32(source root delay + ceil16(delay))"
+                "synced: signed root delay adds the rounded local delay with saturation"
             );
             check!(!o_ok | Bit::from(self.o_rds.get() == self.x3_rds.get()), "synced: root dispersion includes the local increment and PHI age, rounded up once and saturated");
             check!(
                 !o_ok
-                    | (Bit::from(self.o_rdl.get() >= self.x3_srdl.get())
+                    | (Bit::from((self.o_rdl.get() ^ U::<32>::from(SIGN32)) >= (self.x3_srdl.get() ^ U::<32>::from(SIGN32)))
                         & Bit::from(self.o_rds.get() >= self.x3_srds.get())),
                 "synced: root delay and root dispersion are never below those of the source"
             );

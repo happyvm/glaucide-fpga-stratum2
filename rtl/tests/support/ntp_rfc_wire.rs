@@ -43,6 +43,9 @@ fn rfc8573_s3_independent_tags_cover_the_header_but_exclude_the_key_id() {
     // Input: 230006ec, 36 zero bytes, NONCE in network order. The two
     // invalid tags append the four-byte key ID before computing the MAC.
     const VALID: u128 = 0x09e2e22f61712de54ab2512892000c7f;
+    // Independent hashlib fixture for the retired MD5(key || header)
+    // authenticator. It has the same length and uses the same key bytes.
+    const LEGACY_MD5: u128 = 0x9284_68f5_2458_35fc_53dc_474f_45d2_8b4a;
     let mut frames = Vec::new();
     let mut expected = VecDeque::new();
     for v6 in [false, true] {
@@ -50,7 +53,7 @@ fn rfc8573_s3_independent_tags_cover_the_header_but_exclude_the_key_id() {
             (1u32, 0x9d529f1353087e0d9749cbdb416369a9u128),
             (1024, 0x24ecf3938c088fd4d49308d8e7734f1c),
         ] {
-            for tag in [invalid, VALID] {
+            for tag in [invalid, LEGACY_MD5, VALID] {
                 let mut packet = header.clone();
                 packet.extend_from_slice(&id.to_be_bytes());
                 packet.extend_from_slice(&tag.to_be_bytes());
@@ -581,6 +584,55 @@ fn rfc5905_s12_root_metrics_reach_both_network_families_and_age_between_polls() 
     }
 }
 
+fn check_upstream_status_on_wire(phases: &[(u32, u8, (u8, u8))]) {
+    let mut board = pins::<CliCfg4<4>, WarpClock<80_000>>();
+    for (phase, &(root_delay, leap, expected)) in phases.iter().enumerate() {
+        let reference = u32::from_be_bytes([b'G', b'P', b'S', b'0' + phase as u8]);
+        let previous_t4 = board.p.t40.get().raw();
+        for i in 0..8 {
+            let poll = next_upstream_poll(&mut board, false, 30_000);
+            let Kind::Req(false, nonce) = kind(&poll.bytes) else {
+                unreachable!()
+            };
+            let half = i * ((1u64 << 32) / 2000);
+            let t2 = board.up_time(poll.sfd_tick, 0) - half;
+            let t3 = board.up_time(2 * (board.n + 12 + 15), 0) + half;
+            let mut answer = build_reply(1, reference, nonce, t2, t3);
+            answer[0] = (leap << 6) | (3 << 3) | 4;
+            answer[4..8].copy_from_slice(&root_delay.to_be_bytes());
+            board.send(&client_upstream_frame(false, &answer), 12);
+        }
+        assert!(board.run(4_000).is_empty());
+        check_upstream_sample(&board.p, false, reference);
+        assert_ne!(board.p.t40.get().raw(), previous_t4);
+
+        for v6 in [false, true] {
+            let nonce = 0x3344_5566_7788_9900 + (phase as u64) * 2 + u64::from(v6);
+            let request = build_request(6, 0xe8, nonce);
+            board.send(&rfc_request_from_port(v6, 43434, &request), 12);
+            let frame = board.next(11_000).expect("missing downstream reply");
+            let eth = body(&frame.bytes, frame.bytes.len() - 4, "upstream state");
+            let response = &eth[if v6 { 62 } else { 42 }..];
+            assert_eq!(be64(&response[24..32]), nonce);
+            assert_eq!(
+                (response[0] >> 6, response[1]),
+                expected,
+                "phase {phase}, IPv6={v6}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rfc1305_s3_2_1_small_negative_root_delay_keeps_sync_on_wire() {
+    check_upstream_status_on_wire(&[(1, 0, (0, 2)), (u32::MAX, 0, (0, 2)), (1, 0, (0, 2))]);
+}
+
+#[test]
+fn rfc5905_s7_3_current_server_suppresses_upstream_leap_warnings_on_wire() {
+    check_upstream_status_on_wire(&[(1, 1, (0, 2)), (1, 2, (0, 2)), (1, 0, (0, 2))]);
+}
+
 // RFC 5905 Appendix A.5.3. Alternate versions and authentication on the
 // same server. No prior request may leak into the next reply's header.
 #[test]
@@ -991,4 +1043,146 @@ fn check_upstream_zero_udp_checksum<C: ConfigSet + 'static>(v6: bool) {
 fn rfc8200_s8_1_upstream_distinguishes_absent_and_encoded_zero_udp_checksum() {
     check_upstream_zero_udp_checksum::<CliCfg4>(false);
     check_upstream_zero_udp_checksum::<CliCfg6>(true);
+}
+
+fn check_ipv6_upstream_checksum_bits<C: ConfigSet + 'static>(signed: bool) {
+    let mut board = pins::<C, WarpClock<1_000>>();
+    let poll = next_upstream_poll(&mut board, true, 60_000);
+    let Kind::Req(_, nonce) = kind(&poll.bytes) else {
+        unreachable!()
+    };
+    let t = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let mut deny = build_reply(0, u32::from_be_bytes(*b"DENY"), nonce, 0, 0);
+    deny[0] |= 0xc0;
+    let payload = if signed {
+        signed_request(&deny, CMAC_ID, CMAC_KEY)
+    } else {
+        deny
+    };
+    let frame = client_upstream_frame(true, &payload);
+    let csum = u16::from_be_bytes(frame[60..62].try_into().unwrap());
+    for bit in 0..16 {
+        let mut bad = frame.clone();
+        let changed = csum ^ (1 << bit);
+        bad[60..62].copy_from_slice(&changed.to_be_bytes());
+        board.send(&bad, 12);
+        assert!(board.run(850).is_empty());
+        assert!(board.p.out(1), "checksum bit {bit}, signed={signed}");
+        assert_eq!(board.p.t41.get().raw(), 0);
+    }
+    let normal = build_reply(1, reference, nonce, t, t + 1);
+    let payload = if signed {
+        signed_request(&normal, CMAC_ID, CMAC_KEY)
+    } else {
+        normal
+    };
+    board.send(&client_upstream_frame(true, &payload), 12);
+    assert!(board.run(2_000).is_empty());
+    assert!(!board.p.out(1));
+    check_upstream_sample(&board.p, true, reference);
+}
+
+#[test]
+fn rfc8200_s8_1_upstream_drops_checksum_bit_errors_even_with_valid_cmac() {
+    check_ipv6_upstream_checksum_bits::<CliCfg6>(false);
+    check_ipv6_upstream_checksum_bits::<Signed6>(true);
+}
+
+fn timestamp_checksum_complement(old_time: u64, new_time: u64) -> [u8; 2] {
+    // RFC 7821 Appendix A. Subtract the new timestamp's sum from the old.
+    let old = fold(sum16(0, &old_time.to_be_bytes()));
+    let new = fold(sum16(0, &new_time.to_be_bytes()));
+    fold(u32::from(old) + u32::from(!new)).to_be_bytes()
+}
+
+fn check_received_checksum_complement<C: ConfigSet + 'static>(v6: bool) {
+    let mut board = pins::<C, WarpClock<1_000>>();
+    let poll = next_upstream_poll(&mut board, v6, 60_000);
+    let Kind::Req(_, nonce) = kind(&poll.bytes) else {
+        unreachable!()
+    };
+    let t = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let initial_t3 = t + 1;
+    let actual_t3 = t + (2 << 16);
+    let mut payload = build_reply(1, reference, nonce, t, initial_t3);
+    payload.extend_from_slice(&[0x20, 0x05, 0, 28]);
+    payload.resize(76, 0);
+    let mut frame = client_upstream_frame(v6, &payload);
+    let udp = if v6 { 54 } else { 34 };
+    let ntp = udp + 8;
+    let tail = frame.len() - 2;
+    let pseudo = giga_udp_pseudo(&frame, udp);
+    assert_eq!(fold(sum16(pseudo, &frame[udp..])), 0xffff);
+
+    // Apply the timestamp correction without changing the UDP header.
+    frame[ntp + 40..ntp + 48].copy_from_slice(&actual_t3.to_be_bytes());
+    assert_ne!(fold(sum16(pseudo, &frame[udp..])), 0xffff);
+    board.send(&frame, 12);
+    assert!(board.run(850).is_empty());
+    let slot = usize::from(v6);
+    assert!(board.p.out(slot), "uncompensated update, IPv6={v6}");
+    assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+
+    frame[tail..].copy_from_slice(&timestamp_checksum_complement(initial_t3, actual_t3));
+    assert_eq!(fold(sum16(pseudo, &frame[udp..])), 0xffff);
+    board.send(&frame, 12);
+    assert!(board.run(2_000).is_empty());
+    assert!(!board.p.out(slot));
+    check_upstream_sample(&board.p, v6, reference);
+}
+
+#[test]
+fn rfc7821_s3_2_4_upstream_accepts_a_compensated_timestamp_update() {
+    check_received_checksum_complement::<CliCfg4>(false);
+    check_received_checksum_complement::<CliCfg6>(true);
+}
+
+#[test]
+fn rfc7821_a_server_echoes_a_compensated_t1_and_ignores_invalid_checksums() {
+    const INITIAL: u64 = 0x3210_fedc_a980_7654;
+    const PORT: u16 = 39000;
+    let quota = Test::RATE_LIMIT_PER_S;
+    for v6 in [false, true] {
+        let udp = if v6 { 54 } else { 34 };
+        let ntp = udp + 8;
+        let mut frames = Vec::new();
+        let corrected = |i: u16| INITIAL + (u64::from(i + 1) << 16);
+        for i in 0..quota {
+            let mut query = build_request(6, 0xec, INITIAL);
+            query.extend_from_slice(&[0x20, 0x05, 0, 28]);
+            query.resize(76, 0);
+            let mut frame = rfc_request_from_port(v6, PORT + i, &query);
+            let pseudo = giga_udp_pseudo(&frame, udp);
+            let tail = frame.len() - 2;
+            frame[ntp + 40..ntp + 48].copy_from_slice(&(corrected(i) + 1).to_be_bytes());
+            assert_ne!(fold(sum16(pseudo, &frame[udp..])), 0xffff);
+            frames.push((frame.clone(), 120));
+
+            frame[ntp + 40..ntp + 48].copy_from_slice(&corrected(i).to_be_bytes());
+            frame[tail..].copy_from_slice(&timestamp_checksum_complement(INITIAL, corrected(i)));
+            assert_eq!(fold(sum16(pseudo, &frame[udp..])), 0xffff);
+            frames.push((frame, 120));
+        }
+        let mut replies = 0;
+        let seen = clocks_with_keys::<Rx40b, Tx40b, GigaCfg<true>, DisciplinedClock>(
+            &frames,
+            100_000,
+            &[],
+            |frame, _, _, _| {
+                assert!(replies < quota);
+                let eth = body(frame, frame.len() - 4, "Checksum Complement reply");
+                let packet = &eth[ntp..];
+                assert_eq!(packet.len(), 48);
+                assert_eq!(packet[1], 16, "rejected requests consumed the quota");
+                assert_eq!(&eth[udp + 2..udp + 4], &(PORT + replies).to_be_bytes());
+                assert_eq!(be64(&packet[24..32]), corrected(replies));
+                replies += 1;
+                (vec![], false)
+            },
+        );
+        assert_eq!(seen.len(), frames.len());
+        assert_eq!(replies, quota);
+    }
 }

@@ -194,6 +194,32 @@ fn peer_index_selects_the_ref_id() {
 }
 
 #[test]
+fn rfc5905_s7_3_current_sync_state_suppresses_leap_warnings() {
+    let mut b = bench();
+    assert!(unsynced(b.settle()));
+
+    for (round, warning) in [1u8, 2, 0].into_iter().enumerate() {
+        let now = NOW + ((round as u64 + 1) << 32);
+        b.set_time(now);
+        b.corrected_at.set(U::from(now));
+        b.push(Selected {
+            leap: U::from(warning),
+            t4: U::from(now),
+            ..sel()
+        });
+        let s = b.settle();
+        assert_eq!(
+            (s.synced, s.stratum, s.leap, s.ref_ts),
+            (true, 2, 0, now),
+            "upstream LI={warning}"
+        );
+    }
+
+    b.servo.set(Bit::Zero);
+    assert!(unsynced(b.settle()));
+}
+
+#[test]
 fn invalid_and_out_of_range_strata_are_unsynchronised() {
     for (valid, stratum, sync, out_st) in [
         (false, 1u8, false, 16u8),
@@ -571,7 +597,8 @@ fn root_metrics_round_up_once_and_saturate_without_wrapping() {
                 assert_eq!(
                     (s.root_delay, s.root_disp),
                     (
-                        q16(base, delay.into()),
+                        (i128::from(base as i32) + i128::from(delay.div_ceil(1 << 16)))
+                            .min(i128::from(i32::MAX)) as i32 as u32,
                         q16(
                             base,
                             (u128::from(disp) + u128::from(jitter.max(256))).max(21_474_837)
@@ -732,13 +759,13 @@ fn dispersion_saturates() {
     x.jitter = U::<64>::from(0u64);
     b.push(x);
     assert_eq!(b.settle().root_disp, 0xFFFF_FFFF);
-    // Root delay saturates too: 0xFFFFFFFF + 1 s.
+    // Signed root delay saturates at the largest positive 16.16 value.
     let mut b = bench();
     let mut x = sel();
-    x.root_delay = U::<32>::from(0xFFFF_FFFFu32);
+    x.root_delay = U::<32>::from(0x7FFF_FFFFu32);
     x.delay = U::<64>::from(1u64 << 32);
     b.push(x);
-    assert_eq!(b.settle().root_delay, 0xFFFF_FFFF);
+    assert_eq!(b.settle().root_delay, 0x7FFF_FFFF);
 }
 
 #[test]
