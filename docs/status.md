@@ -36,6 +36,28 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 - Le chemin natif 32 bits sans CMAC valide les limites des champs d’extension. Le serveur mixte conserve ses deux formats fixes de 48 et 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
 - Le profil scindé a été placé, routé et chargé en SRAM sur l'Arty A7-100T. Les marges dépendent de l’image, du profil d’instrumentation et des contraintes. Voir [les rapports Vivado](timing.md) et [la mise en service](bringup-debug.md).
 
+## Image avec validation des extensions et ports amont dynamiques
+
+Vivado 2026.1 a placé et routé le commit `98f3c31` pour l’Arty A7-100T,
+avec quatre amonts français, 1 024 clés de test et l’instrumentation de charge.
+Le budget de hold est de 50 ps pour chacune des trois horloges.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,242 ns | +30 ps |
+| Réseau, 50 MHz | +2,071 ns | +24 ps |
+| Synchronisation, 25 MHz | +19,000 ns | +19 ps |
+| Ensemble du design, traversées incluses | **+1,070 ns** | **+5 ps** |
+
+Le routage se termine sans erreur. Le design occupe 38 334 LUT sur 63 400
+(60,46 %), 43 477 bascules, 52,5 tuiles BRAM et 4 DSP. La suite Rust compte
+1 353 succès, 0 échec et 3 tests ignorés. Les 109 tests Python passent.
+
+Le bitstream `arty_ntp_load.bit` a été chargé en SRAM par JTAG le
+16 décembre 2026. La carte a retrouvé la strate 2. Les modes classique et
+xleave ont fonctionné en IPv4 et IPv6, sans clé et avec les clés de test
+1 et 1 024. Rapports et journaux locaux dans `out/vivado_ntp_ports_t1/`.
+
 ## Image des corrections RFC
 
 Vivado 2026.1 a placé et routé le commit `3ab7015` pour l’Arty A7-100T,
