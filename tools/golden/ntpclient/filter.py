@@ -150,15 +150,29 @@ class ClockFilter:
     """Bit-exact model of the RTL `ClockFilter`. `sample()` and `miss()` return
     the PeerStat (a dict keyed by `STAT_FIELDS`) the unit emits."""
 
-    def __init__(self):
+    def __init__(self, *, local_ids=(), peer_ids=None):
         self.peers = [_Peer() for _ in range(PEERS)]
+        self.local_ids = frozenset(local_ids)
+        self.peer_ids = peer_ids
 
     # -- events ----------------------------------------------------------
     def sample(self, s):
         p = self.peers[s.peer]
-        p.reach = ((p.reach << 1) | 1) & 0xFF
+        # RFC 5905 A.5.5.3. A circular reference flushes this peer's
+        # history, including any previously accepted low-delay estimate.
+        if 2 <= s.stratum <= 15 and (
+            s.ref_id in self.local_ids or
+            (self.peer_ids is not None and s.ref_id == self.peer_ids[s.peer])
+        ):
+            p.reach = 0
+            p.has = False
+            p.tlast = 0
+            p.res = (0, 0, 0, 0)
+        else:
+            p.reach = ((p.reach << 1) | 1) & 0xFF
         p.head = (p.head - 1) & 7
-        p.slots[p.head] = (s.offset, s.delay, s.disp, s.t4)
+        if p.reach & 1:
+            p.slots[p.head] = (s.offset, s.delay, s.disp, s.t4)
         p.tnow = s.t4
         p.meta = (s.stratum, s.leap, s.ref_id, s.root_delay, s.root_disp)
         return self._run(s.peer)

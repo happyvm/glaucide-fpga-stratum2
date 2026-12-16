@@ -129,6 +129,7 @@
 //! (modulo 2^64) loaded every cycle, so in cycle S `t3p` holds the value
 //! computed from `time` and `tx_latency` **of cycle S − 1**. Then
 //!
+//! Map a local T2 or T3 of zero to one tick (RFC 5905 §6) before the clamp.
 //! Clamp T3 to the receive timestamp on a negative signed modular
 //! difference. Normal exchanges are shorter than half an era, so a wrap
 //! of the NTP seconds field is a forward interval. Sampling at byte 40
@@ -318,6 +319,7 @@
 //! (`udp4_tx`'s `UdpTxReq`, the future `udp6_tx`) are the integration's.
 //! `meta4`/`meta6` are popped independently of the payload channels (in
 //! IDLE); the producer may send a `Meta` before or with its first byte.
+use crate::ntp_types::wire_timestamp;
 use crate::stream::{FrameByte, Meta};
 use txhdl::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
@@ -778,7 +780,7 @@ impl
 
             // ---------------------------------------------------- OUT
             let rx = self.m_rxts.get();
-            let t3p = self.t3p.get();
+            let t3p = wire_timestamp(self.t3p.get());
             let t3c = mux((t3p - rx).bit(63), rx, t3p);
             let t3 = mux(kod, org, t3c);
             let at40 = Bit::from(k == 40);
@@ -1082,7 +1084,7 @@ impl
                     m_dst: n_dst,
                     m_sport: n_sport,
                     m_esrc: n_esrc,
-                    m_rxts: n_rxts,
+                    m_rxts: wire_timestamp(n_rxts),
                     hx: key,
                     hm: h_a,
                     hacc: h_b,

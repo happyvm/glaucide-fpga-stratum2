@@ -3,7 +3,7 @@
 //! the Python reference `tools/golden/ntpclient/sync.py` (see
 //! `tools/golden/ntpclient/tests/test_sync.py`).
 use ntp_fpga::ntp_types::Selected;
-use ntp_fpga::sync_state::{SyncState, SYNC_TIMEOUT_Q32};
+use ntp_fpga::sync_state::{SyncState, SyncStateOf, SYNC_TIMEOUT_Q32};
 use txhdl::comp::{chan, signal, tie, DefaultClock, In, Out, Running, Tx, Unit};
 use txhdl::types::{Bit, U};
 
@@ -14,11 +14,15 @@ const NOW: u64 = 5000 << 32;
 /// Cycles for a change to cross the three pipeline stages and settle.
 const SETTLE: usize = 8;
 
+#[path = "support/ntp_rfc_sync_matrix.rs"]
+mod rfc_sync_matrix;
+
 struct Bench {
     sim: Running<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>,
     sel: Tx<Selected>,
     time: Out<U<96>>,
     servo: Out<Bit>,
+    corrected_at: Out<U<64>>,
     prec: Out<U<8>>,
     synced: In<Bit>,
     stratum: In<U<8>>,
@@ -41,9 +45,14 @@ struct Snap {
 }
 
 fn bench() -> Bench {
+    bench_for_epoch::<false>()
+}
+
+fn bench_for_epoch<const TAGGED: bool>() -> Bench {
     let (sel, sel_r) = chan::<Selected, DefaultClock>();
     let (time, time_i) = signal::<U<96>, DefaultClock>();
     let (servo, servo_i) = signal::<Bit, DefaultClock>();
+    let (corrected_at, corrected_i) = signal::<U<64>, DefaultClock>();
     let (prec, prec_i) = signal::<U<8>, DefaultClock>();
     let (synced_o, synced) = signal::<Bit, DefaultClock>();
     let (stratum_o, stratum) = signal::<U<8>, DefaultClock>();
@@ -52,12 +61,13 @@ fn bench() -> Bench {
     let (rd_o, root_delay) = signal::<U<32>, DefaultClock>();
     let (rs_o, root_disp) = signal::<U<32>, DefaultClock>();
     let (leap_o, leap) = signal::<U<2>, DefaultClock>();
-    let d: &'static mut SyncState = Box::leak(Box::default());
+    let d: &'static mut SyncStateOf<TAGGED> = Box::leak(Box::default());
     let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(d.run(
         (
             sel_r,
             time_i,
             servo_i,
+            corrected_i,
             prec_i,
             tie(U::<32>::from(REFS[0])),
             tie(U::<32>::from(REFS[1])),
@@ -71,6 +81,7 @@ fn bench() -> Bench {
         sel,
         time,
         servo,
+        corrected_at,
         prec,
         synced,
         stratum,
@@ -82,6 +93,7 @@ fn bench() -> Bench {
     };
     b.time.set(U::<96>::new((NOW as u128) << 32));
     b.servo.set(Bit::from_bool(true));
+    b.corrected_at.set(U::from(NOW));
     b.prec.set(U::<8>::from(PREC));
     b
 }
@@ -164,7 +176,7 @@ fn synchronises_on_a_valid_selected() {
             ref_id: REFS[1],
             ref_ts: NOW,
             root_delay: 0x333 + 0x124, // ceil16(0x1234567) = 0x124
-            root_disp: 1686,           // 0x666 + ceil16(0x300000) = 0x666 + 0x30
+            root_disp: 1966,           // 0x666 + ceil(0.005 * 65536)
             leap: 0,
         }
     );
@@ -223,9 +235,10 @@ fn an_unusable_selected_clears_sync_and_keeps_the_held_values() {
     // ref_id, ref_ts and roots keep their last synchronised value.
     assert_eq!(
         (s.ref_id, s.ref_ts, s.root_delay, s.root_disp),
-        (good.ref_id, good.ref_ts, good.root_delay, 1696) // +10 s of age: 1686 + 10
+        (good.ref_id, good.ref_ts, good.root_delay, 1976) // minimum increment plus 10 s of ageing
     );
     // A new usable Selected brings it back, with its own update time.
+    b.corrected_at.set(U::from(NOW + (10 << 32)));
     b.push(sel());
     let s = b.settle();
     assert!(s.synced);
@@ -261,11 +274,314 @@ fn timeout_without_update() {
     // A fresh Selected (t4 moved on) revives it.
     let mut x = sel();
     x.t4 = U::<64>::from(NOW + SYNC_TIMEOUT_Q32 + 1);
+    b.corrected_at.set(x.t4);
     b.push(x);
     let s = b.settle();
     assert!(s.synced);
     // F10: the published reference timestamp is rounded down to the second.
     assert_eq!(s.ref_ts, NOW + SYNC_TIMEOUT_Q32);
+}
+
+#[test]
+fn rfc5905_s7_3_reselection_cannot_postpone_expiry_across_an_era() {
+    let mut b = bench_for_epoch::<true>();
+    let start = 0xffff_fffe_8000_0000u64;
+    let rounded = 0xffff_fffe_0000_0000u64;
+    // Keep every refresh above the 5 ms minimum to observe each change.
+    let mut x = Selected { t4: U::from(start), disp: U::from(0x210_0000u64), ..sel() };
+    b.set_time(start);
+    b.corrected_at.set(x.t4);
+    b.push(x);
+    let first = b.settle();
+    assert!(first.synced);
+    assert_eq!(first.ref_ts, rounded);
+
+    // The filter can refresh dispersion on every poll without ever
+    // producing a more recent T4 for the servo. The 1024 s timeout is local.
+    let mut prev = first;
+    for seconds in (16..=1024u64).step_by(16) {
+        b.set_time(start.wrapping_add(seconds << 32));
+        x.disp = U::from(0x210_0000u64 + (seconds << 16));
+        b.push(x);
+        let s = b.settle();
+        assert!(s.synced, "age {seconds}");
+        assert_eq!(s.ref_ts, rounded);
+        assert!(s.root_disp >= prev.root_disp + 16);
+        prev = s;
+    }
+    let now = start.wrapping_add((1024 << 32) + 1);
+    b.set_time(now);
+    b.push(x);
+    let expired = b.settle();
+    assert!(unsynced(expired));
+    assert_eq!((expired.ref_ts, expired.root_disp), (rounded, prev.root_disp));
+
+    x.t4 = U::from(now);
+    b.corrected_at.set(x.t4);
+    b.push(x);
+    let recovered = b.settle();
+    assert!(recovered.synced);
+    assert_eq!(recovered.ref_ts, 1022 << 32);
+}
+
+#[test]
+fn clock_step_blocks_delayed_selections_and_preserves_the_new_deadline() {
+    let mut b = bench_for_epoch::<true>();
+    let set_epoch_one = |b: &Bench, now: u64| b.time.set(U::new(((now as u128) << 32) | 1));
+    b.push(sel());
+    assert!(b.settle().synced);
+
+    // Both selections would still be fresh by time alone.
+    let now = NOW + (1 << 32);
+    set_epoch_one(&b, now);
+    assert!(unsynced(b.settle()));
+    b.push(sel());
+    assert!(unsynced(b.settle()));
+
+    b.corrected_at.set(U::from(now));
+    b.push(Selected {
+        epoch: Bit::One,
+        peer: U::from(2u8),
+        stratum: U::from(14u8),
+        t4: U::from(now),
+        ..sel()
+    });
+    let fresh = b.settle();
+    assert!(fresh.synced);
+    assert_eq!((fresh.stratum, fresh.ref_id, fresh.ref_ts), (15, REFS[2], now));
+    b.push(Selected { valid: Bit::Zero, ..sel() });
+    assert_eq!(b.settle(), fresh);
+
+    set_epoch_one(&b, now + SYNC_TIMEOUT_Q32);
+    b.push(sel());
+    let at_limit = b.settle();
+    assert!(at_limit.synced);
+    assert_eq!((at_limit.ref_id, at_limit.ref_ts), (REFS[2], now));
+    set_epoch_one(&b, now + SYNC_TIMEOUT_Q32 + 1);
+    assert!(unsynced(b.settle()));
+}
+
+// RFC 5905 §§7.2, 11.2.3 (Figure 25), 12. Independent wide arithmetic.
+// The board uses the 5 ms parameter from Figure 6. The clock adds age
+// after this local increment and rounds just once for the 16.16 header.
+fn advertised_dispersion(x: Selected, age: u64, precision: u8) -> u32 {
+    let theta = (x.offset.raw() as i64).unsigned_abs() as u128;
+    let resolution = 1u128 << (32 + (precision as i8).clamp(-32, 0));
+    let local = x.disp.raw() + x.jitter.raw().max(resolution) + theta;
+    let minimum = (1u128 << 32).div_ceil(200);
+    let drift = (15u128 << 32).div_ceil(1_000_000) * u128::from(age);
+    let extra = ((local.max(minimum) << 32) + drift).div_ceil(1 << 48);
+    (x.root_disp.raw() + extra).min(u32::MAX as u128) as u32
+}
+
+#[test]
+fn rfc5905_s7_2_minimum_dispersion_is_an_increment_at_each_hop() {
+    let mut b = bench_for_epoch::<true>();
+    let mut base = 0u32;
+    for level in 1..=14u8 {
+        let x = Selected {
+            stratum: U::from(level),
+            root_disp: U::from(base),
+            disp: U::from(0u64),
+            jitter: U::from(0u64),
+            ..sel()
+        };
+        b.push(x);
+        let s = b.settle();
+        assert_eq!((s.synced, s.stratum), (true, level + 1));
+        // 5 ms × 65536 rounds up to 328. Never floor the entire path.
+        assert_eq!(s.root_disp, base + 328, "stratum {level}");
+        base = s.root_disp;
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_3_local_dispersion_includes_absolute_combined_offset() {
+    let mut b = bench();
+    for theta in [
+        0i64,
+        1,
+        -1,
+        1 << 24,
+        -(1 << 24),
+        1 << 29,
+        -(1 << 29),
+        i64::MAX,
+        i64::MIN,
+    ] {
+        let x = Selected {
+            offset: U::from(theta as u64),
+            disp: U::from(1u64 << 25),
+            ..sel()
+        };
+        b.push(x);
+        let s = b.settle();
+        assert_eq!(
+            s.root_disp,
+            advertised_dispersion(x, 0, PREC),
+            "offset={theta}"
+        );
+        assert_eq!((s.root_delay, s.ref_ts), (0x457, NOW));
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_3_dispersion_sums_before_rounding_and_never_wraps() {
+    let mut b = bench_for_epoch::<true>();
+    for base in [0u32, 0x3333, u32::MAX - 512, u32::MAX] {
+        for (disp, jitter, magnitude) in [
+            (1u64 << 24, 1u64 << 23, 0u64),
+            ((1 << 24) - 1, (1 << 23) - 1, 1),
+            ((1 << 24) - 1, (1 << 23) - 1, 2),
+            ((1 << 24) - 1, (1 << 23) - 1, 3),
+            (u64::MAX, u64::MAX, 1 << 63),
+        ] {
+            for offset in [magnitude, magnitude.wrapping_neg()] {
+                let x = Selected {
+                    root_disp: U::from(base),
+                    disp: U::from(disp),
+                    jitter: U::from(jitter),
+                    offset: U::from(offset),
+                    ..sel()
+                };
+                b.push(x);
+                assert_eq!(b.settle().root_disp, advertised_dispersion(x, 0, PREC));
+            }
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s12_minimum_increment_ages_through_wrap_without_compounding() {
+    let mut b = bench_for_epoch::<true>();
+    let start = u64::MAX - (10 << 32);
+    let x = Selected {
+        t4: U::from(start),
+        ..sel()
+    };
+    b.corrected_at.set(x.t4);
+    b.set_time(start);
+    b.push(x);
+    for seconds in [0, 1, 10, 11, 64, 512, 1024] {
+        let age = (seconds as u64) << 32;
+        b.set_time(start.wrapping_add(age));
+        let s = b.settle();
+        assert!(s.synced);
+        assert_eq!(
+            s.root_disp,
+            advertised_dispersion(x, age, PREC),
+            "age={seconds}"
+        );
+        b.push(x);
+        assert_eq!(b.settle(), s, "counted the same age twice");
+    }
+}
+
+#[test]
+fn rfc5905_s7_2_all_precision_exponents_respect_the_increment_floor() {
+    let mut b = bench();
+    for precision in 0..=u8::MAX {
+        b.prec.set(U::from(precision));
+        // A tiny local error exposes the minimum, while the near-boundary
+        // case makes even one extra 32.32 tick visible in the wire field.
+        for disp in [0u64, (1 << 26) - 1, 1 << 26] {
+            let x = Selected {
+                disp: U::from(disp),
+                jitter: U::from(0u64),
+                ..sel()
+            };
+            b.push(x);
+            assert_eq!(
+                b.settle().root_disp,
+                advertised_dispersion(x, 0, precision),
+                "precision={}, disp={disp}",
+                precision as i8,
+            );
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_3_back_to_back_updates_keep_each_peers_metrics_together() {
+    let mut b = bench_for_epoch::<true>();
+    let mut expected = std::collections::VecDeque::new();
+    for i in 0..64u64 {
+        let theta = [0i64, 1 << 25, -(1 << 26), i64::MIN][i as usize % 4];
+        let x = Selected {
+            peer: U::from((i % 4) as u8),
+            offset: U::from(theta as u64),
+            stratum: U::from((i % 14 + 1) as u8),
+            root_disp: U::from((i * 13) as u32),
+            root_delay: U::from((i * 5) as u32),
+            delay: U::from((i + 1) << 16),
+            t4: U::from(NOW - (i << 32)),
+            ..sel()
+        };
+        expected.push_back(Snap {
+            synced: true,
+            stratum: (i % 14 + 2) as u8,
+            ref_id: REFS[i as usize % 4],
+            ref_ts: NOW,
+            root_delay: (6 * i + 1) as u32,
+            root_disp: advertised_dispersion(x, i << 32, PREC),
+            leap: 0,
+        });
+        b.push(x);
+        if b.snap().synced {
+            assert_eq!(b.snap(), expected.pop_front().unwrap(), "input {i}");
+        }
+    }
+    for snapshot in expected {
+        b.run(1);
+        assert_eq!(b.snap(), snapshot);
+    }
+}
+
+#[test]
+fn root_metrics_round_up_once_and_saturate_without_wrapping() {
+    let mut b = bench();
+    // At T4 there is no ageing. Sum the Q32 terms at full width before
+    // converting to the 16.16 fields published on the wire.
+    let q16 = |base: u32, extra: u128| {
+        (u128::from(base) + extra.div_ceil(1 << 16)).min(u128::from(u32::MAX)) as u32
+    };
+    for base in [0u32, 0x1234, u32::MAX - 1] {
+        for delay in [0u64, 1, 65535, 65536, 65537, u64::MAX] {
+            for (disp, jitter) in [
+                (65279u64, 0u64),
+                (65280, 255),
+                (65280, 256),
+                (65280, 257),
+                (0x0200_feff, 0),
+                (0x0200_ff00, 256),
+                (0x0200_ff00, 257),
+                (65535, 65537),
+                (u64::MAX, u64::MAX),
+            ] {
+                b.push(Selected {
+                    root_delay: U::from(base),
+                    root_disp: U::from(base),
+                    delay: U::from(delay),
+                    disp: U::from(disp),
+                    jitter: U::from(jitter),
+                    ..sel()
+                });
+                let s = b.settle();
+                assert!(s.synced);
+                assert_eq!(
+                    (s.root_delay, s.root_disp),
+                    (
+                        q16(base, delay.into()),
+                        q16(
+                            base,
+                            (u128::from(disp) + u128::from(jitter.max(256))).max(21_474_837)
+                        )
+                    ),
+                    "base={base}, delay={delay}, disp={disp}, jitter={jitter}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -275,6 +591,7 @@ fn ref_ts_is_rounded_down_to_a_whole_second() {
         let mut b = bench();
         let t = NOW + 77 * (1u64 << 32) + frac;
         b.set_time(t);
+        b.corrected_at.set(U::from(t));
         b.run(4);
         let mut x = sel();
         x.t4 = U::<64>::from(t);
@@ -296,17 +613,65 @@ fn a_stalled_input_keeps_the_state_until_the_timeout() {
     assert_eq!(b.snap(), first);
 }
 
+// RFC 5905 §12. PHI is applied continuously by the FPGA. Check each
+// second against one 128-bit calculation from the original sample:
+// rounding the advertised 16.16 dispersion at every update would drift.
+#[test]
+fn rfc5905_s12_dispersion_ages_once_per_second_across_the_era() {
+    let mut b = bench_for_epoch::<true>();
+    let start = 0xffff_ff80_fedc_ba98u64;
+    let mut x = sel();
+    // An exact multiple of 2^-16 s above the minimum, including jitter.
+    x.disp = U::from(0x210_0000u64);
+    x.t4 = U::from(start);
+    b.set_time(start);
+    b.corrected_at.set(x.t4);
+    b.push(x);
+    let first = b.settle();
+    let phi = ((15u128 << 32) + 500_000) / 1_000_000;
+    for seconds in 0..=1024u64 {
+        let age = seconds << 32;
+        b.set_time(start.wrapping_add(age));
+        let s = b.settle();
+        let growth = (u128::from(age) * phi).div_ceil(1 << 48);
+        assert_eq!(s.root_disp, 0x666 + 0x230 + growth as u32, "age={seconds}");
+        assert!(s.synced);
+        assert_eq!((s.root_delay, s.ref_ts), (first.root_delay, first.ref_ts));
+    }
+}
+
+#[test]
+fn rfc5905_s12_dispersion_rounds_up_only_after_adding_fractional_age() {
+    // Choose dispersion and jitter so precisely one 32.32 tick remains
+    // before the next 16.16 boundary. Probe the two adjacent ages.
+    let mut b = bench_for_epoch::<true>();
+    let x = Selected {
+        disp: U::from((512u64 << 16) + 65_279),
+        jitter: U::from(256u64),
+        root_disp: U::from(0u32),
+        ..sel()
+    };
+    b.push(x);
+    let boundary = (1u64 << 32) / 64_425;
+    for (age, expected) in [(0, 1), (1, 1), (boundary, 1), (boundary + 1, 2)] {
+        b.set_time(NOW + age);
+        let s = b.settle();
+        assert!(s.synced);
+        assert_eq!(s.root_disp, 512 + expected, "age={age}");
+    }
+}
+
 #[test]
 fn dispersion_grows_with_time() {
     let mut b = bench();
     b.push(sel());
-    assert_eq!(b.settle().root_disp, 1686);
+    assert_eq!(b.settle().root_disp, 1966);
     b.set_time(NOW + (100 << 32));
-    assert_eq!(b.settle().root_disp, 1785);
+    assert_eq!(b.settle().root_disp, 2064);
     b.set_time(NOW + (1000 << 32));
     let s = b.settle();
     assert!(s.synced);
-    assert_eq!(s.root_disp, 2670);
+    assert_eq!(s.root_disp, 2949);
     // The root delay does not grow.
     assert_eq!(s.root_delay, 0x457);
     // Same value from an older sample (t4 1000 s before, time unchanged).
@@ -314,7 +679,7 @@ fn dispersion_grows_with_time() {
     let mut x = sel();
     x.t4 = U::<64>::from(NOW - (1000 << 32));
     b.push(x);
-    assert_eq!(b.settle().root_disp, 2670);
+    assert_eq!(b.settle().root_disp, 2949);
 }
 
 #[test]
@@ -323,6 +688,7 @@ fn dispersion_with_a_large_age() {
     // popped at that time).
     let mut b = bench();
     b.set_time(100_000u64 << 32);
+    b.corrected_at.set(U::from(100_000u64 << 32));
     let mut x = sel();
     x.t4 = U::<64>::from(0u64);
     x.root_delay = U::<32>::from(0u32);
@@ -332,7 +698,7 @@ fn dispersion_with_a_large_age() {
     b.push(x);
     let s = b.settle();
     assert!(s.synced);
-    assert_eq!(s.root_disp, 98305);
+    assert_eq!(s.root_disp, 98633);
 }
 
 #[test]
@@ -348,15 +714,17 @@ fn dispersion_saturates() {
     // instead represents a future T4 under the modular time convention.
     let mut b = bench();
     b.set_time(2_000_000_000u64 << 32);
+    b.corrected_at.set(U::from(2_000_000_000u64 << 32));
     let mut x = sel();
     x.t4 = U::<64>::from(0u64);
     x.root_disp = U::<32>::from(0u32);
     x.disp = U::<64>::from(0u64);
     x.jitter = U::<64>::from(0u64);
     b.push(x);
-    assert_eq!(b.settle().root_disp, 1_966_094_971);
+    assert_eq!(b.settle().root_disp, 1_966_095_299);
     let mut b = bench();
     b.set_time(2_000_000_000u64 << 32);
+    b.corrected_at.set(U::from(2_000_000_000u64 << 32));
     let mut x = sel();
     x.t4 = U::<64>::from(0u64);
     x.root_disp = U::<32>::from(3_000_000_000u32);
@@ -375,16 +743,16 @@ fn dispersion_saturates() {
 
 #[test]
 fn jitter_floor_from_precision() {
-    // disp = jitter = 0, age 0: the root dispersion is root_disp + ceil16(2^p).
+    // Keep dispersion above MINDISP so even a one-tick jitter is visible.
     for (p, extra) in [(0xE8u8, 1u32), (0, 65536), (0xFF, 32768), (0xE0, 1), (0xDF, 1), (0x80, 1)] {
         let mut b = bench();
         b.prec.set(U::<8>::from(p));
         let mut x = sel();
-        x.disp = U::<64>::from(0u64);
+        x.disp = U::<64>::from(512u64 << 16);
         x.jitter = U::<64>::from(0u64);
         x.root_disp = U::<32>::from(0u32);
         b.push(x);
-        assert_eq!(b.settle().root_disp, extra, "precision {p:#x}");
+        assert_eq!(b.settle().root_disp, 512 + extra, "precision {p:#x}");
     }
     // A jitter above the floor wins: 2^32 > 2^-24.
     let mut b = bench();
@@ -404,17 +772,18 @@ fn a_clock_stepped_back_counts_as_age_zero() {
     b.push(x);
     let s = b.settle();
     assert!(s.synced);
-    assert_eq!(s.root_disp, 1686);
+    assert_eq!(s.root_disp, 1966);
 
     // One tick before zero is just before T4 at the start of the new era.
     let mut b = bench();
     b.set_time(u64::MAX);
+    b.corrected_at.set(U::from(u64::MAX));
     let mut x = sel();
     x.t4 = U::from(0u64);
     b.push(x);
-    assert_eq!(b.settle().root_disp, 1686);
+    assert_eq!(b.settle().root_disp, 1966);
     b.set_time(100 << 32);
-    assert_eq!(b.settle().root_disp, 1785);
+    assert_eq!(b.settle().root_disp, 2064);
 }
 
 #[test]

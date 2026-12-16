@@ -589,6 +589,8 @@ struct Probes {
     str0: Reg<U<8>, ntp_fpga::clocks::ClkSync25>,
     off0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     dly0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
+    dsp0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
+    jit0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     t40: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     t41: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     servo_stp: Reg<U<96>, ntp_fpga::clocks::ClkSync25>,
@@ -636,6 +638,8 @@ fn probes<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(c: &CoreW<R, T, C, K>)
         str0: c.sync.engine.selection.str0.clone(),
         off0: c.sync.engine.selection.off0.clone(),
         dly0: c.sync.engine.selection.dly0.clone(),
+        dsp0: c.sync.engine.selection.dsp0.clone(),
+        jit0: c.sync.engine.selection.jit0.clone(),
         t40: c.sync.engine.selection.t40.clone(),
         t41: c.sync.engine.selection.t41.clone(),
         servo_stp: c.sync.engine.servo.stp.clone(),
@@ -859,7 +863,7 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64) -> (u64, u64) {
     let off = ((a + b) >> 1) as u64;
     let d1 = t4.wrapping_sub(t1) as i64 as i128;
     let d2 = t3.wrapping_sub(t2) as i64 as i128;
-    let d = (d1 - d2).max(0) as u64;
+    let d = (d1 - d2).max(1i128 << (32 + Test::PRECISION_LOG2)) as u64;
     (off, d)
 }
 
@@ -1231,10 +1235,20 @@ fn iburst_steps_the_clock_and_server_becomes_stratum_3() {
 
 #[test]
 fn server_advertises_loss_and_recovery_after_upstream_outage() {
+    check_outage_on_wire(false);
+}
+
+#[test]
+fn rfc5905_s7_3_ipv6_replies_keep_the_last_correction_until_upstream_recovery() {
+    check_outage_on_wire(true);
+}
+
+fn check_outage_on_wire(ipv6: bool) {
     const ACCELERATION: u64 = 100_000;
     const OFFSET: u64 = 100 << 32;
     const PROBE_INTERVAL: usize = 8_000;
-    let (query, _) = exchanges("ntp4_basic.hex").remove(0);
+    let vector = if ipv6 { "ntp6_basic.hex" } else { "ntp4_basic.hex" };
+    let (query, _) = exchanges(vector).remove(0);
     // Poll every 16 simulated seconds after iburst.
     let mut board = pins::<CliCfg4<4>, WarpClock<ACCELERATION>>();
     // Establish sync, withhold all upstream replies until the server
@@ -1244,6 +1258,8 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
     let mut answer_upstream = true;
     let mut phase_start = 0;
     let mut answered = 0;
+    let mut before_outage = None;
+    let mut held_replies = 0;
     for cycle in 0..1_350_000 {
         if cycle % PROBE_INTERVAL == 0 {
             board.send(&query, 12);
@@ -1273,11 +1289,28 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
                 answered += 1;
             }
             Kind::Req(false, _) => {}
-            Kind::Reply(false, stratum, li, rid) => {
+            Kind::Reply(v6, stratum, li, rid) => {
+                assert_eq!(v6, ipv6);
                 assert!(matches!((stratum, li), (2, 0) | (16, 3)));
+                // RFC 5905 §7.3. Inspect the emitted packet after the
+                // clock-domain crossings, including the first LI=3 reply.
+                let offset = if ipv6 { 62 } else { 42 };
+                let stamp = be64(&frame.bytes[offset + 16..offset + 24]);
+                assert_eq!(stamp as u32, 0, "F10: leaked a fractional second");
+                if !answer_upstream {
+                    assert_eq!(Some(stamp), before_outage, "stale update at cycle {cycle}");
+                    held_replies += 1;
+                }
                 if (stratum, li) == target {
                     if stratum == 2 {
                         assert_eq!(rid, refid_ipv4(UP4));
+                        assert_ne!(stamp, 0);
+                        if let Some(old) = before_outage {
+                            assert!(held_replies > 1, "missing intermediate holdover probes");
+                            assert!((stamp.wrapping_sub(old) as i64) > 0, "no fresh correction");
+                        } else {
+                            before_outage = Some(stamp);
+                        }
                     }
                     println!(
                         "After {} cycles: stratum {stratum}, LI {li}",

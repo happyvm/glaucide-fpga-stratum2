@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use ntp_fpga::{rx_word_fifo::RxWordFifo, stream32::FrameWord32};
+use ntp_fpga::{rx_word_fifo::RxWordFifoOf, stream32::FrameWord32};
 use txhdl::comp::{chan, join2, Clock, Running, Unit};
 use txhdl::types::{Bit, U};
 
@@ -30,7 +30,7 @@ fn word(i: u32) -> FrameWord32 {
     }
 }
 
-fn exercise<W: Clock, R: Clock>(
+fn exercise<W: Clock, R: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize>(
     words: u32,
     ticks: usize,
     write: impl Fn(u32) -> bool,
@@ -38,7 +38,7 @@ fn exercise<W: Clock, R: Clock>(
 ) -> bool {
     let (inp, read_inp) = chan::<FrameWord32, W>();
     let (write_out, out) = chan::<FrameWord32, R>();
-    let mut fifo = RxWordFifo::default();
+    let mut fifo = RxWordFifoOf::<W, R, ADDR, DEPTH, PTR>::default();
     let (mut sent, mut received) = (0, 0);
     let mut backpressure = false;
     {
@@ -90,7 +90,7 @@ fn exercise<W: Clock, R: Clock>(
 
 #[test]
 fn fills_stalls_and_wraps_with_unrelated_clocks() {
-    assert!(exercise::<Fast, Slow>(
+    assert!(exercise::<Fast, Slow, 9, 512, 10>(
         4095,
         40_000,
         |_| true,
@@ -102,10 +102,20 @@ fn fills_stalls_and_wraps_with_unrelated_clocks() {
 fn empty_prefetch_restarts_after_idle_across_pointer_wraps() {
     // Alternate isolated words and seven-word bursts. The fast reader drains
     // the prefetch register between them, including at the 10-bit rollover.
-    assert!(!exercise::<Slow, Fast>(
+    assert!(!exercise::<Slow, Fast, 9, 512, 10>(
         2049,
         45_000,
         |cycle| matches!(cycle % 32, 1 | 17..=23),
         |_| true,
+    ));
+}
+
+#[test]
+fn split_depth_fills_stalls_and_wraps_with_unrelated_clocks() {
+    assert!(exercise::<Fast, Slow, 11, 2048, 12>(
+        8193,
+        110_000,
+        |_| true,
+        |cycle| cycle > 2400 && cycle % 23 < 17,
     ));
 }

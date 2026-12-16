@@ -2,6 +2,7 @@ use ntp_fpga::top::ArtyBoardSplit32 as BoardUnderTest;
 type CoreW<R, T, C, K> = ntp_fpga::top_split32::ArtyCoreSplit32<R, T, C, K>;
 include!("support/split_client_cases.rs");
 include!("support/client_recovery_cases.rs");
+include!("support/ntp_rfc_ports_and_modes.rs");
 include!("support/native_gigabit_cases.rs");
 
 const CMAC_KEY: u128 = 0x2b7e151628aed2a6abf7158809cf4f3c;
@@ -13,13 +14,18 @@ fn cmac48(header: &[u8]) -> [u8; 16] {
 }
 
 fn cmac48_with_key(header: &[u8], key: u128) -> [u8; 16] {
-    use ntp_fpga::ntp_cmac::{round_column, schedule, subkey};
     assert_eq!(header.len(), 48);
+    cmac_full_blocks(header, key)
+}
+
+fn cmac_full_blocks(message: &[u8], key: u128) -> [u8; 16] {
+    use ntp_fpga::ntp_cmac::{round_column, schedule, subkey};
+    assert!(!message.is_empty() && message.len() % 16 == 0);
     let keys = schedule(key);
     let mut tag = 0;
-    for (index, chunk) in header.chunks_exact(16).enumerate() {
+    for (index, chunk) in message.chunks_exact(16).enumerate() {
         let data = u128::from_be_bytes(chunk.try_into().unwrap());
-        let mask = if index == 2 { subkey(keys) } else { 0 };
+        let mask = if index + 1 == message.len() / 16 { subkey(keys) } else { 0 };
         let mut state = U::<128>::from(tag ^ data ^ mask ^ keys[0]);
         for (r, key) in keys.iter().enumerate().skip(1) {
             let mut next = 0;
@@ -530,6 +536,9 @@ fn server_xleave_uses_confirmed_tx_sfd_under_icmp_load() {
 }
 
 include!("support/xleave_cases.rs");
+include!("support/ntp_cmac_cases.rs");
+include!("support/ntp_rfc_auth.rs");
+include!("support/ntp_rfc_wire.rs");
 
 #[test]
 fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {
@@ -563,83 +572,32 @@ fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {
     assert!(answered.into_iter().all(|seen| seen), "one response per source");
 }
 
-#[derive(Debug)]
-struct RxCut {
-    frame: usize,
-    bytes_received: u128,
-    fifo_full: bool,
-    terminator_pending: bool,
-    stamp_credits: u128,
-}
-
 #[test]
-fn gigabit_split_clock_large_echo_burst_fills_receive_fifo() {
+fn gigabit_split_clock_large_echo_burst_keeps_all_valid_replies() {
     let (requests, frames, expected) = giga_echo_traffic(&giga_echo_cases());
-    // Convert each wire frame's preamble, data and IFG to the byte-enable
-    // index used by GigaSource. The leading 128 byte enables are idle.
-    let mut end = 128;
-    let ends: Vec<_> = frames
-        .iter()
-        .map(|frame| {
-            end += frame.len() as u64 + 20;
-            end
-        })
-        .collect();
-    let cuts = RefCell::new(Vec::new());
     let peak = std::cell::Cell::new(0);
-    let (replies, _) = run_giga_observed::<GigaCfg<false>, DisciplinedClock, _>(
+    let (replies, _) = run_giga_with_drain::<GigaCfg<false>, DisciplinedClock, _>(
         frames,
         0,
         &[],
+        44_000,
         |_| {},
         |core| {
-            let ingress = &core.rx_path.ingress;
             let fifo = &core.rx_path.data;
-            let (skip, pend, bytes, credits) =
-                (ingress.skip, ingress.pend, ingress.m_in, ingress.cred);
-            let (write, read, gray, read_sync) = (fifo.wbin, fifo.rbin, fifo.wgray, fifo.rgray_w2);
-            let mut was_skipping = false;
-            let ends = &ends;
-            let cuts = &cuts;
+            let skip = core.rx_path.ingress.skip;
+            let (write, read) = (fifo.wbin, fifo.rbin);
             let peak = &peak;
             move |tick| {
-                let depth = write.get().raw().wrapping_sub(read.get().raw()) & 0x3ff;
+                let depth = (write.get() - read.get()).raw();
                 peak.set(peak.get().max(depth));
-                let skipping = skip.get().to_bool();
-                if skipping && !was_skipping {
-                    let frame = ends.partition_point(|&end| end <= tick * 5 / 8);
-                    cuts.borrow_mut().push(RxCut {
-                        frame,
-                        bytes_received: bytes.get().raw(),
-                        fifo_full: gray.get().raw() ^ read_sync.get().raw() == 0x300,
-                        terminator_pending: pend.get().to_bool(),
-                        stamp_credits: credits.get().raw(),
-                    });
-                }
-                was_skipping = skipping;
+                assert!(!skip.get().to_bool(), "unexpected RX cut at tick {tick}");
             }
         },
     );
-    // At 50 MHz, the byte-wide ICMP branches drain at most 50 MB/s,
-    // while the PHY model sends at 125 MB/s. The word-wide NTP branch
-    // does not incur this limit. No TX hold or timestamp shortage is needed.
-    let cuts = cuts.into_inner();
-    assert_eq!(peak.get(), 512);
-    for cut in &cuts {
-        assert!(cut.fifo_full && cut.terminator_pending, "{cut:?}");
-        assert!(cut.bytes_received > 1 && cut.stamp_credits != 0, "{cut:?}");
-    }
-    let cut_frames: Vec<_> = cuts.iter().map(|cut| cut.frame).collect();
-    // Each trio is corrupt echo, NTP, valid echo. Saturation cuts both
-    // echoes in the final three trios. The NTP packets still get through.
-    assert_eq!(cut_frames, [27, 29, 30, 32, 33, 35]);
-    println!("RX FIFO peak: {} words. Ingress cuts: {cuts:?}", peak.get());
-    let delivered_echoes = expected
-        .into_iter()
-        .enumerate()
-        .filter_map(|(id, reply)| (!cut_frames.contains(&(3 * id + 2))).then_some(reply))
-        .collect();
-    giga_check_mixed_replies(&requests, replies, delivered_echoes);
+    // This traffic used to cut three valid echoes at the 512-word limit.
+    assert!((513..2048).contains(&peak.get()), "unexpected FIFO peak");
+    println!("RX FIFO peak: {} words", peak.get());
+    giga_check_mixed_replies(&requests, replies, expected);
 }
 
 #[test]
@@ -664,7 +622,7 @@ fn gigabit_split_clock_large_echo_burst_recovers_with_extra_spacing() {
 }
 
 #[test]
-fn gigabit_split_clock_ntp_t2_keeps_its_wire_spacing_during_icmp_overflow() {
+fn gigabit_split_clock_ntp_t2_keeps_its_wire_spacing_during_dense_icmp() {
     let (requests, frames, _) = giga_echo_traffic(&giga_echo_cases());
     let mut wire_ns = 0;
     let mut ingress_offsets = Vec::new();
@@ -676,7 +634,15 @@ fn gigabit_split_clock_ntp_t2_keeps_its_wire_spacing_during_icmp_overflow() {
         wire_ns += (frame.len() + 20) * 8;
     }
 
-    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    // Both the byte-wide echo engine and TX must drain the larger RX buffer.
+    let (replies, _) = run_giga_with_drain::<GigaCfg<false>, DisciplinedClock, _>(
+        frames,
+        0,
+        &[],
+        44_000,
+        |_| {},
+        |_| |_| {},
+    );
     let mut stamps = vec![None; requests.len()];
     for (frame, _) in &replies {
         if matches!(kind(frame), Kind::Reply(..)) {
@@ -688,18 +654,20 @@ fn gigabit_split_clock_ntp_t2_keeps_its_wire_spacing_during_icmp_overflow() {
     let mut worst = 0.0f64;
     for (id, (stamp, offset)) in stamps.into_iter().zip(&ingress_offsets).enumerate() {
         let expected = *offset - ingress_offsets[0];
-        let error =
-            diff_ns(stamp.expect("missing NTP reply during overflow"), first_t2) - expected as f64;
+        let error = diff_ns(
+            stamp.expect("missing NTP reply during dense ICMP"),
+            first_t2,
+        ) - expected as f64;
         // Relative spacing cancels the fixed bias of the simulated PHY.
         assert!(error.abs() <= 20.5, "T2 spacing error for {id}: {error} ns");
         worst = worst.max(error.abs());
     }
     assert_eq!(ingress_offsets.len(), requests.len());
-    println!("Worst relative NTP T2 spacing error under ICMP overflow: {worst:.2} ns");
+    println!("Worst relative NTP T2 spacing error under dense ICMP: {worst:.2} ns");
 }
 
 #[test]
-fn gigabit_split_clock_returns_rx_stamp_credits_after_icmp_overflow() {
+fn gigabit_split_clock_returns_rx_stamp_credits_after_dense_icmp() {
     let mut cases = giga_echo_cases().to_vec();
     let first_followup = cases.len();
     cases.extend([(false, 47), (true, 48)]);
@@ -710,14 +678,14 @@ fn gigabit_split_clock_returns_rx_stamp_credits_after_icmp_overflow() {
             .iter()
             .map(|frame| frame.len() as u64 + 20)
             .sum::<u64>();
-    // Sample 100 us into a 120 us idle interval after the original burst.
-    // This leaves enough time to consume a full FIFO through the byte path.
-    let sample_tick = (burst_bytes + 12_500) * 8 / 5;
+    // Sample 250 us into a 280 us pause to let the full word FIFO and
+    // the byte-wide echo engine drain before the follow-up requests.
+    let sample_tick = (burst_bytes + 31_250) * 8 / 5;
     let quiescent = std::cell::Cell::new(None);
     let (replies, _) = run_giga_observed::<GigaCfg<false>, DisciplinedClock, _>(
         frames,
         0,
-        &[(first_followup_frame, 15_000)],
+        &[(first_followup_frame, 35_000)],
         |_| {},
         |core| {
             let fifo = &core.rx_path.data;
@@ -742,12 +710,5 @@ fn gigabit_split_clock_returns_rx_stamp_credits_after_icmp_overflow() {
         quiescent.get(),
         Some((true, true, ntp_fpga::rx_path::STAMP_DEPTH as u128))
     );
-    // The original overload costs three echoes. Both fresh echoes and
-    // their NTP packets must pass once the receive path has recovered.
-    let delivered = expected
-        .into_iter()
-        .enumerate()
-        .filter_map(|(id, reply)| (!matches!(id, 9..=11)).then_some(reply))
-        .collect();
-    giga_check_mixed_replies(&requests, replies, delivered);
+    giga_check_mixed_replies(&requests, replies, expected);
 }

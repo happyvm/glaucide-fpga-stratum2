@@ -1,5 +1,6 @@
 import random
 import unittest
+from dataclasses import replace
 
 from golden import arp, eth, icmp, icmpv6, ipv4, ipv6, ntp, udp, vectors as V
 from golden.responder import respond
@@ -160,6 +161,18 @@ class ResponderTest(unittest.TestCase):
         self.assertEqual(r.ref_id, CFG.ref_id)
         self.assertEqual((r.root_delay, r.root_dispersion), (CFG.root_delay, CFG.root_dispersion))
         self.assertGreaterEqual(r.xmit_ts, r.recv_ts)
+
+    def test_ntp_local_era_wrap_preserves_origin_and_reference(self):
+        for v6, frame in [(False, V.rx_ntp4), (True, V.rx_ntp6)]:
+            req = ntp.NtpPacket(vn=4, mode=3, xmit_ts=0).build()
+            last = 2**64 - 1
+            for rx, tx, expected in [(0, 0, (1, 1)), (0, 42, (1, 42)),
+                                      (last, 0, (last, 1)), (0, last, (1, 1)),
+                                      (123, 122, (123, 123))]:
+                cfg = replace(CFG, ref_ts=0, recv_ts=rx, xmit_ts=tx)
+                _, _, r = self.reply_payload(respond(frame(req), cfg), v6)
+                self.assertEqual((r.ref_ts, r.orig_ts), (0, 0))
+                self.assertEqual((r.recv_ts, r.xmit_ts), expected)
 
     def test_ntp_source_port_rule_n1b(self):
         # N1b (F8): source ports 0, 7, 13, 17, 19, 37 get no answer; any other does.

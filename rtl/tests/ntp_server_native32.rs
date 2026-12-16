@@ -92,9 +92,10 @@ fn expected(r: &Request, kod: bool, status: ReplyStatus) -> Vec<u8> {
         b[32..40].copy_from_slice(&r.bytes[40..48]);
         b[40..48].copy_from_slice(&r.bytes[40..48]);
     } else {
-        b[32..40].copy_from_slice(&r.ts.to_be_bytes());
-        let predicted = r.now.wrapping_add(LAT);
-        let t3 = if (predicted.wrapping_sub(r.ts) as i64) < 0 { r.ts } else { predicted };
+        let t2 = r.ts.max(1);
+        b[32..40].copy_from_slice(&t2.to_be_bytes());
+        let predicted = r.now.wrapping_add(LAT).max(1);
+        let t3 = if (predicted.wrapping_sub(t2) as i64) < 0 { t2 } else { predicted };
         b[40..48].copy_from_slice(&t3.to_be_bytes());
     }
     b
@@ -298,6 +299,70 @@ fn exercise_with_status(
     ends
 }
 
+// RFC 9109 §4 clients can change UDP source ports on every request.
+// exercise() checks the full response, including the port in its metadata.
+#[test]
+fn rfc9109_s4_server_returns_to_every_dynamic_port_under_backpressure() {
+    for family in 0..2 {
+        // Odd stride permutes the 14 low bits without repeating a port.
+        for batch in 0..32 {
+            let requests = (0..512)
+                .map(|i| {
+                    let index = 512 * batch + i;
+                    let mut r = req(2 * index + family);
+                    r.port = 0xc000 | ((index * 7919) & 0x3fff) as u16;
+                    r
+                })
+                .collect();
+            assert_eq!(exercise(requests, 0, true, SECRET).len(), 512);
+        }
+    }
+}
+
+#[test]
+fn rfc9109_s4_changing_ports_preserves_the_per_source_quota_and_rate_destination() {
+    for family in 0..2 {
+        let requests: Vec<_> = [65535, 49152, 123, 52119, 65535]
+            .into_iter()
+            .enumerate()
+            .map(|(i, port)| {
+                let mut r = req(8 * i + family);
+                r.port = port;
+                r
+            })
+            .collect();
+        assert_eq!(exercise(requests.clone(), 2, true, SECRET).len(), 5);
+        assert_eq!(exercise_policy(requests, 2, true, SECRET, false).len(), 2);
+    }
+}
+
+#[test]
+fn rfc5905_s7_3_only_client_modes_of_supported_versions_can_spend_quota() {
+    // Enumerate the complete LI/VN/mode octet twice per address family.
+    // Exactly eight distinct encodings are supported by this endpoint.
+    // All eight must receive time on the first pass, even when invalid
+    // packets from the same address are interspersed. Reverse on retry.
+    for v6 in [false, true] {
+        let mut packets = Vec::new();
+        for first in (0..=u8::MAX).chain((0..=u8::MAX).rev()) {
+            let mut r = req(usize::from(v6));
+            r.bytes[0] = first;
+            r.bytes[2] = !first;
+            r.port = 49_152 + packets.len() as u16;
+            let nonce = (u64::from(first) << 56) | packets.len() as u64;
+            r.bytes[40..48].copy_from_slice(&nonce.to_be_bytes());
+            packets.push(r);
+        }
+        // exercise_policy compares each 48-byte reply and its UDP metadata,
+        // including version, LI, port, nonce, stratum and the RATE code.
+        assert_eq!(
+            exercise_policy(packets.clone(), 8, true, SECRET, false).len(),
+            8
+        );
+        assert_eq!(exercise_policy(packets, 8, true, SECRET, true).len(), 16);
+    }
+}
+
 #[test]
 fn advertised_leap_and_stratum_follow_synchronisation_state() {
     for synced in [false, true] {
@@ -468,6 +533,32 @@ fn transmit_timestamp_clamps_at_receive_time_under_stalls() {
 }
 
 #[test]
+fn receive_and_transmit_straddle_the_ntp_era_boundary() {
+    let mut packets = Vec::new();
+    // Prediction just before, exactly at, and just after the wrap. Also
+    // exercise a prediction one tick behind T2 across the same boundary.
+    for (t2, predicted) in [(u64::MAX - 10, u64::MAX), (u64::MAX, 0), (u64::MAX, 1), (0, u64::MAX)] {
+        for vn in [3, 4] {
+            for origin in [0u64, 1, u64::MAX] {
+                for port in [123, u16::MAX] {
+                    for _ in 0..2 {
+                        let mut r = req(packets.len());
+                        r.ts = t2;
+                        r.now = predicted.wrapping_sub(LAT);
+                        r.port = port;
+                        r.bytes[0] = (vn << 3) | 3;
+                        r.bytes[40..48].copy_from_slice(&origin.to_be_bytes());
+                        packets.push(r);
+                    }
+                }
+            }
+        }
+    }
+    let count = packets.len();
+    assert_eq!(exercise(packets, 0, true, SECRET).len(), count);
+}
+
+#[test]
 fn policy_hash_wait_bram_read_and_kod_with_both_families() {
     for secret in [SECRET, 0, 1, u64::MAX] {
         let mut r: Vec<_> = (0..1024).map(req).collect();
@@ -527,7 +618,17 @@ fn cold_queries_cannot_poison_xleave_after_the_initial_clock_step() {
     check_xleave_history(true);
 }
 
-fn check_xleave_history(cold: bool) {
+const IP: u128 = 0xc000_0202;
+const SECOND: u64 = 1 << 32;
+
+include!("support/ntp_rfc_xleave.rs");
+
+// Source, local RX time, Origin, clock epoch and optional measured TX SFD.
+// Return the actual T2, T3 and events. Feed the wire T2 back with the SFD,
+// just like the TX path, even if the raw RX capture was at an era boundary.
+type XlPoll<'a> = dyn FnMut(u128, u64, u64, bool, Option<u64>) -> (u64, u64, u128) + 'a;
+
+fn with_xleave(latency: u64, test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>)) {
     use ntp_fpga::config::Board;
     use ntp_fpga::ntp_server32::NtpServer32Of;
     use ntp_fpga::tx_words32::peer_slot;
@@ -548,22 +649,15 @@ fn check_xleave_history(cold: bool) {
             m4, p4, m6, p6, t, sync_wire, tie(U::from(2u8)),
             tie(U::from(1u8)), tie(U::from(1u8)), tie(U::from(1u8)),
             tie(U::from(0u8)), tie(U::from(0u8)), tie(U::from(0xe8u8)),
-            tie(U::from(LAT)), tie(U::from(0u8)), tie(Bit::Zero),
+            tie(U::from(latency)), tie(U::from(0u8)), tie(Bit::Zero),
             tie(U::from(rl_mult(SECRET))), tie(U::from(0u8)), s, g,
         ),
         (mt, pt),
     ));
-    const IP: u128 = 0xc000_0202;
-    const SECOND: u64 = 1 << 32;
-    const FIRST: u64 = 0xffff_fffe_0000_0000;
     const ORIGIN: u64 = 0x8765_4321_9876_5432;
     const CLIENT: u64 = 0x0123_4567_1011_1213;
     let slot = |ip| peer_slot(U::new(ip), Bit::Zero).raw();
-    let other = IP ^ 0x0001_0001;
-    assert_eq!(slot(IP), slot(other));
-    let mut poll = |src: u128, secs: u64, cookie_secs: Option<u64>, epoch: bool, confirm: bool| {
-        let ts = FIRST.wrapping_add(secs * SECOND);
-        let cookie = cookie_secs.map_or(0, |x| FIRST.wrapping_add(x * SECOND));
+    let mut poll_at = |src: u128, ts: u64, cookie: u64, epoch: bool, sfd: Option<u64>| {
         let mut h = req(0).bytes;
         h[24..32].copy_from_slice(&cookie.to_be_bytes());
         h[32..40].copy_from_slice(&CLIENT.to_be_bytes());
@@ -598,19 +692,41 @@ fn check_xleave_history(cold: bool) {
         }
         assert_eq!(response.len(), 48);
         let org = u64::from_be_bytes(response[24..32].try_into().unwrap());
+        let t2 = u64::from_be_bytes(response[32..40].try_into().unwrap());
         let t3 = u64::from_be_bytes(response[40..48].try_into().unwrap());
-        if flags & 8 != 0 {
-            assert_eq!(org, CLIENT);
-            assert_eq!(t3, cookie.wrapping_add(321));
-        } else {
-            assert_eq!(org, ORIGIN);
-        }
-        stamp.set(U::new(((ts as u128) << 64) | ts.wrapping_add(321) as u128));
-        tag.set(U::new(slot(src) | ((confirm as u128) << 11)));
+        assert_eq!(org, if flags & 8 != 0 { CLIENT } else { ORIGIN });
+        stamp.set(U::new(((t2 as u128) << 64) | sfd.unwrap_or(0) as u128));
+        tag.set(U::new(slot(src) | ((sfd.is_some() as u128) << 11)));
         sim.cycle();
         tag.set(U::new(0));
         sim.cycle();
+        (t2, t3, flags)
+    };
+    synced.set(Bit::One);
+    test(&mut poll_at, &synced);
+}
+
+fn check_xleave_history(cold: bool) {
+    with_xleave(LAT, |poll_at, synced| check_history(cold, poll_at, synced));
+}
+
+fn check_history(cold: bool, raw: &mut XlPoll<'_>, synced: &txhdl::comp::Out<Bit>) {
+    use ntp_fpga::tx_words32::peer_slot;
+    const FIRST: u64 = 0xffff_fffe_0000_0000;
+    let slot = |ip| peer_slot(U::new(ip), Bit::Zero).raw();
+    let other = IP ^ 0x0001_0001;
+    assert_eq!(slot(IP), slot(other));
+    let mut poll_at = |src, ts: u64, cookie: u64, epoch, confirm: bool| {
+        let (t2, t3, flags) = raw(src, ts, cookie, epoch, confirm.then(|| ts.wrapping_add(321)));
+        assert_eq!(t2, ts);
+        if flags & 8 != 0 {
+            assert_eq!(t3, cookie.wrapping_add(321));
+        }
         flags
+    };
+    let at = |secs: u64| FIRST.wrapping_add(secs * SECOND);
+    let mut poll = |src, secs, cookie: Option<u64>, epoch, confirm| {
+        poll_at(src, at(secs), cookie.map_or(0, at), epoch, confirm)
     };
     if cold {
         // FIRST is two seconds before the era wrap. Start at 100 seconds
@@ -647,4 +763,88 @@ fn check_xleave_history(cold: bool) {
     assert_eq!(poll(IP + 1, 3070, None, false, true) & 12, 0);
     assert_eq!(poll(IP, 3081, Some(3080), false, true) & 12, 4);
     assert_eq!(poll(IP, 3082, Some(3081), false, true) & 12, 8);
+
+    // At NTP tick resolution, a confirmed cookie is usable right up to
+    // the expiry threshold. Equality with the previous TX stamp is
+    // ambiguous even for a fresh, confirmed cookie.
+    let base = at(3082);
+    let last = base + 2048 * SECOND - 1;
+    assert_eq!(poll_at(IP, last, base, false, true) & 12, 8);
+    assert_eq!(poll_at(IP, last + 321, last, false, true) & 12, 4);
+    let next = last + 321 + 2048 * SECOND;
+    assert_eq!(poll_at(IP, next, last + 321, false, true) & 13, 5);
+    assert_eq!(poll_at(IP, next + SECOND, next, false, true) & 12, 8);
+}
+
+#[test]
+fn rfc9769_s2_equal_local_times_skip_the_unknown_timestamp_at_wrap() {
+    for (ts, wire2, wire3) in [
+        (u64::MAX, u64::MAX, 1),
+        (0, 1, 2),
+        (SECOND, SECOND, SECOND + 1),
+    ] {
+        with_xleave(0, |poll, _| {
+            let sfd = ts.wrapping_add(55);
+            assert_eq!(poll(IP, ts, 0, false, Some(sfd)), (wire2, wire3, 0));
+            let later = ts.wrapping_add(SECOND);
+            assert_eq!(poll(IP, later, wire2, false, None), (later, sfd, 8));
+        });
+    }
+}
+
+#[test]
+fn rfc9769_s2_zero_sfd_falls_back_to_basic_then_recovers() {
+    with_xleave(LAT, |poll, _| {
+        let start = u64::MAX - 321;
+        assert_eq!(poll(IP, start, 0, false, Some(0)), (start, 678, 0));
+        assert_eq!(
+            poll(IP, SECOND, start, false, Some(SECOND + 99)),
+            (SECOND, SECOND + LAT, 4)
+        );
+        assert_eq!(
+            poll(IP, 2 * SECOND, SECOND, false, None),
+            (2 * SECOND, SECOND + 99, 8)
+        );
+    });
+}
+
+#[test]
+fn rfc9769_s2_zero_sfd_cannot_displace_valid_history_in_the_second_way() {
+    with_xleave(LAT, |poll, _| {
+        // A confirmed entry moves to the second way. The next entry has
+        // no usable SFD and must never be promoted over that good pair.
+        let first = u64::MAX - SECOND;
+        let second = u64::MAX - 300;
+        assert_eq!(poll(IP, first, 0, false, Some(first + 57)).2, 0);
+        assert_eq!(poll(IP, second, 0, false, Some(0)).2, 0);
+        assert_eq!(poll(IP, SECOND, 0, false, Some(SECOND + 57)).2, 0);
+        assert_eq!(
+            poll(IP, 2 * SECOND, first, false, None),
+            (2 * SECOND, first + 57, 8)
+        );
+    });
+}
+
+#[test]
+fn rfc9769_s6_evicted_client_recovers_without_using_another_peers_sfd() {
+    use ntp_fpga::tx_words32::peer_slot;
+    let slot = |ip| peer_slot(U::new(ip), Bit::Zero).raw();
+    let peers = [IP, IP ^ 0x0001_0001, IP ^ 0x0002_0002];
+    assert!(peers.iter().all(|&ip| slot(ip) == slot(IP)));
+    with_xleave(LAT, |poll, _| {
+        for (i, src) in peers.into_iter().enumerate() {
+            let rx = SECOND * (i as u64 + 1);
+            let (_, tx, flags) = poll(src, rx, 0, false, Some(rx + 321));
+            assert_eq!(tx, rx + LAT);
+            assert_eq!(flags, if i == 2 { 2 } else { 0 });
+        }
+        let now = 4 * SECOND;
+        let (_, tx, flags) = poll(IP, now, SECOND, false, Some(now + 49));
+        assert_eq!(flags, 4 | 2);
+        assert_eq!(tx, now + LAT);
+        assert_eq!(
+            poll(IP, now + SECOND, now, false, None),
+            (now + SECOND, now + 49, 8)
+        );
+    });
 }

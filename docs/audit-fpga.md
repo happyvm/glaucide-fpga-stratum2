@@ -176,22 +176,20 @@ peut être plus élevée si des paquets progressent simultanément.
    Si l'attente domine, précharger la clé plus tôt ou chevaucher deux requêtes
    avec transfert explicite du résultat en cas de même compartiment du
    limiteur. Préserver les compteurs, le secret, la décision KoD et l'ordre.
-4. **Saturation ICMP à traiter avant de valider le profil gigabit.**
+4. **Rafale ICMP absorbée par la FIFO RX du cœur à horloges séparées.**
    Les [voies ICMP et ICMPv6](../rtl/src/control32.rs) lisent un octet par
    cycle à 50 MHz, soit au mieux 400 Mbit/s, contre 1 Gbit/s offert par le
-   banc. Dans la [rafale de reproduction](../rtl/tests/top_split32.rs),
-   la FIFO RX partagée atteint ses 512 mots et tronque six trames ICMP.
-   Trois pings valides sur douze restent sans réponse
-   (séquences 19, 21 et 23). Les douze requêtes NTP reçoivent une réponse
-   dans ce scénario. En ajoutant 40 µs de pause avant chacun des trois
-   derniers groupes, les douze pings valides reçoivent aussi une réponse.
-   En simulation, l'écart maximal entre l'espacement des T2 et celui des
-   trames sur le fil est de 6,1 ns. Après vidage, les 16 crédits
-   d'horodatage sont disponibles et le trafic suivant passe.
-   Traiter le goulot ICMP ou isoler sa congestion en amont de la FIFO
-   partagée. Rejouer la rafale dense après modification et vérifier le
-   débit ICMP supporté, la latence et l'horodatage NTP sous charge, ainsi
-   que la restitution des crédits RX après la surcharge.
+   banc. La [rafale de reproduction](../rtl/tests/top_split32.rs)
+   tronquait six trames avec l'ancienne FIFO de 512 mots. Trois pings
+   valides sur douze perdaient leur réponse, les séquences 19, 21 et 23.
+   Avec 2 048 mots, le banc mesure un pic de 1 762 mots. Les douze pings
+   valides et les douze requêtes NTP reçoivent une réponse dans la même
+   rafale. L'écart maximal entre l'espacement des T2 et celui des trames
+   sur le fil vaut 6,07 ns. Le banc observe le vidage, récupère les
+   16 crédits d'horodatage et vérifie que le trafic suivant passe.
+   Le débit ICMP soutenu reste borné par la voie à un octet par cycle.
+   Un flot ICMP long à 1 Gbit/s exige encore d'accélérer cette voie ou
+   d'isoler sa congestion en amont de la FIFO partagée.
 5. **Horodatage.** Refaire les [huit phases MII](reports/split32/final_timestamp.log)
    après toute modification de latence. Conserver les fenêtres historiques
    T1 − SFD de −24,9 à +10,0 ns et T3 − SFD de −24,9 à +10,2 ns. Ajouter les

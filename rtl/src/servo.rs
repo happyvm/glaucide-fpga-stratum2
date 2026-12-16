@@ -25,6 +25,7 @@
 //! | `step_en` | `Out<Bit>` | to `DisciplinedClock.step_en`: high for exactly one cycle per step |
 //! | `state` | `Out<U<3>>` | discipline state, below (for diagnostics and the sync state T4.6) |
 //! | `synced` | `Out<Bit>` | `state` is FREQ or SYNC **and** the last accepted update is less than 2^(pl+3) s old (8 poll intervals) |
+//! | `corrected_at` | `Out<U<64>>` | Local 32.32 time of the last accepted correction, including the offset on a step |
 //!
 //! All outputs are registers or a 2:1 mux of registers (`trim`, `synced`):
 //! no combinational path from an input to an output.
@@ -86,7 +87,7 @@
 //! **Step** (only from NSET, so at most once after reset, and at most once
 //! per event): `stp = θ << 32` (θ sign-extended into the 32.64 accumulator
 //! format, i.e. `{θ, 32'b0}`), `se` = 1 for the single cycle P+1; `tl =
-//! (now_s + (θ >> 16 arithmetic)) mod 2^48` (the time after the step),
+//! ((now + θ) mod 2^64) >> 16` (the time after the step),
 //! `pl = pn`, `tr = freq`, `muv` = 0. `freq` is untouched (it is 0 in NSET).
 //! A step is never commanded in any other state: after start-up, an offset
 //! above STEPT is first ignored (SPIK), then slewed at ≤ 500 ppm after
@@ -424,7 +425,6 @@ pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
     pub step_epoch: Reg<Bit>,
     pub last_valid: Reg<Bit>,
     pub last_epoch: Reg<Bit>,
-    pub last_peer: Reg<U<2>>,
     pub last_t4: Reg<U<64>>,
     /// Discipline state (NSET, SPIK, FREQ, SYNC, PANIC).
     pub st: Reg<U<3>>,
@@ -434,8 +434,8 @@ pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
     /// Integrator (signed trim LSB) and the trim with the slew.
     pub freq: Reg<U<32>>,
     pub tr: Reg<U<32>>,
-    /// `now_s` of the last accepted update and its clamped poll.
-    pub tl: Reg<U<48>>,
+    /// Full time of the last correction. The loop uses the upper 48 bits.
+    pub update_time: Reg<U<64>>,
     pub pl: Reg<U<4>>,
     /// An accepted update since the last step / reset.
     pub muv: Reg<Bit>,
@@ -494,18 +494,19 @@ pub type Servo = ServoOf<false, false>;
 impl<const TAGGED: bool, const DEDUP: bool>
     Unit<
         (Rx<Selected>, In<U<8>>, In<U<96>>),
-        (Out<U<32>>, Out<U<96>>, Out<Bit>, Out<U<3>>, Out<Bit>),
+        (Out<U<32>>, Out<U<96>>, Out<Bit>, Out<U<3>>, Out<Bit>, Out<U<64>>),
     > for ServoOf<TAGGED, DEDUP>
 {
     async fn run(
         &mut self,
         (sel, poll_log2, time): (Rx<Selected>, In<U<8>>, In<U<96>>),
-        (trim, step, step_en, state, synced): (
+        (trim, step, step_en, state, synced, corrected_at): (
             Out<U<32>>,
             Out<U<96>>,
             Out<Bit>,
             Out<U<3>>,
             Out<Bit>,
+            Out<U<64>>,
         ),
     ) {
         loop {
@@ -515,7 +516,8 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let cnt = self.cnt.get();
             let freq = self.freq.get();
             let tr = self.tr.get();
-            let tl = self.tl.get();
+            let last_correction = self.update_time.get();
+            let tl = last_correction.slice::<16, 48>();
             let pl = self.pl.get();
             let muv = self.muv.get();
             let slw = self.slw.get();
@@ -525,7 +527,8 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let mp = self.mp.get();
             let sg_r = self.sg.get();
 
-            let now_s = time.get().slice::<48, 48>();
+            let now = time.get().slice::<32, 64>();
+            let now_s = now.slice::<16, 48>();
             let el = now_s - tl;
 
             // ------------------------------------------------ IDLE: decision
@@ -535,16 +538,16 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let h = sel.head();
             let epoch = Bit::from(TAGGED) & time.get().bit(0);
             let step_arrived = Bit::from(epoch == self.step_epoch.get());
-            // A dispersion refresh may make an estimate eligible, but must
-            // not discipline the clock again once that estimate was accepted.
-            let repeated = self.last_valid.get()
+            // RFC 5905 §11.2.3: T4 must advance even when selection switches
+            // peers. A clock step starts a new epoch. An era wrap does not.
+            let since_last = h.t4 - self.last_t4.get();
+            let stale = self.last_valid.get()
                 & Bit::from(epoch == self.last_epoch.get())
-                & Bit::from(h.peer == self.last_peer.get())
-                & Bit::from(h.t4 == self.last_t4.get());
+                & (since_last.bit(63) | Bit::from(since_last == 0u64));
             let eligible = !Bit::from(TAGGED)
                 | (Bit::from(h.epoch == epoch)
                     & (!self.step_wait.get() | step_arrived));
-            let fresh = eligible & (!Bit::from(DEDUP) | !repeated);
+            let fresh = eligible & (!Bit::from(DEDUP) | !stale);
             let ev = pop & h.valid & fresh;
             let th = h.offset;
             let sg = th.bit(63);
@@ -628,7 +631,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 ),
             );
             let step_word = th.concat::<32, 96>(U::<32>::from(0u32));
-            let tl_step = now_s + th.slice::<16, 48>();
+            let step_time = now + th;
 
             // ------------------------------------------------ MUL1 / MUL2
             let add = mux(mb.bit(0), ma, U::<80>::from(0u32));
@@ -914,7 +917,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
             with!(self <= {
                 self.step_wait.get() & step_arrived ? step_wait: Bit::Zero,
                 do_step & Bit::from(TAGGED) ? { step_wait: Bit::One, step_epoch: !epoch },
-                ev & Bit::from(DEDUP) ? { last_valid: Bit::One, last_epoch: epoch, last_peer: h.peer, last_t4: h.t4 },
+                ev & Bit::from(DEDUP) ? { last_valid: Bit::One, last_epoch: epoch, last_t4: h.t4 },
                 se: Bit::Zero,
                 mag_lo: mag_lo,
                 mag_hi: mag_hi,
@@ -929,13 +932,13 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 do_step ? {
                     stp: step_word,
                     se: Bit::One,
-                    tl: tl_step,
+                    update_time: step_time,
                     pl: pn,
                     tr: freq,
                     muv: Bit::Zero,
                 },
                 proc ? {
-                    tl: now_s,
+                    update_time: now,
                     pl: pn,
                     muv: Bit::One,
                     tr: freq,
@@ -1009,6 +1012,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
             step_en.set(se);
             state.set(st);
             synced.set(o_synced);
+            corrected_at.set(last_correction);
         }
     }
 }

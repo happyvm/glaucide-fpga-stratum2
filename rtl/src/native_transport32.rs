@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PHY-byte / native-system-word boundaries; timestamp events stay independent.
-use crate::rx_word_fifo::RxWordFifo;
+use crate::rx_word_fifo::RxWordFifoOf;
 use crate::rx_path::{
     CreditCdc, EventCdc, RxIngress, EV_COMMIT, EV_SFD, RX_STAMP_BIAS, STAMP_DEPTH,
 };
@@ -172,15 +172,17 @@ impl<S: Clock>
 }
 
 #[derive(Trace)]
-pub struct RxNative32<R: Clock, S: Clock> {
+pub struct RxNative32<R: Clock, S: Clock, const ADDR: usize = 9, const DEPTH: usize = 512, const PTR: usize = 10> {
     pub ingress: RxIngress<R>,
     pub pack: Pack32<R>,
-    pub data: RxWordFifo<R, S>,
+    pub data: RxWordFifoOf<R, S, ADDR, DEPTH, PTR>,
     pub ev: EventCdc<R, S>,
     pub cred: CreditCdc<S, R>,
     pub egress: RxEgress32<S>,
 }
-impl<R: Clock, S: Clock> Default for RxNative32<R, S> {
+impl<R: Clock, S: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize>
+    Default for RxNative32<R, S, ADDR, DEPTH, PTR>
+{
     fn default() -> Self {
         Self {
             ingress: Default::default(),
@@ -193,9 +195,9 @@ impl<R: Clock, S: Clock> Default for RxNative32<R, S> {
     }
 }
 #[lower]
-impl<R: Clock, S: Clock>
+impl<R: Clock, S: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize>
     Unit<(Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>), (Tx<FrameWord32, S>, Tx<Ts, S>)>
-    for RxNative32<R, S>
+    for RxNative32<R, S, ADDR, DEPTH, PTR>
 {
     async fn run(
         &mut self,

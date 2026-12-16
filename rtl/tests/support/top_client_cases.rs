@@ -842,7 +842,7 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64) -> (u64, u64) {
     let off = ((a + b) >> 1) as u64;
     let d1 = t4.wrapping_sub(t1) as i64 as i128;
     let d2 = t3.wrapping_sub(t2) as i64 as i128;
-    let d = (d1 - d2).max(0) as u64;
+    let d = (d1 - d2).max(1i128 << (32 + Test::PRECISION_LOG2)) as u64;
     (off, d)
 }
 

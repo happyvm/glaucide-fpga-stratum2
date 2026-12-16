@@ -25,12 +25,44 @@ pub const PHI_Q32: u64 = 64_425;
 /// Stratum above which a source is unusable (RFC 5905 MAXSTRAT).
 pub const MAXSTRAT: u8 = 16;
 
+/// RFC 5905 §6 reserves zero for unknown time. Encode a locally generated
+/// timestamp at the exact era boundary one 32.32 tick later. Never apply
+/// this to an echoed Origin, an incoming packet or a historical TX stamp.
+#[txhdl::lower]
+pub(crate) fn wire_timestamp(ts: U<64>) -> U<64> {
+    mux(Bit::from(ts == 0u64), U::<64>::from(1u8), ts)
+}
+
 /// A short interval in NTP 32.32 format. Differences smaller than half an
 /// era survive rollover. A genuine backward step has zero elapsed time.
 #[txhdl::lower]
 pub fn elapsed(now: U<64>, since: U<64>) -> U<64> {
     let delta = now - since;
     mux(delta.bit(63), U::<64>::from(0u8), delta)
+}
+
+/// RFC 5905 §§6,8. Apply only to time samples, never KoD. Zero means
+/// unknown, so it can also mark an empty per-association T3 history.
+/// Compare for equality only: the server clock may step or change era.
+#[txhdl::lower]
+pub(crate) fn valid_server_times(t2: U<64>, t3: U<64>, last_t3: U<64>) -> Bit {
+    Bit::from(t2 != 0u64) & Bit::from(t3 != 0u64) & Bit::from(t3 != last_t3)
+}
+
+/// Check arrival time even when RX wins arbitration over the timeout scan.
+/// Use T4, never the end of parsing/CMAC verification. A small negative
+/// measurement is not a delay of nearly one era.
+#[txhdl::lower]
+pub(crate) fn reply_expired(t4: U<64>, sent_s: U<32>, deadline: U<32>) -> Bit {
+    let age = t4.slice::<32, 32>() - sent_s;
+    !age.bit(31) & Bit::from(age >= deadline)
+}
+
+/// Static Reference IDs, least significant word first (slot 0).
+#[txhdl::lower]
+pub(crate) fn peer_id(ids: U<128>, peer: U<2>) -> U<32> {
+    let pair = mux(peer.bit(1), ids.slice::<64, 64>(), ids.slice::<0, 64>());
+    mux(peer.bit(0), pair.slice::<32, 32>(), pair.slice::<0, 32>())
 }
 
 /// One measurement against one peer: the result of one request/reply
@@ -42,7 +74,7 @@ pub struct Sample {
     pub peer: U<2>,
     /// theta = ((T2 - T1) + (T3 - T4)) / 2, signed 32.32.
     pub offset: U<64>,
-    /// delta = (T4 - T1) - (T3 - T2), unsigned 32.32.
+    /// delta = max(local precision, (T4 - T1) - (T3 - T2)), unsigned 32.32.
     pub delay: U<64>,
     /// Dispersion of the sample: the peer's precision plus our own precision
     /// plus PHI times the measurement interval (computed by the client).

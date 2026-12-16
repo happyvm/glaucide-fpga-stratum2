@@ -62,6 +62,15 @@ class SyncTest(unittest.TestCase):
         self.assertFalse(sync.outputs(st, edge + 1, True, 0xE8, REFS)[0].synced)
         self.assertFalse(sync.outputs(st, NOW, False, 0xE8, REFS)[0].synced)
 
+    def test_dispersion_refresh_is_not_a_correction(self):
+        st = sync.pop(State(), sel(), NOW)
+        first, st = sync.outputs(st, NOW, True, 0xE8, REFS)
+        st = sync.pop(st, sel(disp=1 << 25), corrected_at=NOW)
+        later, st = sync.outputs(st, NOW + (16 << 32), True, 0xE8, REFS)
+        self.assertGreater(later.root_disp, first.root_disp)
+        self.assertEqual(later.ref_ts, first.ref_ts)
+        self.assertFalse(sync.fresh(st, NOW + sync.SYNC_TIMEOUT_Q32 + 1))
+
     def test_timeout_and_age_across_era(self):
         start = (1 << 64) - (2 << 32)
         st = sync.pop(State(), sel(t4=start), start)
@@ -79,9 +88,21 @@ class SyncTest(unittest.TestCase):
         d0 = sync.root_disp_of(s, NOW, 0xE8)
         d1 = sync.root_disp_of(s, NOW + (100 << 32), 0xE8)
         d2 = sync.root_disp_of(s, NOW + (1000 << 32), 0xE8)
-        self.assertEqual((d0, d1, d2), (1686, 1785, 2670))
+        self.assertEqual((d0, d1, d2), (1966, 2064, 2949))
         self.assertGreater(d1, d0)
         del st
+
+    def test_minimum_is_local_and_ages_before_wire_rounding(self):
+        x = sel(root_disp=1000, disp=0, jitter=0)
+        self.assertEqual(sync.root_disp_of(x, NOW, 0xE8), 1328)
+        self.assertEqual(sync.root_disp_of(x, NOW + (100 << 32), 0xE8), 1426)
+
+    def test_combined_offset_is_a_magnitude_including_the_signed_minimum(self):
+        for theta in (1 << 25, -(1 << 25), (1 << 64) - (1 << 25)):
+            x = sel(offset=theta, disp=65535, jitter=1, root_disp=11)
+            self.assertEqual(sync.root_disp_of(x, NOW, 0xE0), 11 + 512 + 1)
+        for theta in (-(1 << 63), 1 << 63):
+            self.assertEqual(sync.root_disp_of(sel(offset=theta), NOW, 0xE8), 0xFFFFFFFF)
 
     def test_saturation(self):
         s = sel(root_disp=0xFFFFFFF0, disp=1 << 40)

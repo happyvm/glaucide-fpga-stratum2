@@ -607,7 +607,7 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64, pp: u8, po: u8) -> (u64, u64, u64) 
             1 << (32 + p)
         }
     };
-    (off, dly, pf(pp) + pf(po) + phi)
+    (off, dly.max(pf(po)), pf(pp) + pf(po) + phi)
 }
 
 fn check_good(s: &Sample, q: &ReqOut, r: &Reply, peer: u8) {
@@ -636,7 +636,7 @@ fn check_sample(s: &Sample, q: &ReqOut, r: &Reply, peer: u8, local_precision: u8
 /// `client.py::nonce`: T1's seconds, T1's fraction XOR the low 32 bits of
 /// the entropy word.
 fn nonce(t1: u64, rnd: u64) -> u64 {
-    t1 ^ (rnd & 0xFFFF_FFFF)
+    (t1 ^ (rnd & 0xFFFF_FFFF)).max(1)
 }
 
 fn hex(s: &str) -> Vec<u8> {
@@ -671,6 +671,20 @@ fn vector_lines() -> Vec<String> {
 /// the expected Sample, the expected miss, or nothing.
 #[test]
 fn vectors_replay() {
+    replay_client_vectors::<false, false>();
+}
+
+#[test]
+fn native_vectors_replay() {
+    replay_client_vectors::<true, false>();
+}
+
+#[test]
+fn confirmed_tx_vectors_replay() {
+    replay_client_vectors::<true, true>();
+}
+
+fn replay_client_vectors<const WIDE: bool, const TAGGED: bool>() {
     let mut n_s = 0;
     let mut n_r = 0;
     for line in vector_lines() {
@@ -691,7 +705,7 @@ fn vectors_replay() {
         let err = num(f[9]) == 1;
         let t4 = num(f[10]) as u64;
         let pay = hex(f[11]);
-        let mut b = bench();
+        let mut b = bench_profile::<WIDE, TAGGED>();
         b.slot(slot, addr, v6, true);
         b.prec.set(U::<8>::from(our));
         b.rnd.set(U::<64>::from(rnd));
@@ -699,6 +713,11 @@ fn vectors_replay() {
         b.set_ntp(t1.wrapping_sub(slot as u64 * (SEC / 4)));
         b.wait_reqs(1);
         assert_eq!(b.reqs[0].t1(), nonce(t1, rnd), "{line}");
+        if TAGGED {
+            // The request carries the randomized nonce. The actual SFD
+            // timestamp supplied by the TX domain drives the arithmetic.
+            b.confirm(b.reqs[0].t1(), t1);
+        }
         b.feed(Reply {
             v6: fam,
             src,
@@ -1313,6 +1332,59 @@ fn native_v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
     classify_leap_and_stratum::<true>();
 }
 
+#[test]
+fn confirmed_client_classifies_every_first_octet_before_applying_a_kiss() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for first in 0..=u8::MAX {
+            let mut b = bench_profile::<true, true>();
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            b.confirm(q.t1(), q.t1());
+            let mut deny = kod_reply(&q, peer, b"DENY");
+            deny.pay[0] = first;
+            b.feed(deny);
+            // VN=3 or 4 and mode=4. LI cannot turn any other packet
+            // into a valid kiss, even with the right address and nonce.
+            let accepted = matches!(first & 0x3f, 0x1c | 0x24);
+            assert_eq!(b.misses.len(), usize::from(accepted), "octet {first:#04x}");
+            assert!(b.samples_got.is_empty());
+            b.feed(good_reply(&q, peer, 0));
+            assert_eq!(b.samples_got.len(), usize::from(!accepted));
+            b.advance(2 * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), if accepted { 1 } else { 2 }, "octet {first:#04x}");
+        }
+    }
+}
+
+#[test]
+fn nonzero_stratum_never_applies_a_kiss_code_to_the_scheduler() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            for (stratum, leap) in [(1, 0), (15, 2), (1, 3), (16, 3), (255, 0)] {
+                let mut b = bench_profile::<true, true>();
+                b.slot(0, peer, v6, true);
+                b.until_reqs(1, 300);
+                let q = b.reqs[0].clone();
+                b.confirm(q.t1(), q.t1());
+                let mut reply = good_reply(&q, peer, 0);
+                reply.pay[0] = (leap << 6) | 0x24;
+                reply.pay[1] = stratum;
+                reply.pay[12..16].copy_from_slice(code);
+                b.feed(reply.clone());
+                let usable = stratum < 16 && leap != 3;
+                assert_eq!(b.misses.len(), usize::from(!usable));
+                assert_eq!(b.samples_got.len(), usize::from(usable));
+                if usable {
+                    check_good(&b.samples_got[0].0, &q, &reply, 0);
+                }
+                b.advance(2 * SEC, 1, 300);
+                assert_eq!(b.reqs.len(), 2, "{code:?} at stratum {stratum}, LI={leap}");
+            }
+        }
+    }
+}
+
 fn check_precision_and_root_fields<const WIDE: bool>() {
     for peer_precision in 0..=u8::MAX {
         let (mut b, poll, peer) = one_request_with_width::<WIDE>(peer_precision % 2 != 0);
@@ -1373,18 +1445,19 @@ fn native_extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
 
 fn check_fractional_offset_and_delay<const WIDE: bool>() {
     // a = T2-T1, b = T3-T4. Expected offset=floor((a+b)/2),
-    // delay=max(0,a-b). All values are units of 2^-32 seconds.
+    // At precision -32, delay=max(1,a-b) in units of 2^-32 seconds.
     let cases: [(i64, i64, i64, u64); 6] = [
-        (-4, 1, -2, 0),
+        (-4, 1, -2, 1),
         (4, -1, 1, 5),
-        (-4, -1, -3, 0),
+        (-4, -1, -3, 1),
         (-1, -4, -3, 3),
-        (3, 3, 3, 0),
-        (0, 0, 0, 0),
+        (3, 3, 3, 1),
+        (0, 0, 0, 1),
     ];
     for start in [T0, u64::MAX - 4] {
         for (a, b, offset, delay) in cases {
             let mut bench = bench_with_width::<WIDE>();
+            bench.prec.set(U::from(0xe0u8));
             bench.set_ntp(start);
             bench.slot(0, PEER6, true, true);
             bench.until_reqs(1, 300);
@@ -1406,12 +1479,12 @@ fn check_fractional_offset_and_delay<const WIDE: bool>() {
 }
 
 #[test]
-fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+fn fractional_offset_rounds_down_and_delay_clamps_to_precision() {
     check_fractional_offset_and_delay::<false>();
 }
 
 #[test]
-fn native_fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+fn native_fractional_offset_rounds_down_and_delay_clamps_to_precision() {
     check_fractional_offset_and_delay::<true>();
 }
 
@@ -1684,6 +1757,12 @@ fn rx_stamp_follows_the_replies() {
     b.feed(g.clone());
     assert_eq!(b.rx_stamp.get().raw() as u64, g.rx_ts);
 }
+
+include!("support/ntp_rfc_client.rs");
+include!("support/ntp_rfc_exchange.rs");
+include!("support/ntp_rfc_poll.rs");
+include!("support/ntp_rfc_fields.rs");
+include!("support/ntp_rfc_poll_matrix.rs");
 
 // ------------------------------------------------------------ F9: KoD
 

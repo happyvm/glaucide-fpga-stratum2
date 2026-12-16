@@ -7,6 +7,7 @@ use super::comp::{mux, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit};
 use super::ntp_reply_route32::ps_to_ntp;
 pub use super::ntp_server::NtpReplyMeta;
 use super::ntp_server::{KOD_RATE, NTP_LEN, NTP_PORT, RNG_WEYL};
+use super::ntp_types::wire_timestamp;
 use super::stream::Meta;
 use super::stream32::{word_bytes, FrameWord32};
 use crate::config::{Board, ConfigSet};
@@ -554,7 +555,10 @@ impl<C: ConfigSet, const XL: bool>
             let peer = self.m_src.get();
             let ctx_key = sel6.zext::<12>() << 11u32 | signed.zext::<12>() << 10u32
                 | client_key.zext::<12>();
+            // A zero SFD cannot supply historical time. Exclude it from
+            // both the primary lookup and promotion to the second way.
             let confirmed = Bit::from(ctx.slice::<12,64>() != 0u64)
+                & Bit::from(stamps.slice::<0,64>() != 0u64)
                 & Bit::from(stamps.slice::<64,64>() == ctx.slice::<12,64>());
             let wanted = cookie.concat::<12,76>(ctx_key);
             let main_hit = confirmed & Bit::from(ctx == wanted)
@@ -613,9 +617,11 @@ impl<C: ConfigSet, const XL: bool>
             }
 
             // ---------------------------------------------------- OUT
-            let t3p = self.t3p.get();
+            let t3p = wire_timestamp(self.t3p.get());
             let basic_t3 = mux((t3p - rx).bit(63), rx, t3p);
-            let distinct_t3 = mux(xl_on & Bit::from(basic_t3 == rx), basic_t3 + 1u8, basic_t3);
+            // RFC 9769 §2. At the final tick of an era the next usable
+            // timestamp is 1, since 0 denotes an unknown time.
+            let distinct_t3 = mux(xl_on & Bit::from(basic_t3 == rx), wire_timestamp(rx + 1u8), basic_t3);
             let t3 = mux(kod, org, mux(self.xl_used.get(), self.xl_t3.get(), distinct_t3));
             let at40 = Bit::from(k == 40);
             let o_last = Bit::from(k == length - 4u8);
@@ -761,7 +767,7 @@ impl<C: ConfigSet, const XL: bool>
                     m_dst: n_dst,
                     m_sport: n_sport,
                     m_esrc: n_esrc,
-                    m_rxts: n_rxts,
+                    m_rxts: wire_timestamp(n_rxts),
                     hx: key.slice::<0,32>().zext::<64>(),
                     hi_x:key.slice::<32,32>(),hi_acc:U::<32>::from(0u8),bucket_ready:Bit::Zero,hash_ready:Bit::Zero,
                     hm: h_a,

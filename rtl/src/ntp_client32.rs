@@ -2,7 +2,7 @@
 //! Word-wide version; packet grants and control policy are unchanged.
 use super::arp::ArpEntry;
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit};
-use super::ntp_types::{Sample, PEERS, PHI_Q32};
+use super::ntp_types::{reply_expired, valid_server_times, wire_timestamp, Sample, PEERS, PHI_Q32};
 use super::stream::Meta;
 use super::stream32::{word_bytes, FrameWord32};
 use super::udp4_tx::UdpTxReq;
@@ -140,6 +140,9 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub stamp_wait: Reg<U<5>>,
     /// Bit i is set from emitting the nonce until TX confirmation or expiry.
     pub awaiting_tx: Reg<U<4>>,
+    /// The last poll of this slot has a confirmed SFD in m_t1. Keep it
+    /// through both replies and timeouts, until the next poll starts.
+    pub tx_anchor: Reg<U<4>>,
     /// Payload bytes taken, saturating at the configured length.
     pub pos: Reg<U<7>>,
     /// Bytes 0..15, byte 0 in bits 127..120 once complete.
@@ -214,6 +217,9 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     /// if TX is queued over a second boundary.
     #[distributed]
     pub m_org: Mem<U<64>, 4, DefaultClock>,
+    /// Only a committed sample updates this slot's duplicate check.
+    #[distributed]
+    pub m_last_t3: Mem<U<64>, 4, DefaultClock>,
     /// `{last[95:64] (tick), tsent[63:32] (second), rt[31:0] (tick)}`.
     #[distributed]
     pub m_tm: Mem<U<96>, 4, DefaultClock>,
@@ -242,6 +248,7 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             rx_confirmed: Default::default(),
             stamp_wait: Default::default(),
             awaiting_tx: Default::default(),
+            tx_anchor: Default::default(),
             pos: Default::default(),
             hdr: Default::default(),
             org: Default::default(),
@@ -288,6 +295,7 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             dd3: Default::default(),
             m_t1: Default::default(),
             m_org: Default::default(),
+            m_last_t3: Default::default(),
             m_tm: Default::default(),
             m_fl: Default::default(),
         }
@@ -573,7 +581,15 @@ impl<const TAGGED: bool, C: ConfigSet>
             let src6 = mux(ll | !gv, local_ll.get(), gua);
 
             // ------------------------------------------- scheduler (SCAN)
-            let dl_due = Bit::from((now_s - m_tsent) >= U::<32>::from(DEADLINE_S));
+            // RFC 5905 §13.1. Reuse the per-slot T1 RAM so that an SFD for
+            // a different peer never needs a second write port on m_tm.
+            let anchored = tagged & Bit::from((self.tx_anchor.get() & slot_bit) != 0u8);
+            let last = mux(anchored, t1s.slice::<26, 32>(), m_last);
+            let sent_s = mux(anchored, t1s.slice::<32, 32>(), m_tsent);
+            let dl_due = Bit::from((now_s - sent_s) >= U::<32>::from(DEADLINE_S));
+            // A confirmation can update the time base in either SCAN stage.
+            // Re-evaluate the pending slot before committing a stale timeout.
+            let updating = tagged & tx_pending & stamp_present.get();
             // A cold PHY may miss all four resolution attempts. Allow up to
             // seven bounded polls at 2 s spacing before regular backoff.
             // Start the actual four-packet burst on the first transmission.
@@ -614,8 +630,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                 self.kx3.get().zext::<8>(),
                 pcl,
             );
-            // Ticks since `last` (the arming or the previous poll start).
-            let since = now_t - m_last;
+            let since = now_t - last;
             // First poll: `ix * 16` ticks (ix * 2^-2 s) after the arming.
             // After a step start a new window with a full 2 s guard.
             // At power-on the ordinary slot stagger is unchanged.
@@ -631,7 +646,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let sc_dis_n = !s_en & Bit::from(fl != U::<11>::from(0u8));
             let sc_arm_n =
                 s_en & !f_out & !f_pend & Bit::from(f_burst == U::<3>::from(0u8)) & !f_arm;
-            let sc_dl_n = s_en & f_out & dl_due;
+            let sc_dl_n = s_en & f_out & dl_due & !updating;
             let sc_fire_n = s_en & !f_out & !f_pend & due;
             let sc_lkp_n = s_en & !f_out & f_pend & rt_ok;
             // Epoch starts at zero. Rebase once, on the first step, using
@@ -647,7 +662,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let sc_rebase = action.bit(5);
             let sc_dis = action.bit(0);
             let sc_arm = action.bit(1) | sc_rebase;
-            let sc_dl = action.bit(2) & !sc_rebase;
+            let sc_dl = action.bit(2) & !sc_rebase & !updating;
             let sc_fire = action.bit(3) & !sc_rebase;
             let sc_lkp = action.bit(4) & !sc_rebase;
             let sc_act = sc_dis | sc_dl | sc_arm | sc_fire | sc_lkp;
@@ -728,20 +743,24 @@ impl<const TAGGED: bool, C: ConfigSet>
             let reply_t1 = self.rx_t1.get();
             let r_org = self.org.get();
             let org_eq = Bit::from(r_org == orgs);
+            let t2 = self.t2.get();
+            let t3 = self.t3.get();
+            let unusable = Bit::from(r_st == U::<8>::from(0u8))
+                | Bit::from(r_st >= U::<8>::from(16u8))
+                | Bit::from(r_li == 3);
+            let late = reply_expired(self.rxts.get(), sent_s, U::<32>::from(DEADLINE_S));
             let candidate = f_out
                 & Bit::from(request_epoch == epoch)
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
-                & self.oke.get();
+                & self.oke.get()
+                & (unusable | valid_server_times(t2, t3, self.m_last_t3.read(ix)));
             // The confirmation may still be crossing the clock boundary.
             // Bound the wait so a failed TX cannot block the other peers.
             // On exhaustion leave the poll open for its normal deadline.
             let ready_t1 = !tagged | self.rx_confirmed.get();
             let wait_tx = is_chk & candidate & !ready_t1 & Bit::from(self.stamp_wait.get() != 31u8);
-            let auth = candidate & ready_t1;
-            let unusable = Bit::from(r_st == U::<8>::from(0u8))
-                | Bit::from(r_st >= U::<8>::from(16u8))
-                | Bit::from(r_li == 3);
+            let auth = candidate & ready_t1 & !late;
             // Kiss-o'-Death (F9): RATE backs off, DENY / RSTR kill the slot.
             let r_rid = hdr.slice::<0, 32>();
             let kod = Bit::from(r_st == U::<8>::from(0u8));
@@ -757,8 +776,6 @@ impl<const TAGGED: bool, C: ConfigSet>
             let bo = w_rate & Bit::from(ecur < U::<8>::from(KOD_POLL_MAX));
             let enew = (ecur + U::<8>::from(1u8)).slice::<0, 4>();
             let rxts = self.rxts.get();
-            let t2 = self.t2.get();
-            let t3 = self.t3.get();
             let c_a = t2 - reply_t1;
             let c_b = t3 - rxts;
             let c_d1 = rxts - reply_t1;
@@ -783,14 +800,16 @@ impl<const TAGGED: bool, C: ConfigSet>
             let lo_up = ((self.plo.get().zext::<49>() + U::<49>::from(0xFFFF_FFFFu32)) >> 32u32)
                 .zext::<64>();
             let phi = self.phi.get().zext::<64>() + lo_up;
-            let disp = (prec_pow(r_prec) + prec_pow(precision.get())) + phi;
+            // RFC 5905 §8: the local precision bounds the apparent delay.
+            let rho = prec_pow(precision.get());
+            let disp = (prec_pow(r_prec) + rho) + phi;
             let send_s = is_smp & samples.ready();
             if send_s.to_bool() {
                 samples.send(Sample {
                     epoch: request_epoch,
                     peer: cs,
                     offset: ra,
-                    delay: rb,
+                    delay: mux(rb < rho, rho, rb),
                     disp,
                     t4: rxts,
                     stratum: r_st,
@@ -866,7 +885,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             // The Transmit Timestamp sent (Origin nonce, F3): T1's seconds,
             // T1's fraction XOR 32 random bits sampled in cycle S.
             let nonce_lo = t1p.slice::<0, 32>() ^ rnd.get().slice::<0, 32>();
-            let nonce = t1p.slice::<32, 32>().concat::<32, 64>(nonce_lo);
+            let nonce = wire_timestamp(t1p.slice::<32, 32>().concat::<32, 64>(nonce_lo));
             let at40 = Bit::from(k == 40);
             let ts_b = mux(at40, t1p.slice::<32, 32>(), t1r.slice::<32, 32>());
             let first_word = (U::<32>::from(REQ_B0) << 24u32)
@@ -996,17 +1015,21 @@ impl<const TAGGED: bool, C: ConfigSet>
                 ),
             );
             let w_t40 = send_p & at40;
-            let retire = mux(confirmed, hits, U::<4>::from(0u8))
+            let tm_we = w_arm | w_fire | fail | w_t40;
+            // A new provisional timing record supersedes the prior SFD.
+            // This also invalidates it when the new nonce is armed.
+            let anchors = mux(confirmed, hits, U::<4>::from(0u8));
+            let reset_anchor = mux(tm_we | w_dis, slot_bit, U::<4>::from(0u8));
+            let retire = anchors
                 | mux(w_dis | w_dl | w_rebase, slot_bit, U::<4>::from(0u8));
             let armed = mux(w_t40, slot_bit, U::<4>::from(0u8));
             let write_t1 = mux(tagged, confirmed, w_t40);
             let t1_slot = mux(tagged, stamp_slot, ix);
             let t1_value = mux(tagged, completion.slice::<0, 64>(), t1p);
-            let tm_we = w_arm | w_fire | fail | w_t40;
             let tm_fire = (now_t.zext::<96>() << 64u32) | tm.slice::<0, 64>().zext::<96>();
             let tm_fail = (tm.slice::<32, 64>().zext::<96>() << 32u32) | now_t.zext::<96>();
             let tm_t40 =
-                (m_last.zext::<96>() << 64u32) | (now_s.zext::<96>() << 32u32) | m_rt.zext::<96>();
+                (now_t.zext::<96>() << 64u32) | (now_s.zext::<96>() << 32u32) | m_rt.zext::<96>();
             let tm_wd = mux(w_arm | w_fire, tm_fire, mux(fail, tm_fail, tm_t40));
 
             // ------------------------------------------- next state
@@ -1040,6 +1063,10 @@ impl<const TAGGED: bool, C: ConfigSet>
                 !to_c2
                     | (Bit::from(r_st >= 1u8) & Bit::from(r_st <= 15u8) & !Bit::from(r_li == 3u8)),
                 "a reply is used only with stratum 1..15 and no alarm"
+            );
+            check!(
+                !(anchored & tx_pending),
+                "a pending request cannot use an old TX timestamp"
             );
             check!(
                 !(is_chk & !f_out & auth),
@@ -1124,6 +1151,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                 cmac & take_b & Bit::from(pos >= 52u8) & Bit::from(pos < 68u8) ?
                     cmac_wire_tag: (self.cmac_wire_tag.get() << 32u32) | data.zext::<128>(),
                 tagged ? awaiting_tx: (pending & !retire) | armed,
+                tagged ? tx_anchor: (self.tx_anchor.get() | anchors) & !reset_anchor,
                 take_m ? stamp_wait: U::<5>::from(0u8),
                 wait_tx ? stamp_wait: self.stamp_wait.get() + 1u8,
                 is_rx | wait_tx | is_verify_done ? { rx_t1: t1s, rx_confirmed: !tx_pending },
@@ -1188,6 +1216,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                 write_t1 ? m_t1.at(t1_slot): t1_value,
                 w_t40 ? request_epoch.at(ix): self.t1_epoch.get().zext::<1>(),
                 w_t40 ? m_org.at(ix): nonce,
+                send_s | w_dis | w_rebase ? m_last_t3.at(ix): mux(send_s, t3, U::<64>::from(0u8)),
                 // Per-slot KoD state: cleared when the slot is disabled.
                 w_dis & ix0 ? { kx0: U::<4>::from(0u8), dd0: Bit::Zero },
                 w_dis & ix1 ? { kx1: U::<4>::from(0u8), dd1: Bit::Zero },

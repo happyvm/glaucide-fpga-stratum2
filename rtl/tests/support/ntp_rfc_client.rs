@@ -1,0 +1,727 @@
+// SPDX-License-Identifier: Apache-2.0
+// Client regressions indexed by the RFC section they exercise. Use the
+// board's 32-bit path with a real TX confirmation distinct from the nonce.
+fn rfc_poll(v6: bool) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
+    let peer = if v6 { PEER6 } else { PEER4 as u128 };
+    let mut b = bench_profile::<true, true>();
+    b.poll.set(U::from(4u8));
+    b.rnd.set(U::from(0x1357_9bdfu64));
+    b.slot(0, peer, v6, true);
+    b.until_reqs(1, 300);
+    let q = b.reqs[0].clone();
+    assert_ne!(q.t1(), T0);
+    b.confirm(q.t1(), T0);
+    (b, q, peer)
+}
+
+// Use the measured T1 for the timeline and the on-wire nonce for Origin.
+fn rfc_time_reply(q: &ReqOut, t1: u64) -> Reply {
+    let mut r = good_reply(&with_t1(q, t1), q.dst_ip, 0);
+    r.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+    r
+}
+
+// Even if the entropy cancels the entire fraction during second zero,
+// only the wire nonce may move. Delay and offset must use the real T1.
+fn check_origin_at_wrap<const WIDE: bool, const TAGGED: bool>() {
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        for (t1, entropy, wire) in [
+            (0, 0u64, 1),
+            (0x1234, 0x1234, 1),
+            (SEC - 1, u64::MAX, 1),
+            (SEC + 17, 17, SEC),
+            (0, 0x8000_0000, 0x8000_0000),
+        ] {
+            let mut b = bench_profile::<WIDE, TAGGED>();
+            b.set_ntp(t1);
+            b.rnd.set(U::from(entropy));
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            assert_eq!(q.t1(), wire, "v6={v6}, wide={WIDE}, T1={t1}");
+            if TAGGED {
+                b.confirm(wire, t1);
+            }
+            b.feed(rfc_time_reply(&q, t1));
+            assert!(b.misses.is_empty());
+            assert_eq!(b.samples_got.len(), 1);
+            assert_eq!(b.samples_got[0].0.offset.raw(), 0);
+            assert_eq!(b.samples_got[0].0.delay.raw(), (2 * (SEC / 1000)) as u128);
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s6_nonzero_request_timestamp_preserves_the_measured_t1() {
+    check_origin_at_wrap::<true, true>();
+    check_origin_at_wrap::<true, false>();
+    check_origin_at_wrap::<false, false>();
+}
+
+#[test]
+fn rfc8633_s5_4_empty_origin_cannot_disable_a_peer_at_the_era_boundary() {
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        let mut b = bench_profile::<true, true>();
+        let t1 = 0x1234u64;
+        b.set_ntp(t1);
+        b.rnd.set(U::from(t1));
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let q = b.reqs[0].clone();
+        b.confirm(q.t1(), t1);
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            let mut k = kod_reply(&q, peer, code);
+            k.pay[24..32].fill(0);
+            b.feed(k);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty(), "{code:?}");
+        }
+        b.feed(rfc_time_reply(&q, t1));
+        assert_eq!(b.samples_got.len(), 1);
+        b.advance(2 * SEC, 1, 300);
+        assert_eq!(b.reqs.len(), 2);
+    }
+}
+
+// RFC 5905 §6 reserves the all-zero timestamp for unknown time. The
+// board needs both server timestamps for the four-timestamp calculation.
+fn check_unknown_time<const WIDE: bool, const TAGGED: bool>() {
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        for field in [32..40, 40..48, 32..48] {
+            let mut b = bench_profile::<WIDE, TAGGED>();
+            b.rnd.set(U::from(0x1357_9bdfu64));
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            if TAGGED {
+                b.confirm(q.t1(), T0);
+            }
+            let valid = rfc_time_reply(&q, T0);
+            let mut unknown = valid.clone();
+            unknown.pay[field.clone()].fill(0);
+            b.feed(unknown);
+            assert!(
+                b.samples_got.is_empty() && b.misses.is_empty(),
+                "unknown timestamp at {field:?}, wide={WIDE}, tagged={TAGGED}, v6={v6}"
+            );
+            b.feed(valid);
+            assert_eq!(b.samples_got.len(), 1);
+            assert_eq!(b.samples_got[0].0.offset.raw(), 0);
+            assert!(b.misses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s6_unknown_server_time_cannot_discipline_the_clock() {
+    check_unknown_time::<true, true>();
+    check_unknown_time::<true, false>();
+    check_unknown_time::<false, false>();
+}
+
+// RFC 5905 §8 checks T3 independently of the echoed Origin. An ordinary
+// replay of the entire previous reply only exercises the Origin check.
+fn check_frozen_upstream<const WIDE: bool, const TAGGED: bool>() {
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        let mut b = bench_profile::<WIDE, TAGGED>();
+        b.rnd_seq = true;
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let first = b.reqs[0].clone();
+        if TAGGED {
+            b.confirm(first.t1(), T0);
+        }
+        let old = rfc_time_reply(&first, T0);
+        b.feed(old.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        b.advance(2 * SEC, 1, 300);
+        let second = b.reqs[1].clone();
+        assert_ne!(first.t1(), second.t1());
+        if TAGGED {
+            b.confirm(second.t1(), T0 + 2 * SEC);
+        }
+        let current = rfc_time_reply(&second, T0 + 2 * SEC);
+        let mut frozen = current.clone();
+        frozen.pay[40..48].copy_from_slice(&old.pay[40..48]);
+        b.feed(frozen);
+        assert_eq!(
+            b.samples_got.len(),
+            1,
+            "reused T3 with a fresh Origin, wide={WIDE}, tagged={TAGGED}, v6={v6}"
+        );
+        assert!(b.misses.is_empty());
+        b.feed(current);
+        assert_eq!(b.samples_got.len(), 2);
+        assert_eq!(b.samples_got[1].0.offset.raw(), 0);
+        assert!(b.misses.is_empty());
+    }
+}
+
+#[test]
+fn rfc5905_s8_frozen_t3_with_current_origin_is_rejected() {
+    check_frozen_upstream::<true, true>();
+    check_frozen_upstream::<true, false>();
+    check_frozen_upstream::<false, false>();
+}
+
+#[test]
+fn rfc5905_s6_nonzero_times_on_either_side_of_the_era_are_valid() {
+    // At 2^-32 s resolution the last tick of era 0 and the first
+    // nonzero tick of era 1 are two ticks apart. Neither is unknown.
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        for (t2, t3) in [(u64::MAX, 1u64), (1, 1), (SEC, SEC), (u64::MAX, u64::MAX)] {
+            let mut b = bench_profile::<true, true>();
+            b.prec.set(U::from((-32i8) as u8));
+            let t1 = t2.wrapping_sub(16);
+            b.set_ntp(t1);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            b.confirm(q.t1(), t1);
+            let mut r = rfc_time_reply(&q, t1);
+            r.pay[32..40].copy_from_slice(&t2.to_be_bytes());
+            r.pay[40..48].copy_from_slice(&t3.to_be_bytes());
+            r.rx_ts = t3.wrapping_add(16);
+            b.feed(r);
+            assert_eq!(b.samples_got.len(), 1);
+            let s = &b.samples_got[0].0;
+            assert_eq!(s.offset.raw(), 0);
+            assert_eq!(s.delay.raw(), 32);
+            assert!(b.misses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s8_t3_history_is_local_to_each_association() {
+    let mut b = bench_profile::<true, true>();
+    let peers = [
+        (PEER4 as u128, false),
+        (PEER6, true),
+        (PEER4_OFF as u128, false),
+        (PEER6_LL, true),
+    ];
+    for (slot, (addr, v6)) in peers.into_iter().enumerate() {
+        b.slot(slot, addr, v6, true);
+    }
+    b.wait_reqs(4);
+    for slot in [2, 0, 3, 1] {
+        let q = b
+            .reqs
+            .iter()
+            .find(|q| q.dst_ip == peers[slot].0)
+            .unwrap()
+            .clone();
+        b.confirm(q.t1(), q.t1());
+        // All four servers transmit at precisely the same instant.
+        let r = good_reply(&q, q.dst_ip, T0 + SEC - q.t1());
+        b.feed(r);
+        assert_eq!(b.samples_got.last().unwrap().0.peer.raw(), slot as u128);
+    }
+    assert_eq!(b.samples_got.len(), 4);
+    assert!(b.misses.is_empty());
+}
+
+#[test]
+fn rfc5905_s8_t3_equality_uses_all_bits_and_only_accepted_samples() {
+    for v6 in [false, true] {
+        for bit in 0..64 {
+            let (mut b, q, peer) = rfc_poll(v6);
+            let previous = T0 + SEC / 8;
+            let mut first = rfc_time_reply(&q, T0);
+            first.pay[40..48].copy_from_slice(&previous.to_be_bytes());
+            b.feed(first);
+            b.advance(2 * SEC, 1, 300);
+            let next = b.reqs[1].clone();
+            b.confirm(next.t1(), T0 + 2 * SEC);
+            let changed = previous ^ (1u64 << bit);
+            let mut answer = rfc_time_reply(&next, T0 + 2 * SEC);
+            answer.pay[32..40].copy_from_slice(&changed.to_be_bytes());
+            answer.pay[40..48].copy_from_slice(&changed.to_be_bytes());
+            let mut wrong = answer.clone();
+            wrong.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+            b.feed(wrong);
+            let mut old = good_reply(&next, peer, 0);
+            old.pay[32..40].copy_from_slice(&previous.to_be_bytes());
+            old.pay[40..48].copy_from_slice(&previous.to_be_bytes());
+            b.feed(old);
+            assert_eq!(b.samples_got.len(), 1, "wrong origin replaced history");
+            b.feed(answer);
+            assert_eq!(b.samples_got.len(), 2, "lost T3 bit {bit}, v6={v6}");
+            assert!(b.misses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s8_replacing_a_peer_clears_its_t3_history() {
+    let (mut b, q, peer) = rfc_poll(false);
+    b.feed(rfc_time_reply(&q, T0));
+    assert_eq!(b.samples_got.len(), 1);
+    b.slot(0, peer, false, false);
+    b.run(100);
+    b.rnd.set(U::from(0x2468_ace0u64));
+    b.slot(0, PEER6, true, true);
+    b.until_reqs(2, 300);
+    let next = b.reqs[1].clone();
+    assert_ne!(q.t1(), next.t1());
+    b.confirm(next.t1(), T0);
+    b.feed(rfc_time_reply(&next, T0));
+    assert_eq!(b.samples_got.len(), 2);
+    assert!(b.misses.is_empty());
+}
+
+#[test]
+fn rfc5905_s7_4_kiss_ignores_and_preserves_the_last_server_time() {
+    for v6 in [false, true] {
+        for repeat in [true, false] {
+            let (mut b, q, peer) = rfc_poll(v6);
+            let first = rfc_time_reply(&q, T0);
+            b.feed(first.clone());
+            b.advance(2 * SEC, 1, 300);
+            let next = b.reqs[1].clone();
+            b.confirm(next.t1(), T0 + 2 * SEC);
+            let mut rate = kod_reply(&next, peer, b"RATE");
+            rate.pay[32..48].fill(0);
+            if repeat {
+                rate.pay[40..48].copy_from_slice(&first.pay[40..48]);
+            }
+            b.feed(rate);
+            assert_eq!(b.misses.len(), 1);
+            b.advance(31 * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 2);
+            b.advance(SEC, 1, 300);
+            let retry = b.reqs[2].clone();
+            b.confirm(retry.t1(), T0 + 34 * SEC);
+            let valid = rfc_time_reply(&retry, T0 + 34 * SEC);
+            let mut frozen = valid.clone();
+            frozen.pay[32..48].copy_from_slice(&first.pay[32..48]);
+            b.feed(frozen);
+            assert_eq!(b.samples_got.len(), 1);
+            b.feed(valid);
+            assert_eq!(b.samples_got.len(), 2);
+            assert_eq!(b.misses.len(), 1);
+        }
+    }
+}
+
+// RFC 5905 §11.2.3 clears associations after a step. Recreate exactly
+// the same timeline after acquisition, with a different wire nonce.
+#[test]
+fn rfc5905_s11_2_3_acquisition_restarts_duplicate_detection() {
+    for v6 in [false, true] {
+        let (mut b, q, _) = rfc_poll(v6);
+        let old = rfc_time_reply(&q, T0);
+        b.feed(old.clone());
+        assert_eq!(b.samples_got.len(), 1);
+        b.set_ntp(T0 - 2 * SEC);
+        b.now |= 1;
+        b.rnd.set(U::from(0x2468_ace0u64));
+        b.run(100);
+        b.advance(2 * SEC, 1, 300);
+        let next = b.reqs[1].clone();
+        assert_ne!(next.t1(), q.t1());
+        b.confirm(next.t1(), T0);
+        b.feed(old);
+        assert_eq!(b.samples_got.len(), 1, "old Origin survived acquisition");
+        b.feed(rfc_time_reply(&next, T0));
+        assert_eq!(b.samples_got.len(), 2);
+        assert_eq!(b.samples_got[1].0.epoch, Bit::One);
+        assert!(b.misses.is_empty());
+    }
+}
+
+// Each unanswered poll ages reachability once (§13.2), regardless of
+// how many invalid replies arrive before the board's local deadline.
+#[test]
+fn rfc5905_s13_2_frozen_replies_produce_one_miss_only_at_expiry() {
+    for v6 in [false, true] {
+        let (mut b, q, _) = rfc_poll(v6);
+        let valid = rfc_time_reply(&q, T0);
+        b.feed(valid.clone());
+        b.advance(2 * SEC, 1, 300);
+        let second = b.reqs[1].clone();
+        b.confirm(second.t1(), T0 + 2 * SEC);
+        let mut frozen = rfc_time_reply(&second, T0 + 2 * SEC);
+        frozen.pay[32..48].copy_from_slice(&valid.pay[32..48]);
+        for _ in 0..8 {
+            b.feed(frozen.clone());
+        }
+        b.advance(2 * SEC - 1, 1, 300);
+        assert!(b.misses.is_empty());
+        assert!(b.miss.peek().is_none());
+        assert_eq!(b.reqs.len(), 2);
+        assert_eq!(b.samples_got.len(), 1);
+        b.hold_miss = true;
+        b.advance(1, 1, 300);
+        // The channel buffers the miss while polling can already resume.
+        assert_eq!(b.miss.peek().unwrap().raw(), 0);
+        b.hold_miss = false;
+        b.run(300);
+        assert_eq!(b.misses.len(), 1);
+        assert_eq!(b.reqs.len(), 3);
+        let third = b.reqs[2].clone();
+        b.confirm(third.t1(), T0 + 4 * SEC);
+        frozen.pay[24..32].copy_from_slice(&third.t1().to_be_bytes());
+        b.feed(frozen);
+        assert_eq!(b.samples_got.len(), 1, "timeout erased the last T3");
+        b.feed(rfc_time_reply(&third, T0 + 4 * SEC));
+        assert_eq!(b.samples_got.len(), 2);
+        assert_eq!(b.misses.len(), 1);
+    }
+}
+
+// RFC 8633 §5.4. Every bit of the origin must match the value on the
+// wire. Even the actual (unrandomized) TX time is an invalid cookie.
+#[test]
+fn rfc8633_s5_4_every_origin_bit_protects_the_pending_poll_from_kod() {
+    for v6 in [false, true] {
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            let (mut b, q, peer) = rfc_poll(v6);
+            let wrong = (0..64).map(|bit| q.t1() ^ (1u64 << bit)).chain([0, T0]);
+            for origin in wrong {
+                let mut packet = kod_reply(&q, peer, code);
+                packet.pay[24..32].copy_from_slice(&origin.to_be_bytes());
+                b.feed(packet);
+                assert!(
+                    b.misses.is_empty() && b.samples_got.is_empty(),
+                    "v6={v6}, code={code:?}, origin={origin:#018x}"
+                );
+            }
+            let actual = with_t1(&q, T0);
+            let mut answer = good_reply(&actual, peer, SEC / 16);
+            answer.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+            b.feed(answer);
+            assert_eq!(b.samples_got.len(), 1);
+            assert_eq!(b.samples_got[0].0.offset.raw() as u64, SEC / 16);
+            assert!(b.misses.is_empty());
+            b.advance(2 * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 2, "invalid KoD changed the burst");
+        }
+    }
+}
+
+// RFC 8633 §5.4 leaves the backoff algorithm to the implementation.
+// The board doubles its own 16 s interval, independent of the signed
+// poll exponent received. RFC 5905 §7.4 makes T2/T3 undefined in a KoD.
+#[test]
+fn rfc8633_s5_4_rate_never_adopts_an_untrusted_poll_exponent() {
+    for v6 in [false, true] {
+        for poll in 0..=u8::MAX {
+            let (mut b, q, peer) = rfc_poll(v6);
+            let mut rate = kod_reply(&q, peer, b"RATE");
+            rate.pay[2] = poll;
+            rate.pay[32..40].fill(poll);
+            rate.pay[40..48].fill(!poll);
+            b.feed(rate);
+            assert_eq!(b.misses.len(), 1);
+            assert!(b.samples_got.is_empty());
+            b.advance(31 * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 1, "early retry, poll={}", poll as i8);
+            b.advance(SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 2, "late retry, poll={}", poll as i8);
+            assert_eq!(b.reqs[1].sec.wrapping_sub(q.sec), 32);
+        }
+    }
+}
+
+#[test]
+fn rfc8633_s5_4_rate_reaches_the_local_cap_once_per_poll_across_era_rollover() {
+    // Board policy starts at 16 s, backs off at most once per poll and
+    // retains the capped interval on the first successful time sample.
+    const TICK: u64 = SEC / 64;
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        let mut b = bench_profile::<true, true>();
+        b.set_ntp(0u64.wrapping_sub(15 * SEC));
+        b.poll.set(U::from(4u8));
+        b.rnd_seq = true;
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let mut last_kiss = None;
+        for (i, gap) in [32, 64, 128, 256, 512, 1024, 1024, 1024]
+            .into_iter()
+            .enumerate()
+        {
+            let q = b.reqs[i].clone();
+            let actual = b.ntp() + 17;
+            b.confirm(q.t1(), actual);
+            if let Some(old) = last_kiss.take() {
+                b.feed(old);
+                assert_eq!(b.misses.len(), i, "stale RATE closed request {i}");
+            }
+            if i < 7 {
+                let mut rate = kod_reply(&q, peer, b"RATE");
+                rate.pay[2] = if i % 2 == 0 { 0x7f } else { 0x80 };
+                rate.pay[32..48].fill(0);
+                b.feed(rate.clone());
+                b.feed(rate.clone());
+                last_kiss = Some(rate);
+                assert_eq!(b.misses.len(), i + 1);
+                assert!(b.samples_got.is_empty());
+            } else {
+                let mut good = good_reply(&with_t1(&q, actual), peer, SEC / 16);
+                good.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+                b.feed(good);
+                assert_eq!(b.samples_got.len(), 1);
+                assert_eq!(b.samples_got[0].0.offset.raw() as u64, SEC / 16);
+            }
+            b.advance(u64::from(gap) * SEC - TICK, 1, 300);
+            assert_eq!(b.reqs.len(), i + 1, "early retry before {gap} s");
+            b.advance(TICK, 1, 300);
+            assert_eq!(b.reqs.len(), i + 2, "late retry after {gap} s");
+            assert_eq!(b.reqs[i + 1].sec.wrapping_sub(q.sec), gap);
+        }
+        assert_eq!(b.misses.len(), 7);
+    }
+}
+
+#[test]
+fn rfc5905_s7_4_unconfirmed_transmission_cannot_commit_a_kiss() {
+    // The slot and Origin match, but the board has no TX completion.
+    // Once the bounded wait expires, a late SFD must not revive the KoD.
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            let mut b = bench_profile::<true, true>();
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            b.feed(kod_reply(&q, peer, code));
+            b.run(150);
+            b.confirm(q.t1(), T0 + 1);
+            b.run(100);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty());
+            let mut good = good_reply(&with_t1(&q, T0 + 1), peer, 0);
+            good.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+            b.feed(good);
+            assert_eq!(b.samples_got.len(), 1);
+            assert_eq!(b.samples_got[0].0.offset.raw(), 0);
+            b.advance(2 * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 2, "unconfirmed {code:?} changed the burst");
+            assert!(b.misses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s7_4_experimental_and_near_match_kisses_do_not_disable_the_peer() {
+    for v6 in [false, true] {
+        for code in [
+            b"X000", b"X123", b"XATE", b"XENY", b"XSTR", b"rate", b"DEN\0", b"RST ",
+        ] {
+            let (mut b, q, peer) = rfc_poll(v6);
+            let mut kiss = kod_reply(&q, peer, code);
+            kiss.pay[32..48].fill(0);
+            b.feed(kiss);
+            assert!(b.samples_got.is_empty());
+            b.advance(2 * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 2, "kiss={code:?}");
+            let retry = b.reqs[1].clone();
+            let t1 = T0 + 2 * SEC;
+            b.confirm(retry.t1(), t1);
+            let mut answer = good_reply(&with_t1(&retry, t1), peer, 0);
+            answer.pay[24..32].copy_from_slice(&retry.t1().to_be_bytes());
+            b.feed(answer);
+            assert_eq!(b.samples_got.len(), 1);
+            assert_eq!(b.samples_got[0].0.offset.raw(), 0);
+        }
+    }
+}
+
+// RFC 5905 §§6,8. Build timestamps from an independent physical model.
+// Neither network asymmetry nor the server's processing
+// time should masquerade as an effect of wrapping the 32-bit seconds.
+#[test]
+fn rfc5905_s8_wire_asymmetry_and_clock_offset_across_the_era() {
+    for v6 in [false, true] {
+        for start in [T0, 0u64.wrapping_sub(SEC / 64)] {
+            for theta in [-(SEC as i64) / 8, 0, SEC as i64 / 8] {
+                for (outward, back) in [
+                    (1_000_000u64, 1_000_000u64),
+                    (SEC / 32, 4000),
+                    (4000, SEC / 32),
+                ] {
+                    for processing in [0u64, 7, SEC / 4] {
+                        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+                        let mut b = bench_profile::<true, true>();
+                        b.set_ntp(start);
+                        b.rnd.set(U::from(0xface_b00cu64));
+                        b.slot(0, peer, v6, true);
+                        b.until_reqs(1, 300);
+                        let q = b.reqs[0].clone();
+                        let t1 = start + 101;
+                        b.confirm(q.t1(), t1);
+                        let t2 = t1.wrapping_add(outward).wrapping_add_signed(theta);
+                        let t3 = t2.wrapping_add(processing);
+                        let t4 = t1.wrapping_add(outward + processing + back);
+                        let mut r = good_reply(&q, peer, 0);
+                        r.pay[32..40].copy_from_slice(&t2.to_be_bytes());
+                        r.pay[40..48].copy_from_slice(&t3.to_be_bytes());
+                        r.rx_ts = t4;
+                        b.feed(r);
+                        assert!(b.misses.is_empty());
+                        assert_eq!(b.samples_got.len(), 1);
+                        let s = &b.samples_got[0].0;
+                        assert_eq!(s.delay.raw() as u64, outward + back);
+                        assert_eq!(
+                            s.offset.raw() as u64 as i64,
+                            theta + (outward as i64 - back as i64) / 2
+                        );
+                        assert_eq!(s.t4.raw() as u64, t4);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// RFC 5905 §8: the local system precision is the lower bound on measured
+// delay, including when a frequency difference produces a negative result.
+#[test]
+fn rfc5905_s8_round_trip_delay_has_a_local_precision_floor() {
+    for v6 in [false, true] {
+        for (exponent, floor) in [(-32i8, 1u64), (-24, 256), (-16, 65536), (-8, 1 << 24)] {
+            for raw in [-10_000, 0, floor as i64 - 1, floor as i64, floor as i64 + 1] {
+                let (mut client, request, peer) = rfc_poll(v6);
+                client.prec.set(U::from(exponent as u8));
+                let residence = SEC / 8;
+                let mut reply = good_reply(&request, peer, 0);
+                reply.pay[3] = (-12i8) as u8;
+                reply.pay[32..40].copy_from_slice(&T0.to_be_bytes());
+                reply.pay[40..48].copy_from_slice(&(T0 + residence).to_be_bytes());
+                reply.rx_ts = (T0 + residence).wrapping_add_signed(raw);
+                client.feed(reply);
+                assert_eq!(client.samples_got.len(), 1);
+                assert_eq!(
+                    client.samples_got[0].0.delay.raw() as u64,
+                    raw.max(floor as i64) as u64,
+                    "v6={v6}, precision={exponent}, raw={raw}"
+                );
+            }
+        }
+    }
+}
+
+fn add_unknown_extensions(bytes: &mut Vec<u8>, lengths: &[usize]) {
+    for (i, &length) in lengths.iter().enumerate() {
+        bytes.extend_from_slice(&(0xf900u16 + i as u16).to_be_bytes());
+        bytes.extend_from_slice(&(length as u16).to_be_bytes());
+        // Include header-like values in the opaque data.
+        bytes.extend(b"RATE".iter().cycle().take(length - 4));
+    }
+}
+
+// MTU 1500 with ordinary IPv4 or IPv6 headers, UDP and the NTP header.
+// Cover one long field and the maximum number of minimum-sized fields.
+fn mtu_extensions(v6: bool, many: bool) -> Vec<usize> {
+    let remaining = 1500 - if v6 { 40 } else { 20 } - 8 - 48;
+    let count = if many { (remaining - 28) / 16 } else { 0 };
+    let mut fields = vec![16; count];
+    fields.push(remaining - count * 16);
+    fields
+}
+
+fn check_mtu_reply<const WIDE: bool, const TAGGED: bool>() {
+    for v6 in [false, true] {
+        for many in [false, true] {
+            let mut b = bench_profile::<WIDE, TAGGED>();
+            let peer = if v6 { PEER6 } else { PEER4 as u128 };
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            if TAGGED {
+                b.confirm(q.t1(), T0);
+            }
+            let mut reply = rfc_time_reply(&q, T0);
+            add_unknown_extensions(&mut reply.pay, &mtu_extensions(v6, many));
+            assert_eq!(reply.pay.len(), if v6 { 1452 } else { 1472 });
+            let mut bad = reply.clone();
+            bad.err = true;
+            b.feed(bad);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty());
+            b.feed(reply.clone());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &with_t1(&q, T0), &reply, 0);
+        }
+    }
+}
+
+#[test]
+fn rfc7822_s3_mtu_extension_chains_are_drained_before_accepting_a_sample() {
+    check_mtu_reply::<false, false>();
+    check_mtu_reply::<true, false>();
+    check_mtu_reply::<true, true>();
+}
+
+#[test]
+fn rfc7822_s3_mtu_queries_do_not_expand_time_or_rate_responses() {
+    for v6 in [false, true] {
+        for many in [false, true] {
+            let (_b, mut q, _) = rfc_poll(v6);
+            add_unknown_extensions(&mut q.bytes, &mtu_extensions(v6, many));
+            q.len = q.bytes.len() as u16;
+            assert_eq!(q.len, if v6 { 1452 } else { 1472 });
+            for service in [Service::Locked, Service::OverLimit] {
+                let r = rfc_exchange(&q, service, T0 + 1, T0 + 2, T0 + 3);
+                assert_eq!(r.pay.len(), 48);
+                assert_eq!(&r.pay[24..32], &q.t1().to_be_bytes());
+                if matches!(service, Service::OverLimit) {
+                    assert_eq!(r.pay[1], 0);
+                    assert_eq!(&r.pay[12..16], b"RATE");
+                } else {
+                    assert_eq!(r.pay[1], 2);
+                    assert_eq!(&r.pay[40..48], &(T0 + 2).to_be_bytes());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rfc7822_s3_unknown_field_data_cannot_override_a_kiss_or_its_origin() {
+    for v6 in [false, true] {
+        let (mut b, q, peer) = rfc_poll(v6);
+        let mut rate = kod_reply(&q, peer, b"RATE");
+        let fake = kod_reply(&q, peer, b"DENY");
+        add_unknown_extensions(&mut rate.pay, &[16, 52]);
+        rate.pay[68..].copy_from_slice(&fake.pay);
+        let mut bad = rate.clone();
+        bad.pay[24] ^= 1;
+        b.feed(bad);
+        assert!(b.samples_got.is_empty() && b.misses.is_empty());
+        b.feed(rate);
+        assert_eq!(b.misses.len(), 1);
+        expect_next_poll(&mut b, 32 * SEC);
+        assert_eq!(b.misses.len(), 1);
+    }
+}
+
+// RFC 7822 §3 (updated §7.5.1.4 of RFC 5905). Without a MAC, the
+// final field is at least 28 octets, preceding fields at least 16.
+// This client skips unknown fields; their contents cannot alter the
+// 48-byte header, and the UDP error on the very last word still wins.
+#[test]
+fn rfc7822_s3_unknown_extension_chains_are_skipped_through_the_last_word() {
+    for v6 in [false, true] {
+        for lengths in [&[28usize][..], &[16, 28], &[16, 20, 32], &[64, 128, 28]] {
+            let (mut b, q, peer) = rfc_poll(v6);
+            let actual = with_t1(&q, T0);
+            let mut reply = good_reply(&actual, peer, SEC / 32);
+            reply.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+            add_unknown_extensions(&mut reply.pay, lengths);
+            let mut bad = reply.clone();
+            bad.err = true;
+            b.feed(bad);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty());
+            b.feed(reply.clone());
+            assert!(b.misses.is_empty());
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &actual, &reply, 0);
+        }
+    }
+}

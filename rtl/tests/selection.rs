@@ -7,8 +7,12 @@ use ntp_fpga::selection::{event_cycles, Selection, MAX_EVENT_CYCLES};
 use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
 use txhdl::types::{Bit, U};
 
+#[path = "support/ntp_rfc_selection.rs"]
+mod rfc_selection;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 struct Stat {
+    epoch: bool,
     peer: u64,
     valid: u64,
     offset: u64,
@@ -80,6 +84,7 @@ fn load() -> Vec<Scenario> {
             }),
             "stat" => {
                 let s = Stat {
+                    epoch: false,
                     peer: v[1],
                     valid: v[2],
                     offset: v[3],
@@ -126,7 +131,7 @@ fn load() -> Vec<Scenario> {
 
 fn to_hw(s: &Stat) -> PeerStat {
     PeerStat {
-        epoch: Bit::Zero,
+        epoch: Bit::from_bool(s.epoch),
         peer: U::<2>::from(s.peer),
         valid: Bit::from_bool(s.valid != 0),
         offset: U::<64>::from(s.offset),
@@ -197,7 +202,7 @@ fn drive(
     let (sel_tx, sel_rx) = chan::<Selected, DefaultClock>();
     let mut dut = Selection::default();
     let n_en = tie::<U<3>, DefaultClock>(U::<3>::from(n_en as u8));
-    let mut sim = Running::new(dut.run((st_rx, now, n_en), sel_tx));
+    let mut sim = Running::new(dut.run((st_rx, now, n_en, peer_ids()), sel_tx));
     let mut out: Vec<Got> = vec![];
     let mut sent_at: Vec<usize> = vec![];
     let mut wait_until = gap(0);
@@ -216,6 +221,7 @@ fn drive(
         if take(t) {
             if let Some(s) = sel_rx.recv() {
                 let i = out.len();
+                assert_eq!(s.epoch.to_bool(), events[i].1.epoch, "selection {i}");
                 out.push(Got {
                     sel: from_hw(&s),
                     sent: sent_at[i],
@@ -378,7 +384,7 @@ fn stalled_consumer() {
     let mut dut = Selection::default();
     let state = dut.st;
     let n_en = tie::<U<3>, DefaultClock>(U::<3>::from(1u8));
-    let mut sim = Running::new(dut.run((st_rx, now, n_en), sel_tx));
+    let mut sim = Running::new(dut.run((st_rx, now, n_en, peer_ids()), sel_tx));
     now_o.set(U::<64>::from(s.events[0].now));
     let mut sent = 0;
     for _ in 0..5000 {
@@ -472,6 +478,522 @@ fn startup_majority() {
     let s = find(&sc, "startup_two_need_both");
     let got = drive(1, &events_of(s), false, |_| 0, always);
     assert_eq!(got[0].sel.valid, 1);
+}
+
+#[test]
+fn four_sources_isolate_a_transient_1739_ms_error_in_any_arrival_order() {
+    // Model the transient seen by the lab observer, including the anomalous
+    // peer's ~102 ms root dispersion. Exercise either sign of the clock error.
+    const SEC: u64 = 1 << 32;
+    const NOW: u64 = 100 * SEC;
+    let make_peer = |peer: u64| Stat {
+        peer,
+        valid: 1,
+        reach: 1,
+        stratum: 1,
+        ref_id: 0x4750_5300 + peer,
+        delay: 12 * SEC / 1000,
+        t4: NOW,
+        ..Stat::default()
+    };
+    let orders = [
+        [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+    ];
+    for bad in 0..4 {
+        let healthy: Vec<_> = (0..4).filter(|&p| p != bad).map(make_peer).collect();
+        for (position, order) in (0..4).flat_map(|p| orders.map(|o| (p, o))) {
+            for sign in [-1i64, 1] {
+                let mut outlier = make_peer(bad);
+                outlier.offset = (sign * 1739 * SEC as i64 / 1000) as u64;
+                outlier.root_disp = 102 * (1 << 16) / 1000;
+                let mut inputs: Vec<_> = order.iter().map(|&i| healthy[i]).collect();
+                inputs.insert(position, outlier);
+                // Once the three agreeing peers have selected a clock,
+                // the outlier recovers and becomes the only reachable peer.
+                inputs.push(make_peer(bad));
+                for peer in (0..4).filter(|&p| p != bad) {
+                    inputs.push(Stat { reach: 0, ..make_peer(peer) });
+                }
+                let events: Vec<_> = inputs.into_iter().map(|s| (NOW, s)).collect();
+                let got = drive(4, &events, true, |_| 0, |t| t % 41 > 29);
+                for (i, event) in got[..4].iter().enumerate() {
+                    let good = i + 1 - usize::from(i >= position);
+                    assert_eq!(event.sel.valid, u64::from(good >= 3));
+                    if event.sel.valid != 0 {
+                        assert_ne!(event.sel.peer, bad);
+                        assert_eq!(event.sel.offset, 0);
+                        assert_eq!(event.sel.ref_id, make_peer(event.sel.peer).ref_id);
+                    }
+                }
+                assert!(got[4..].iter().all(|event| event.sel.valid == 1));
+                let recovered = got.last().unwrap().sel;
+                assert_eq!((recovered.peer, recovered.offset, recovered.root_disp), (bad, 0, 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn each_clock_step_requires_a_fresh_majority_even_under_output_stalls() {
+    const NOW: u64 = 200 << 32;
+    let mut events = Vec::new();
+    for (era, epoch) in [false, true, false].into_iter().enumerate() {
+        for peer in [3, 0, 2, 1] {
+            events.push((NOW, Stat {
+                epoch,
+                peer,
+                valid: 1,
+                reach: 1,
+                stratum: 1,
+                delay: 1 << 25,
+                ref_id: 0x1000 * (era as u64 + 1) + peer,
+                t4: NOW,
+                ..Stat::default()
+            }));
+        }
+    }
+    let got = drive(4, &events, true, |_| 0, |t| t > 2500 && t % 103 == 0);
+    for (i, event) in got.iter().enumerate() {
+        if i % 4 < 2 {
+            assert_eq!(event.sel, Sel::default(), "old majority reused at event {i}");
+        } else {
+            assert_eq!(event.sel.valid, 1);
+            assert_eq!(event.sel.ref_id, 0x1000 * (i as u64 / 4 + 1) + event.sel.peer);
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_1_age_alone_can_disqualify_the_incumbent_across_an_era() {
+    // Both peers agree. At one second of age the incumbent crosses the
+    // board's 1.5 s cutoff exactly. Only the backup is reporting updates.
+    const SECOND: u64 = 1 << 32;
+    const LIMIT: u64 = 3 << 31;
+    const FIRST: u64 = u64::MAX - SECOND / 2;
+    let primary = Stat {
+        valid: 1,
+        reach: 0x80,
+        stratum: 1,
+        ref_id: 0x0102_0304,
+        delay: SECOND / 4,
+        disp: LIMIT - SECOND / 8 - 256 - 64_425,
+        t4: FIRST,
+        ..Stat::default()
+    };
+    let backup = |now| Stat {
+        peer: 1,
+        reach: 1,
+        stratum: 3,
+        ref_id: 0x0506_0708,
+        disp: 0,
+        t4: now,
+        ..primary
+    };
+    let at = FIRST.wrapping_add(SECOND);
+    let events = [
+        (FIRST, primary),
+        (FIRST, backup(FIRST)),
+        (at - 1, backup(at - 1)),
+        (at, backup(at)),
+        (
+            at + 1,
+            Stat {
+                t4: at + 1,
+                ..primary
+            },
+        ),
+    ];
+    let got = drive(2, &events, false, |i| i * 7, |t| t % 73 > 51);
+    assert_eq!(got[0].sel, Sel::default());
+    for (out, (peer, distance)) in got[1..].iter().zip([
+        (0, LIMIT - 64_425),
+        (0, LIMIT - 1),
+        (1, SECOND / 8 + 256),
+        (0, LIMIT - 64_425),
+    ]) {
+        assert_eq!(
+            (out.sel.valid, out.sel.peer, out.sel.root_dist),
+            (1, peer, distance)
+        );
+        assert_eq!(
+            out.sel.ref_id,
+            if peer == 0 {
+                primary.ref_id
+            } else {
+                backup(at).ref_id
+            }
+        );
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_1_root_distance_rounding_and_saturation_never_revive_a_bad_source() {
+    // Appendix A.5.5.2. Use u128 throughout the reference calculation.
+    // MINDISP, the precision contribution and strict cutoff are FPGA policy.
+    const NOW: u64 = 1 << 32;
+    let base = Stat {
+        valid: 1,
+        reach: 1,
+        stratum: 1,
+        ref_id: 0x0102_0304,
+        t4: NOW,
+        ..Stat::default()
+    };
+    let mut cases = Vec::new();
+    for delay in [0, 42_949_672, 42_949_673, 42_949_674, 42_949_675, 1 << 30] {
+        for root_delay in [0, 1, 0x1000, 0x3_ffff, 0x4_0000, u32::MAX as u64] {
+            for age in [0, 0xffff, 0x10000, 0x20000, (1 << 32) + 77_777] {
+                cases.push(Stat {
+                    delay,
+                    root_delay,
+                    root_disp: 0x0123,
+                    disp: 127,
+                    jitter: 511,
+                    t4: NOW.wrapping_sub(age),
+                    ..base
+                });
+            }
+        }
+    }
+    for bit in 0..64 {
+        let value = 1u64 << bit;
+        cases.extend([
+            Stat {
+                delay: value,
+                ..base
+            },
+            Stat {
+                disp: value,
+                ..base
+            },
+            Stat {
+                jitter: value,
+                ..base
+            },
+        ]);
+        if bit < 32 {
+            cases.push(Stat {
+                root_disp: value,
+                ..base
+            });
+        }
+    }
+    cases.extend([
+        Stat {
+            delay: u64::MAX,
+            disp: u64::MAX,
+            jitter: u64::MAX,
+            ..base
+        },
+        base,
+    ]);
+    let events: Vec<_> = cases.iter().map(|&s| (NOW, s)).collect();
+    let got = drive(1, &events, true, |_| 0, |t| t % 47 > 17);
+    for (s, out) in cases.into_iter().zip(got) {
+        let delay = (u128::from(s.root_delay) << 16) + u128::from(s.delay);
+        let age = u128::from(NOW.wrapping_sub(s.t4));
+        let distance = delay.max(42_949_673) / 2
+            + (u128::from(s.root_disp) << 16)
+            + u128::from(s.disp)
+            + u128::from(s.jitter)
+            + (age / 65_536 * 64_425) / 65_536
+            + 256;
+        if distance >= 3 << 31 {
+            assert_eq!(
+                out.sel,
+                Sel::default(),
+                "distance overflow or stale selection: {s:?}"
+            );
+        } else {
+            assert_eq!(
+                (out.sel.valid, out.sel.root_dist),
+                (1, distance as u64),
+                "{s:?}"
+            );
+            assert_eq!((out.sel.delay, out.sel.jitter), (s.delay, s.jitter));
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_1_alarm_and_unreachable_sources_cannot_count_towards_startup() {
+    const NOW: u64 = 70 << 32;
+    let source = Stat {
+        valid: 1,
+        reach: 1,
+        stratum: 2,
+        delay: 1 << 26,
+        t4: NOW,
+        ..Stat::default()
+    };
+    for p in 0..4 {
+        let third = Stat {
+            peer: p,
+            stratum: 1,
+            ..source
+        };
+        let events = [
+            Stat {
+                peer: (p + 1) % 4,
+                ..source
+            },
+            Stat {
+                peer: (p + 2) % 4,
+                ..source
+            },
+            Stat { leap: 3, ..third },
+            Stat {
+                stratum: 0,
+                ..third
+            },
+            Stat {
+                stratum: 16,
+                ..third
+            },
+            Stat {
+                stratum: 255,
+                ..third
+            },
+            Stat { valid: 0, ..third },
+            Stat { reach: 0, ..third },
+            Stat {
+                leap: 1,
+                reach: 0x80,
+                ..third
+            },
+            Stat { leap: 2, ..third },
+            Stat { leap: 3, ..third },
+        ]
+        .map(|s| (NOW, s));
+        let got = drive(4, &events, true, |_| 0, |t| t % 91 >= 63);
+        assert!(got[..8].iter().all(|o| o.sel == Sel::default()));
+        for (i, leap) in [(8, 1), (9, 2)] {
+            assert_eq!(
+                (got[i].sel.valid, got[i].sel.peer, got[i].sel.leap),
+                (1, p, leap)
+            );
+        }
+        // After the initial quorum the two remaining usable peers suffice.
+        assert_eq!(
+            (got[10].sel.valid, got[10].sel.stratum, got[10].sel.leap),
+            (1, 2, 0)
+        );
+        assert_ne!(got[10].sel.peer, p);
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_1_two_disjoint_pairs_cannot_retain_an_old_majority() {
+    const NOW: u64 = 350 << 32;
+    // Exercise every partition into two disjoint pairs, both at startup
+    // and after lock. Neither side alone is a strict majority of four.
+    for pair in [0b0011u8, 0b0101, 0b0110, 0b1001, 0b1010, 0b1100] {
+        let peer = |p: u64, positive: bool| {
+            (
+                NOW,
+                Stat {
+                    peer: p,
+                    valid: 1,
+                    reach: 1,
+                    stratum: 1,
+                    delay: 1 << 26,
+                    offset: if positive {
+                        1 << 30
+                    } else {
+                        (1u64 << 30).wrapping_neg()
+                    },
+                    t4: NOW,
+                    ..Stat::default()
+                },
+            )
+        };
+        let mut events: Vec<_> = (0..4).map(|p| peer(p, pair & (1 << p) != 0)).collect();
+        let changed = u64::from(pair.trailing_zeros());
+        events.push(peer(changed, false)); // 3:1
+        events.push(peer(changed, true)); // 2:2
+        events.push(peer(u64::from(pair.trailing_ones()), true)); // 1:3
+        let output = drive(4, &events, true, |_| 0, |t| t % 67 >= 45);
+        assert!(output[..4].iter().all(|e| e.sel.valid == 0));
+        assert_eq!(
+            (output[4].sel.valid, output[4].sel.offset as i64),
+            (1, -(1 << 30))
+        );
+        assert_eq!(output[5].sel, Sel::default(), "partition {pair:04b}");
+        assert_eq!((output[6].sel.valid, output[6].sel.offset), (1, 1 << 30));
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_2_cluster_stops_strictly_below_minimum_peer_jitter() {
+    const NOW: u64 = 500 << 32;
+    const JITTER: u64 = 4001;
+    // All four uncertainty intervals overlap. For offsets [0,0,0,d]
+    // the largest selection jitter is exactly |d|. Give that peer the
+    // best stratum so membership is observable via the selected ID.
+    for outlier in 0..4 {
+        for delta in [JITTER - 1, JITTER, JITTER + 1] {
+            let events: Vec<_> = (0..4)
+                .map(|p| {
+                    (
+                        NOW,
+                        Stat {
+                            peer: p,
+                            valid: 1,
+                            reach: 1,
+                            stratum: if p == outlier { 1 } else { 2 },
+                            delay: 1 << 26,
+                            jitter: JITTER,
+                            offset: if p == outlier { delta } else { 0 },
+                            t4: NOW,
+                            ..Stat::default()
+                        },
+                    )
+                })
+                .collect();
+            let output = drive(4, &events, true, |_| 0, always);
+            let chosen = output[3].sel;
+            assert_eq!(chosen.valid, 1);
+            if delta < JITTER {
+                assert_eq!((chosen.peer, chosen.offset), (outlier, delta / 4));
+            } else {
+                assert_ne!(chosen.peer, outlier);
+                assert_eq!((chosen.offset, chosen.jitter), (0, JITTER));
+            }
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_3_combination_uses_inverse_root_distance_with_both_offset_signs() {
+    const NOW: u64 = 50 << 32;
+    const UNIT: i64 = 100_000;
+    // Make the three root distances exact powers of two. Removing the
+    // 256-tick precision term from half the delay gives weights 4:2:1.
+    for sign in [-1, 1] {
+        for order in [[0usize, 1, 2], [1, 2, 0], [2, 0, 1]] {
+            let events: Vec<_> = order
+                .into_iter()
+                .map(|p| {
+                    (
+                        NOW,
+                        Stat {
+                            peer: p as u64,
+                            valid: 1,
+                            reach: 1,
+                            stratum: if p == 0 { 1 } else { 2 },
+                            delay: 2 * ((1u64 << (26 + p)) - 256),
+                            offset: ([0, 7, -7][p] * UNIT * sign) as u64,
+                            t4: NOW,
+                            ..Stat::default()
+                        },
+                    )
+                })
+                .collect();
+            let output = drive(3, &events, true, |_| 0, always);
+            let chosen = output[2].sel;
+            assert_eq!(
+                (chosen.valid, chosen.peer, chosen.root_dist),
+                (1, 0, 1 << 26)
+            );
+            // (4*0 + 2*7 - 7)/7 = 1. Mean squared distance from peer 0
+            // is (2*49 + 49)/7 = 21 square units.
+            assert_eq!(chosen.offset as i64, UNIT * sign);
+            assert_eq!(chosen.jitter, (21 * UNIT as u64 * UNIT as u64).isqrt());
+        }
+    }
+}
+
+// RFC 5905 A.5.5.3. A secondary synchronized to the current system
+// peer must not count as another independent estimate of the offset.
+const PEER_IDS: [u32; 4] = [0xc000_0263, 0xb70a_6091, 0xc633_6404, 0xcb00_7107];
+
+fn peer_ids() -> txhdl::comp::In<U<128>, DefaultClock> {
+    let ids = PEER_IDS
+        .into_iter()
+        .rev()
+        .fold(0u128, |v, id| (v << 32) | u128::from(id));
+    tie(U::new(ids))
+}
+
+#[test]
+fn rfc5905_s11_2_1_secondary_of_the_current_peer_cannot_bias_the_combination() {
+    const NOW: u64 = 10 << 32;
+    for (i, id) in PEER_IDS.into_iter().enumerate() {
+        let primary = Stat {
+            peer: i as u64,
+            valid: 1,
+            reach: 1,
+            stratum: 1,
+            delay: 1 << 29,
+            t4: NOW,
+            ..Stat::default()
+        };
+        let dependent = Stat {
+            peer: (primary.peer + 1) % 4,
+            stratum: 2,
+            ref_id: u64::from(id),
+            offset: 2_000_000,
+            ..primary
+        };
+        let independent = Stat {
+            ref_id: u64::from(id ^ 1),
+            ..dependent
+        };
+        let events = [primary, dependent, independent, dependent].map(|s| (NOW, s));
+        let out = drive(1, &events, true, |_| 0, |tick| tick % 5 == 0);
+        for g in &out {
+            assert_eq!((g.sel.valid, g.sel.peer), (1, primary.peer));
+        }
+        assert_eq!(out[1].sel.offset, 0, "source {i} was counted twice");
+        assert_eq!(out[2].sel.offset, 1_000_000);
+        assert_eq!(out[3].sel.offset, 0);
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_1_refid_of_a_primary_is_a_clock_code() {
+    let p = Stat {
+        valid: 1,
+        reach: 1,
+        stratum: 1,
+        delay: 1 << 29,
+        ..Stat::default()
+    };
+    let q = Stat {
+        peer: 1,
+        ref_id: PEER_IDS[0] as u64,
+        offset: 2_000_000,
+        ..p
+    };
+    let out = drive(1, &[(0, p), (0, q)], true, |_| 0, always);
+    assert_eq!(out[1].sel.offset, 1_000_000);
+}
+
+#[test]
+fn rfc5905_s11_2_1_dependency_is_rechecked_when_the_system_peer_changes() {
+    let a = Stat {
+        valid: 1,
+        reach: 1,
+        stratum: 1,
+        delay: 1 << 29,
+        ..Stat::default()
+    };
+    let b = Stat {
+        peer: 1,
+        stratum: 2,
+        ref_id: PEER_IDS[0] as u64,
+        offset: 2_000_000,
+        ..a
+    };
+    let c = Stat { peer: 2, delay: 1 << 26, ..a };
+    let ev = [a, b, c, c, Stat { epoch: true, ..b }].map(|s| (0, s));
+    let out = drive(1, &ev, true, |_| 0, always);
+    assert_eq!(out[1].sel.offset, 0);
+    assert_eq!((out[2].sel.peer, out[2].sel.offset), (2, 0));
+    // No new B sample. B is independent of C and now contributes again.
+    assert_eq!(out[3].sel.peer, 2);
+    assert!(out[3].sel.offset > 0 && out[3].sel.offset < b.offset);
+    assert_eq!((out[4].sel.peer, out[4].sel.offset), (1, b.offset));
 }
 
 #[test]

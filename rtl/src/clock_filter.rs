@@ -10,12 +10,12 @@
 //!
 //! * `samples: Rx<Sample>`: one reply of a peer (`peer` = index 0..=3).
 //! * `miss: Rx<U<2>>`: the poll of that peer got no answer.
+//! * `local_ids`, `peer_ids`: static 32-bit RefIDs, low word first
+//!   (IPv4, link-local, global IPv6 and upstream slots 0..3 respectively).
 //! * `stats: Tx<PeerStat>`: exactly one transaction per event taken, for the
 //!   peer of that event, in the order the events were taken.
 //!
-//! No other port: no clock input (the ageing reference is the t4 of the
-//! samples) and no flush (a clock step by the servo is not signalled; the
-//! consumers compare `PeerStat.t4` with their clock).
+//! The ageing reference is the t4 of the samples.
 //!
 //! # Port timing
 //!
@@ -69,7 +69,10 @@
 //!
 //! # Behaviour (what `PeerStat` is, bit exact)
 //!
-//! **Intake.** `sample`: `reach = (reach << 1 | 1) & 0xFF`, `head -= 1`, the
+//! **Intake.** A secondary identifying this machine or itself as its
+//! source invalidates that peer's estimate and eight stages immediately.
+//! This prevents a short-delay loop sample from winning after recovery.
+//! Otherwise `sample`: `reach = (reach << 1 | 1) & 0xFF`, `head -= 1`, the
 //! fields offset/delay/disp/t4 are stored at age 0, `tnow = sample.t4`, the
 //! metadata replaces the old one. `miss`: `reach = (reach << 1) & 0xFF`,
 //! `head -= 1` (an empty stage is shifted in; RFC 5905: the poll process calls
@@ -191,8 +194,8 @@
 //!
 //! The `check!`/`cover!` are written by the orchestrator (row "Filtre/sélection"
 //! of `docs/formal.md`) from the invariants above.
-use super::comp::{mux, Clock, DefaultClock, Mem, Reg, Rx, Tx, Unit};
-use super::ntp_types::{PeerStat, Sample, PHI_Q32};
+use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use super::ntp_types::{peer_id, PeerStat, Sample, PHI_Q32};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -527,8 +530,12 @@ pub struct ClockFilter {
 }
 
 #[lower]
-impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
-    async fn run(&mut self, (samples, miss): (Rx<Sample>, Rx<U<2>>), stats: Tx<PeerStat>) {
+impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for ClockFilter {
+    async fn run(
+        &mut self,
+        (samples, miss, local_ids, peer_ids): (Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>),
+        stats: Tx<PeerStat>,
+    ) {
         loop {
             DefaultClock::rising().await;
             let st = self.st.get();
@@ -589,10 +596,19 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let sh = samples.head();
             let mh = miss.head();
             let ep = mux(take_s, sh.peer, mh);
-            let reset_peer = take_s & Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0));
+            // Stratum 1 carries a clock code, never an address. The
+            // upstream can reach us through a different address family.
+            let local = local_ids.get();
+            let circular = Bit::from(sh.stratum >= 2u8) & Bit::from(sh.stratum < 16u8)
+                & (Bit::from(sh.ref_id == local.slice::<0, 32>())
+                    | Bit::from(sh.ref_id == local.slice::<32, 32>())
+                    | Bit::from(sh.ref_id == local.slice::<64, 32>())
+                    | Bit::from(sh.ref_id == peer_id(peer_ids.get(), sh.peer)));
+            let insert = take_s & !circular;
+            let reset_peer = take_s & (circular | Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0)));
             let hd_n = self.p_head.read(ep) - U::<3>::from(1u8);
             let previous_reach = mux(reset_peer, U::<8>::from(0u8), self.p_reach.read(ep));
-            let rc_n = (previous_reach << 1u32) | take_s.zext::<8>();
+            let rc_n = (previous_reach << 1u32) | insert.zext::<8>();
             let widx = (ep.zext::<5>() << 3u32) | hd_n.zext::<5>();
             let meta_n = (sh.stratum.zext::<106>() << 98u32)
                 | (sh.leap.zext::<106>() << 96u32)
@@ -792,7 +808,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             check!(
                 !run | (Bit::from((reach >> 1u32) == (self.m_pr.get() & 0x7Fu8))
                     & !(reach.bit(0) ^ m_s)),
-                "reach shifts by one: a sample shifts in 1, a miss shifts in 0"
+                "reach shifts in an accepted sample or an empty stage after a miss or loop"
             );
             check!(
                 !(run & m_s)
@@ -1053,10 +1069,10 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 // Intake: shift the stage ring, reach, store the sample.
                 take ? p_head.at(ep): hd_n,
                 take ? p_reach.at(ep): rc_n,
-                take_s ? m_off.at(widx): sh.offset,
-                take_s ? m_dly.at(widx): sh.delay,
-                take_s ? m_dsp.at(widx): sh.disp,
-                take_s ? m_t4.at(widx): sh.t4,
+                insert ? m_off.at(widx): sh.offset,
+                insert ? m_dly.at(widx): sh.delay,
+                insert ? m_dsp.at(widx): sh.disp,
+                insert ? m_t4.at(widx): sh.t4,
                 take_s ? p_tnow.at(ep): sh.t4,
                 take_s ? p_meta.at(ep): meta_n,
                 take_s ? p_epoch.at(ep): sh.epoch.zext::<1>(),
@@ -1200,7 +1216,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 // Monitors.
                 take ? {
                     m_busy: Bit::One,
-                    m_s: take_s,
+                    m_s: insert,
                     m_peer: ep,
                     m_pr: previous_reach,
                     m_ph: self.p_head.read(ep),

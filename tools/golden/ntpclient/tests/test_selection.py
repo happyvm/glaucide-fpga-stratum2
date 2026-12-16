@@ -67,6 +67,14 @@ class IntersectTest(unittest.TestCase):
 
 
 class BehaviourTest(unittest.TestCase):
+    def test_current_reference_is_not_a_second_independent_clock(self):
+        sel = Selection(peer_ids=(0xc0000263, 0xb70a6091, 2, 3))
+        sel.process(st(0), T0)
+        dependent = st(1, stratum=2, ref_id=0xc0000263, off=2000000)
+        self.assertEqual(sel.process(dependent, T0).offset, 0)
+        independent = st(1, stratum=2, ref_id=0xc0000262, off=2000000)
+        self.assertEqual(sel.process(independent, T0).offset, 1000000)
+
     def test_single_exact(self):
         p = st(1, off=-123456789)
         m, out = run([(T0, p)])

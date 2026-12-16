@@ -129,3 +129,64 @@ fn xleave_authentication_and_family_are_part_of_the_identity() {
     );
     assert_eq!(seen.len(), steps.len());
 }
+
+#[test]
+fn xleave_rejects_ambiguous_stamps_and_v3_then_recovers() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const BASE: u64 = 0x1122_3344_5500_0000;
+    const CLIENT: u64 = 0x1234_5678_0000_0000;
+    for v6 in [false, true] {
+        for signed in [false, true] {
+            // Each pair starts with a new basic exchange. V3 cannot use a
+            // cached timestamp. Neither a zero receive stamp nor an echo of
+            // the transmit field unambiguously requests interleaved mode.
+            let request = |i: usize, cookie: u64| {
+                let nonce = BASE + i as u64;
+                let mut h = build_request(6, 0xec, nonce);
+                if i == 1 { h[0] = 0x1b; }
+                let client_rx = match i {
+                    1 | 7 | 8 => CLIENT + i as u64,
+                    5 => nonce,
+                    _ => 0,
+                };
+                h[24..32].copy_from_slice(&cookie.to_be_bytes());
+                h[32..40].copy_from_slice(&client_rx.to_be_bytes());
+                let p = if signed { signed_request(&h, 1, CMAC_KEY) } else { h };
+                (cmac_request_frame(v6, &p), 24)
+            };
+            let mut replies = Vec::new();
+            clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+                &[request(0, 0)], 65_000, &[U::from(CMAC_KEY)], |frame, sfd, _, _| {
+                    let i = replies.len();
+                    let eth = body(frame, frame.len() - 4, "xleave fallback");
+                    let p = &eth[if v6 { 62 } else { 42 }..];
+                    assert_eq!(p.len(), if signed { 68 } else { 48 });
+                    assert_eq!(p[0] & 0x3f, if i == 1 { 0x1c } else { 0x24 });
+                    if signed {
+                        assert_eq!(&p[48..52], &1u32.to_be_bytes());
+                        assert_eq!(&p[52..], &cmac48(&p[..48]));
+                    }
+                    let t2 = be64(&p[32..40]);
+                    let t3 = be64(&p[40..48]);
+                    assert_ne!(t2, t3);
+                    replies.push((t2, sfd));
+                    if i == 7 {
+                        assert_eq!(be64(&p[24..32]), CLIENT + 7);
+                        assert!(diff_ns(t3, ntp_at(replies[6].1)).abs() <= 45.0);
+                    } else {
+                        assert_eq!(be64(&p[24..32]), BASE + i as u64, "reply {i}");
+                        assert!(t3 > t2);
+                    }
+                    let cookie = match i {
+                        0 | 2 | 4 | 6 => t2,
+                        7 => replies[6].0, // replay the already consumed cookie
+                        8 => return (vec![], true),
+                        _ => 0,
+                    };
+                    (vec![request(i + 1, cookie)], false)
+                },
+            );
+            assert_eq!(replies.len(), 9);
+        }
+    }
+}

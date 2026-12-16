@@ -15,6 +15,7 @@
 //! | `stats` | `Rx<PeerStat>` | one per update of a peer, from the clock filter (T4.3) |
 //! | `now` | `In<U<64>>` | our NTP time, 32.32 (ageing of the samples) |
 //! | `n_en` | `In<U<3>>` | number of enabled upstream slots (a configuration constant, `top.rs` `n_enabled`); start-up majority, step 3b |
+//! | `peer_ids` | `In<U<128>>` | configured upstream RefIDs, slot 0 in the low word |
 //! | `selected` | `Tx<Selected>` | one per `PeerStat` taken, to the servo (T4.5) and the sync state (T4.6) |
 //!
 //! # Timing and flow
@@ -135,9 +136,8 @@
 //!
 //! # Deviations from RFC 5905 (decisions, see the report of T4.4)
 //!
-//! * The MAXDIST test is `rd < MAXDIST` (no `PHI·2^poll` allowance) and there
-//!   is no loop test on the reference ID (`fit`); no NSANE/MINCLOCK counts
-//!   except the start-up majority of step 3b.
+//! * The MAXDIST test is `rd < MAXDIST` (no `PHI·2^poll` allowance); no
+//!   NSANE/MINCLOCK counts except the start-up majority of step 3b.
 //! * Clustering runs the §11.2.2 test with the RMS selection jitter; the
 //!   A.5.5.1 pseudocode bugs (`qmax = q`, survivors gathered from all tuples)
 //!   are not reproduced.
@@ -175,7 +175,7 @@
 //! added to `rtl/src/bin/gen_all.rs` / `tools/gen_verilog.sh` (`selection`)
 //! by the orchestrator (not done here: files outside this task).
 use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
-use super::ntp_types::{PeerStat, Selected, PHI_Q32};
+use super::ntp_types::{peer_id, PeerStat, Selected, PHI_Q32};
 use super::root_distance::{add_phi_sat, add_sat, clip, disp_sat, half_sat, jitter_sat};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
@@ -338,6 +338,7 @@ pub struct Selection {
     /// the first stage captures at0, second at1, rdx at2, and use remains at3.
     pub rhalf0: Reg<U<33>>,
     pub rdisp0: Reg<U<33>>,
+    pub dependent: Reg<Bit>,
     pub rjit0: Reg<U<33>>,
     pub rhalf1: Reg<U<33>>,
     pub rsum1: Reg<U<33>>,
@@ -462,10 +463,10 @@ pub struct Selection {
 }
 
 #[lower]
-impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
+impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Selection {
     async fn run(
         &mut self,
-        (stats, now, n_en): (Rx<PeerStat>, In<U<64>>, In<U<3>>),
+        (stats, now, n_en, peer_ids): (Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>),
         selected: Tx<Selected>,
     ) {
         loop {
@@ -628,8 +629,31 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             );
             // mq is68bits; >>16 leaves exactly52 significant phi bits.
             let rd_sat = add_phi_sat(self.rdx.get(), phi.slice::<0, 52>());
-            let el_new = oki & Bit::from(rd_sat < MAXDIST_Q32);
+            // RFC 5905 A.5.5.3. Static loops were cleared at filter
+            // intake. Recheck dependency on the current system peer for
+            // every candidate, even when a different peer was updated.
+            let str_i = pick8(
+                ia,
+                self.str0.get(),
+                self.str1.get(),
+                self.str2.get(),
+                self.str3.get(),
+            );
+            let rid_i = pick32(
+                ia,
+                self.rid0.get(),
+                self.rid1.get(),
+                self.rid2.get(),
+                self.rid3.get(),
+            );
+            let follows_system = self.prev_v.get() & Bit::from(str_i >= 2u8)
+                & Bit::from(rid_i == peer_id(peer_ids.get(), o));
+            let el_new = oki & !self.dependent.get() & Bit::from(rd_sat < MAXDIST_Q32);
             let dist_w = s_dist & ph3;
+            check!(
+                !dist_w | !(self.dependent.get() ^ follows_system),
+                "dependency on the current peer is aligned with the candidate distance"
+            );
             check!(
                 !dist_w | Bit::from(self.rdx.get() == clip(rdx_reference)),
                 "root-distance pipeline is exact at the unchanged phase3 use"
@@ -789,13 +813,6 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let clu2_end = s_clu2 & ph3;
 
             // ------------------------------------------------ system peer
-            let str_i = pick8(
-                ia,
-                self.str0.get(),
-                self.str1.get(),
-                self.str2.get(),
-                self.str3.get(),
-            );
             let rd_i = rd_a;
             let sv_i = pickb(ia, sv0, sv1, sv2, sv3);
             let bv = self.bv.get();
@@ -1186,6 +1203,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 rdx: rdx_n,
                 rhalf0: half_small,
                 rdisp0: disp_small,
+                dependent: follows_system,
                 rjit0: jit_small,
                 rhalf1: self.rhalf0.get(),
                 rsum1: rsum_n,

@@ -11,7 +11,8 @@
 //!
 //! Inputs: `sel: Rx<Selected>`; wires `time: In<U<96>>` (NTP time =
 //! `time >> 32`, 32.32 seconds, as the `DisciplinedClock` output),
-//! `servo_synced: In<Bit>`, `precision: In<U<8>>` (signed log2 seconds,
+//! `servo_synced: In<Bit>`, `corrected_at: In<U<64>>` (servo's last
+//! correction in 32.32), `precision: In<U<8>>` (signed log2 seconds,
 //! two's complement, the `precision` of `config.rs`), `peer_ref0` ..
 //! `peer_ref3: In<U<32>>` (OUR Reference ID if upstream slot `i` is the
 //! system peer: `refid_ipv4(addr)` or `refid_ipv6(addr)` of
@@ -30,8 +31,8 @@
 //! (time `now_pop = time >> 32` of that edge):
 //! * `v <= usable` (also when the value is not valid: that clears `v`);
 //! * if `usable`: `peer, stratum, root_delay, root_disp, delay, disp,
-//!   jitter, t4` are copied from it and `upd <= now_pop` (the time of the
-//!   last update of our clock, our own clock, 32.32).
+//!   offset, jitter, t4` are sampled together. Reselection can refresh the peer's
+//!   dispersion without causing a new clock correction.
 //!
 //! Fields of an unusable value are NOT copied: `S` keeps the last usable
 //! one (this is where `ref_ts` and the dispersion base are "kept" while
@@ -43,8 +44,8 @@
 //! the last update. A signed modular difference crosses an NTP era
 //! boundary correctly and treats a backward step as zero age.
 //! [`SYNC_TIMEOUT_S`] = 1024 s (ntpd's NTP_MAXAGE order of magnitude). The
-//! age is measured from `upd`, the time the `Selected` was popped, not from
-//! `Selected.t4`. A non-usable `Selected` (invalid, stratum 0, 15, 16...)
+//! age is measured from the servo's `corrected_at`. Only dispersion ages
+//! from `Selected.t4`. A non-usable `Selected` (invalid, stratum 0, 15, 16...)
 //! clears `v` and so makes `ok` low at once. `servo_synced` is used live.
 //!
 //! # Outputs, with `ok` the value computed as above
@@ -58,16 +59,19 @@
 //!   above its source), not a setting: there is no `STRATUM_OFFSET` in
 //!   `config.rs`.
 //! * `ref_id = peer_ref[S.peer]` if `ok`, else the last value (see below).
-//! * `ref_ts = S.upd & !0xFFFF_FFFF` (`S.upd` rounded DOWN to a whole second,
-//!   the 32 fraction bits cleared) if `ok`, else the last value. Rounding hides
+//! * `ref_ts = wire_timestamp(corrected_at & !0xFFFF_FFFF)` if `ok`, else
+//!   the last value. A rounded zero is encoded as one NTP tick because
+//!   zero denotes an unknown timestamp (RFC 5905 §6). Rounding hides
 //!   the instant of each poll (and so the scheduler's phase) from whoever
 //!   queries the server (security finding F10; RFC 5905 only asks for the
 //!   time of the last update, a one-second resolution is within the intent
 //!   of the field and what ntpd's reference time carries in practice).
 //! * `root_delay = sat32(S.root_delay + sat32(ceil16(S.delay)))`.
 //! * `root_disp = sat32(S.root_disp + sat32(ceil48(T)))` with
-//!   `T = (S.disp + J) * 2^32 + PHI * age`, an exact integer in units of
-//!   2^-64 s, where `J = max(S.jitter, 2^precision)` (the jitter floor of
+//!   `T = max(MIN_INCREMENT_Q32, S.disp + J + |S.offset|) * 2^32 + PHI * age`
+//!   in units of 2^-64 s. The minimum applies to the local increment at
+//!   T4 (RFC 5905 §§7.2, 11.2.3), before continuous ageing (§12).
+//!   `J = max(S.jitter, 2^precision)` (the jitter floor of
 //!   RFC 5905 §11.2.3, a power of two in 32.32: `1 << (32 + p)` for `p` in
 //!   -32..=-1, `1 << 32` for `p >= 0`, `1` for `p < -32`) and
 //!   `PHI = PHI_Q32` = 64425 (2^-32 s per second of age, 15 ppm, see
@@ -94,8 +98,9 @@
 //! Registered pipeline, no handshake. A `Selected` is popped at edge `E`
 //! (visible in `S` after `E`). Stage 1 (after `E+1`) computes from `S`,
 //! `time`, `servo_synced`, `precision`, `peer_ref*`: `age`, `ok`, the
-//! disp-base `S.disp + J`, `root_delay`, the muxed ref id, `stratum + 1`.
-//! Stage 2 (after `E+2`) multiplies `PHI * age`, as two 32 x 16 partial
+//! disp-base `S.disp + |S.offset| + J`, `root_delay`, the muxed ref id, `stratum + 1`.
+//! Stage 2 (after `E+2`) floors the increment at 5 ms and independently
+//! multiplies `PHI * age`, as two 32 x 16 partial
 //! products (`p2_plo` = `PHI * age[31:0]`, `p2_phi` = `PHI * age[63:32]`;
 //! two DSP slices deep instead of four, task T5.3). The output registers
 //! (after `E+3`) hold the final sums. Every output of one cycle belongs to
@@ -116,6 +121,10 @@ pub const SYNC_TIMEOUT_S: u64 = 1024;
 pub const SYNC_TIMEOUT_Q32: u64 = SYNC_TIMEOUT_S << 32;
 /// Highest usable stratum of a source (we announce one more, at most 15).
 pub const MAX_SRC_STRATUM: u8 = 14;
+
+/// RFC 5905 Figure 6, 5 ms rounded up to 32.32. The 10 ms parameter in
+/// selection.rs is the lower bound on delay *before halving* for ranking.
+const MIN_INCREMENT_Q32: u64 = 21_474_837;
 
 /// Saturate to 32 bits.
 #[lower]
@@ -200,14 +209,13 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub s_rdl: Reg<U<32>>,
     pub s_rds: Reg<U<32>>,
     pub delay: Reg<U<64>>,
-    pub disp: Reg<U<64>>,
+    pub disp_with_offset: Reg<U<65>>,
     pub jit: Reg<U<64>>,
     pub t4: Reg<U<64>>,
-    pub upd: Reg<U<64>>,
     // ---- stage 1 ----
     pub p1_age: Reg<U<64>>,
     pub p1_ok: Reg<Bit>,
-    pub p1_dj: Reg<U<65>>,
+    pub p1_dj: Reg<U<66>>,
     pub p1_rdl: Reg<U<32>>,
     pub p1_rds: Reg<U<32>>,
     pub p1_st: Reg<U<8>>,
@@ -217,7 +225,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub p2_plo: Reg<U<48>>,
     pub p2_phi: Reg<U<48>>,
     pub p2_ok: Reg<Bit>,
-    pub p2_dj: Reg<U<65>>,
+    pub p2_dj: Reg<U<66>>,
     pub p2_rdl: Reg<U<32>>,
     pub p2_rds: Reg<U<32>>,
     pub p2_st: Reg<U<8>>,
@@ -240,9 +248,9 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub ms_rds: Reg<U<32>>,
     pub ms_delay: Reg<U<64>>,
     pub ms_disp: Reg<U<64>>,
+    pub ms_offset: Reg<U<64>>,
     pub ms_jit: Reg<U<64>>,
     pub ms_t4: Reg<U<64>>,
-    pub ms_upd: Reg<U<64>>,
     // The outputs expected from it and from the wires, computed in one step
     // from the module header, then delayed as the pipeline (x1, x2, x3).
     pub x1_ok: Reg<Bit>,
@@ -254,7 +262,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub x1_rts: Reg<U<64>>,
     pub x1_rdl: Reg<U<32>>,
     pub x1_age: Reg<U<64>>,
-    pub x1_dj: Reg<U<65>>,
+    pub x1_dj: Reg<U<66>>,
     pub x2_ok: Reg<Bit>,
     pub x2_sst: Reg<U<8>>,
     pub x2_pst: Reg<U<8>>,
@@ -265,7 +273,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub x2_rdl: Reg<U<32>>,
     pub x2_plo: Reg<U<48>>,
     pub x2_phi: Reg<U<48>>,
-    pub x2_dj: Reg<U<65>>,
+    pub x2_dj: Reg<U<66>>,
     pub x3_ok: Reg<Bit>,
     pub x3_sst: Reg<U<8>>,
     pub x3_pst: Reg<U<8>>,
@@ -286,6 +294,7 @@ impl<const TAGGED: bool>
             Rx<Selected>,
             In<U<96>>,
             In<Bit>,
+            In<U<64>>,
             In<U<8>>,
             In<U<32>>,
             In<U<32>>,
@@ -305,10 +314,11 @@ impl<const TAGGED: bool>
 {
     async fn run(
         &mut self,
-        (sel, time, servo_synced, precision, peer_ref0, peer_ref1, peer_ref2, peer_ref3): (
+        (sel, time, servo_synced, corrected_at, precision, peer_ref0, peer_ref1, peer_ref2, peer_ref3): (
             Rx<Selected>,
             In<U<96>>,
             In<Bit>,
+            In<U<64>>,
             In<U<8>>,
             In<U<32>>,
             In<U<32>>,
@@ -339,10 +349,14 @@ impl<const TAGGED: bool>
             let usable = s.valid
                 & Bit::from(s.stratum >= U::<8>::from(1u8))
                 & Bit::from(s.stratum <= U::<8>::from(MAX_SRC_STRATUM));
+            // Figure 25 uses the magnitude of the combined offset. Keep
+            // even abs(i64::MIN) unsigned and widen before adding dispersion.
+            let magnitude = mux(s.offset.bit(63), -s.offset, s.offset);
+            let disp_with_offset = s.disp.zext::<65>() + magnitude.zext::<65>();
 
             // ---------------------------------------------- stage 1
             let t4 = self.t4.get();
-            let upd = self.upd.get();
+            let upd = corrected_at.get();
             let age = crate::ntp_types::elapsed(now, t4);
             let fresh =
                 Bit::from(crate::ntp_types::elapsed(now, upd) <= U::<64>::from(SYNC_TIMEOUT_Q32));
@@ -350,7 +364,7 @@ impl<const TAGGED: bool>
             let jit = self.jit.get();
             let floor = prec_floor(precision.get());
             let jmax = mux(Bit::from(jit > floor), jit, floor);
-            let dj = self.disp.get().zext::<65>() + jmax.zext::<65>();
+            let dj = self.disp_with_offset.get().zext::<66>() + jmax.zext::<66>();
             let rdl = sat32(
                 self.s_rdl.get().zext::<96>()
                     + sat32(ceil16(self.delay.get().zext::<96>())).zext::<96>(),
@@ -361,6 +375,10 @@ impl<const TAGGED: bool>
                 mux(pe.bit(0), peer_ref3.get(), peer_ref2.get()),
                 mux(pe.bit(0), peer_ref1.get(), peer_ref0.get()),
             );
+
+            // ---------------------------------------------- stage 2
+            let minimum = U::<66>::from(MIN_INCREMENT_Q32);
+            let increment = mux(Bit::from(self.p1_dj.get() < minimum), minimum, self.p1_dj.get());
 
             // ---------------------------------------------- stage 3
             // ceil48(T) with T = (dj + phi) * 2^32 + plo (phi, plo: the two
@@ -383,7 +401,7 @@ impl<const TAGGED: bool>
             let m_usable = s.valid & !Bit::from(s.stratum == 0) & Bit::from(s.stratum < 15);
             let ms_v = self.ms_v.get();
             let ms_st = self.ms_st.get();
-            let ms_upd = self.ms_upd.get();
+            let ms_upd = corrected_at.get();
             let ms_t4 = self.ms_t4.get();
             let m_stale =
                 !(now - ms_upd).bit(63) & Bit::from(now - ms_upd > U::<64>::from(1024u64 << 32));
@@ -418,14 +436,21 @@ impl<const TAGGED: bool>
                 U::<32>::from(0xFFFF_FFFFu32),
                 md_sum.slice::<0, 32>(),
             );
-            // root dispersion: source root dispersion + (disp + max(jitter, 2^precision)) + PHI * age.
+            // Recompute the signed magnitude independently in the monitor.
             let m_floor = prec_table(precision.get());
             let m_j = mux(
                 Bit::from(self.ms_jit.get() < m_floor),
                 m_floor,
                 self.ms_jit.get(),
             );
-            let m_dj = self.ms_disp.get().zext::<65>() + m_j.zext::<65>();
+            let m_offset = self.ms_offset.get();
+            let m_abs = mux(m_offset.bit(63), (!m_offset) + 1u8, m_offset);
+            let m_base = self.ms_disp.get().zext::<65>() + m_abs.zext::<65>();
+            let m_dj = m_base.zext::<66>() + m_j.zext::<66>();
+            let x1_dj = self.x1_dj.get();
+            let m_increment = mux(
+                Bit::from(x1_dj >= 21_474_837u64), x1_dj, U::<66>::from(21_474_837u64),
+            );
             let m_age = mux((now - ms_t4).bit(63), U::<64>::from(0u8), now - ms_t4);
             // PHI * age as PHI * age[63:32] * 2^32 + PHI * age[31:0] (PHI written out: 15 ppm in
             // 2^-32) of the stage 1 age (checked equal to the expected age `x1_age`: the same operand
@@ -444,6 +469,7 @@ impl<const TAGGED: bool>
             let x2_ok = self.x2_ok.get();
             let x3_ok = self.x3_ok.get();
             let fmask = U::<64>::from(0xFFFF_FFFF_0000_0000u64);
+            let p2_rts = crate::ntp_types::wire_timestamp(self.p2_upd.get() & fmask);
             // S is the last usable Selected.
             check!(
                 !(self.v.get() ^ ms_v),
@@ -456,21 +482,21 @@ impl<const TAGGED: bool>
                     & Bit::from(self.s_rds.get() == self.ms_rds.get()),
                 "S: peer, stratum, root delay and root dispersion of the last usable Selected"
             );
-            check!(Bit::from(self.delay.get() == md) & Bit::from(self.disp.get() == self.ms_disp.get()) & Bit::from(self.jit.get() == self.ms_jit.get()) & Bit::from(t4 == ms_t4) & Bit::from(upd == ms_upd), "S: delay, dispersion, jitter, t4 of the last usable Selected and the time it was popped");
+            check!(Bit::from(self.delay.get() == md) & Bit::from(self.disp_with_offset.get() == m_base) & Bit::from(self.jit.get() == self.ms_jit.get()) & Bit::from(t4 == ms_t4), "S: delay, dispersion plus absolute offset, jitter and t4 of the last usable Selected");
             check!(
                 !ms_v | (self.ms_ever.get() & Bit::from(ms_st >= 1) & Bit::from(ms_st <= 14)),
                 "a usable source was popped and has stratum 1..=14"
             );
             // Each pipeline stage holds the expected snapshot.
             check!(!(self.p1_ok.get() ^ x1_ok) & Bit::from(self.p1_st.get() == self.x1_pst.get()) & Bit::from(self.p1_rid.get() == self.x1_rid.get()) & Bit::from(self.p1_rdl.get() == self.x1_rdl.get()) & Bit::from((self.p1_upd.get() & fmask) == self.x1_rts.get()), "stage 1 holds ok, stratum + 1, our ref id, the root delay and the update time expected");
-            check!(Bit::from(self.p1_rds.get() == self.x1_srds.get()) & Bit::from(self.p1_age.get() == x1_age) & Bit::from(self.p1_dj.get() == self.x1_dj.get()), "stage 1 holds the terms of the root dispersion expected: source root dispersion, age, disp + max(jitter, 2^precision)");
+            check!(Bit::from(self.p1_rds.get() == self.x1_srds.get()) & Bit::from(self.p1_age.get() == x1_age) & Bit::from(self.p1_dj.get() == self.x1_dj.get()), "stage 1 holds source root dispersion, age, disp + abs(offset) + max(jitter, 2^precision)");
             check!(!(self.p2_ok.get() ^ x2_ok) & Bit::from(self.p2_st.get() == self.x2_pst.get()) & Bit::from(self.p2_rid.get() == self.x2_rid.get()) & Bit::from(self.p2_rdl.get() == self.x2_rdl.get()) & Bit::from((self.p2_upd.get() & fmask) == self.x2_rts.get()), "stage 2 holds ok, stratum + 1, our ref id, the root delay and the update time expected");
             check!(
                 Bit::from(self.p2_rds.get() == self.x2_srds.get())
                     & Bit::from(self.p2_plo.get() == self.x2_plo.get())
                     & Bit::from(self.p2_phi.get() == self.x2_phi.get())
                     & Bit::from(self.p2_dj.get() == self.x2_dj.get()),
-                "stage 2 holds the terms of the root dispersion expected: PHI * age in two parts"
+                "stage 2 holds the bounded local increment and PHI * age in two parts"
             );
             check!(
                 !x1_ok
@@ -536,18 +562,20 @@ impl<const TAGGED: bool>
                 "synced: the reference id is ours for the peer of the source"
             );
             check!(
-                !o_ok | Bit::from(self.o_rts.get() == self.x3_rts.get()),
-                "synced: the reference timestamp is the time of the last update, whole seconds"
+                !o_ok | Bit::from(self.o_rts.get() == crate::ntp_types::wire_timestamp(self.x3_rts.get())),
+                "synced: reference timestamp encodes the rounded last update"
             );
             check!(
-                Bit::from(self.o_rts.get().slice::<0, 32>() == 0),
-                "the reference timestamp never carries a fraction (F10)"
+                (!o_ok | Bit::from(self.o_rts.get() != 0u64))
+                    & (Bit::from(self.o_rts.get().slice::<0, 32>() == 0)
+                        | Bit::from(self.o_rts.get() == 1u64)),
+                "only an unknown reference time is zero and only the era marker carries a fraction"
             );
             check!(
                 !o_ok | Bit::from(self.o_rdl.get() == self.x3_rdl.get()),
                 "synced: root delay = sat32(source root delay + ceil16(delay))"
             );
-            check!(!o_ok | Bit::from(self.o_rds.get() == self.x3_rds.get()), "synced: root dispersion = sat32(source root dispersion + ceil48((disp + max(jitter, 2^precision)) 2^32 + PHI age))");
+            check!(!o_ok | Bit::from(self.o_rds.get() == self.x3_rds.get()), "synced: root dispersion includes the local increment and PHI age, rounded up once and saturated");
             check!(
                 !o_ok
                     | (Bit::from(self.o_rdl.get() >= self.x3_srdl.get())
@@ -580,10 +608,9 @@ impl<const TAGGED: bool>
                     s_rdl: s.root_delay,
                     s_rds: s.root_disp,
                     delay: s.delay,
-                    disp: s.disp,
+                    disp_with_offset: disp_with_offset,
                     jit: s.jitter,
                     t4: s.t4,
-                    upd: now,
                 },
                 Bit::One ? {
                     p1_age: age,
@@ -597,7 +624,7 @@ impl<const TAGGED: bool>
                     p2_plo: self.p1_age.get().slice::<0, 32>().zext::<48>() * U::<48>::from(PHI_Q32),
                     p2_phi: self.p1_age.get().slice::<32, 32>().zext::<48>() * U::<48>::from(PHI_Q32),
                     p2_ok: self.p1_ok.get(),
-                    p2_dj: self.p1_dj.get(),
+                    p2_dj: increment,
                     p2_rdl: self.p1_rdl.get(),
                     p2_rds: self.p1_rds.get(),
                     p2_st: self.p1_st.get(),
@@ -608,8 +635,7 @@ impl<const TAGGED: bool>
                 },
                 ok2 ? {
                     o_rid: self.p2_rid.get(),
-                    // F10: whole seconds only (clear the 32 fraction bits).
-                    o_rts: self.p2_upd.get() & U::<64>::from(0xFFFF_FFFF_0000_0000u64),
+                    o_rts: p2_rts,
                     o_rdl: self.p2_rdl.get(),
                     o_rds: rds,
                 },
@@ -623,9 +649,9 @@ impl<const TAGGED: bool>
                     ms_rds: s.root_disp,
                     ms_delay: s.delay,
                     ms_disp: s.disp,
+                    ms_offset: s.offset,
                     ms_jit: s.jitter,
                     ms_t4: s.t4,
-                    ms_upd: time.get().slice::<32, 64>(),
                 },
                 Bit::One ? {
                     x1_ok: e_ok,
@@ -648,7 +674,7 @@ impl<const TAGGED: bool>
                     x2_rdl: self.x1_rdl.get(),
                     x2_plo: e_plo,
                     x2_phi: e_phi,
-                    x2_dj: self.x1_dj.get(),
+                    x2_dj: m_increment,
                     x3_ok: x2_ok,
                     x3_sst: self.x2_sst.get(),
                     x3_pst: self.x2_pst.get(),

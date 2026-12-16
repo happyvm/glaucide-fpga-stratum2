@@ -217,7 +217,8 @@ def cluster(surv, theta, jit):
 class Selection:
     """The unit's state and behaviour, one call per PeerStat event."""
 
-    def __init__(self, n_en=1):
+    def __init__(self, n_en=1, *, peer_ids=None):
+        self.peer_ids = peer_ids
         self.peers = [None] * PEERS
         self.sys = None  # previous system peer
         self.n_en = n_en  # enabled upstream slots (start-up majority, F4)
@@ -228,6 +229,10 @@ class Selection:
         self.peers[stat.peer] = stat
         rd = [root_dist(p, now) if p is not None else M64 for p in self.peers]
         el = [eligible(p, rd[i]) for i, p in enumerate(self.peers)]
+        if self.sys is not None and self.peer_ids is not None:
+            for i, p in enumerate(self.peers):
+                if p is not None and p.stratum >= 2 and p.ref_id == self.peer_ids[self.sys]:
+                    el[i] = False
         theta = [s64(p.offset) if p is not None else 0 for p in self.peers]
         jit = [p.jitter if p is not None else 0 for p in self.peers]
         cands = [(i, theta[i], rd[i]) for i in range(PEERS) if el[i]]

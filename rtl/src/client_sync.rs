@@ -5,8 +5,9 @@ use super::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Reg, R
 use super::selection::Selection;
 use super::servo::ServoOf;
 use super::sync_state::SyncStateOf;
-use crate::config::ConfigSet;
+use crate::config::{eui64_link_local, ConfigSet};
 use crate::ntp_types::{PeerStat, Sample, Selected};
+use crate::refid::refid_ipv6;
 use crate::top::{n_enabled, peer_ref};
 use std::marker::PhantomData;
 use txhdl::types::{Bit, U};
@@ -102,9 +103,25 @@ impl<C: ConfigSet, const TAGGED: bool> Default for ClientSync<C, TAGGED> {
     }
 }
 
-/// Number of enabled upstream slots of `C` (`UPSTREAM[i].2`, the
-/// `up<i>_en` wires of `config`): the selection's `n_en` (start-up
-/// majority, security finding F4).
+// Static identities for loop detection (RFC 5905 §7.3, A.5.5.3).
+// All IPv6 hashes are computed at build time. For a disabled GUA,
+// duplicate the link-local ID instead of reserving a sentinel value.
+impl<C: ConfigSet, const TAGGED: bool> ClientSync<C, TAGGED> {
+    const LL_ID: u32 = refid_ipv6(eui64_link_local(C::LOCAL_MAC));
+    const GUA_ID: u32 = if C::GUA_ENABLED {
+        refid_ipv6(C::LOCAL_GUA)
+    } else {
+        Self::LL_ID
+    };
+    const LOCAL_IDS: u128 = C::LOCAL_IP4 as u128
+        | ((Self::LL_ID as u128) << 32)
+        | ((Self::GUA_ID as u128) << 64);
+    const PEER_IDS: u128 = peer_ref::<C>(0) as u128
+        | ((peer_ref::<C>(1) as u128) << 32)
+        | ((peer_ref::<C>(2) as u128) << 64)
+        | ((peer_ref::<C>(3) as u128) << 96);
+}
+
 #[lower]
 impl<C: ConfigSet, const TAGGED: bool>
     Unit<
@@ -153,15 +170,29 @@ impl<C: ConfigSet, const TAGGED: bool>
         let (ref_o, ref_i) = signal::<U<32>, DefaultClock>();
         let (state_o, _state) = signal::<U<3>, DefaultClock>();
         let (ssync_o, ssync) = signal::<Bit, DefaultClock>();
+        let (corrected_o, corrected_at) = signal::<U<64>, DefaultClock>();
         let (leap_o, _leap) = signal::<U<2>, DefaultClock>();
         let time_b = time.clone();
         let time_c = time.clone();
         join2(
             join2(
                 join2(
-                    self.filter.run((samples, miss), st_tx),
+                    self.filter.run(
+                        (
+                            samples,
+                            miss,
+                            tie(U::<96>::new(Self::LOCAL_IDS)),
+                            tie(U::<128>::new(Self::PEER_IDS)),
+                        ),
+                        st_tx,
+                    ),
                     self.selection.run(
-                        (st_rx, now, tie(U::<3>::new(n_enabled::<C>() as u128))),
+                        (
+                            st_rx,
+                            now,
+                            tie(U::<3>::new(n_enabled::<C>() as u128)),
+                            tie(U::<128>::new(Self::PEER_IDS)),
+                        ),
                         sel_tx,
                     ),
                 ),
@@ -173,13 +204,14 @@ impl<C: ConfigSet, const TAGGED: bool>
             join2(
                 self.servo.run(
                     (sv_rx, poll_log2, time_b),
-                    (trim, step, step_en, state_o, ssync_o),
+                    (trim, step, step_en, state_o, ssync_o, corrected_o),
                 ),
                 self.state.run(
                     (
                         ss_rx,
                         time_c,
                         ssync,
+                        corrected_at,
                         precision,
                         tie(U::<32>::new(peer_ref::<C>(0) as u128)),
                         tie(U::<32>::new(peer_ref::<C>(1) as u128)),

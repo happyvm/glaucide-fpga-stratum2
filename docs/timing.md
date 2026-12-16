@@ -1,5 +1,22 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Date de référence et rafale ICMP, 16 décembre 2026
+
+Vivado 2026.1 a routé deux générations TxHDL pour l'Arty A7-100T. La référence utilise le profil français avec 1 024 clés synthétiques et sans UART. L'image de carte reprend les 1 024 clés du banc et les compteurs UART `--load-test`. Les deux mesures intègrent 50 ps d'incertitude de hold sur les trois horloges MMCM.
+
+| Chemins après routage | Référence setup / hold | Image de carte setup / hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,323 ns / +50 ps | +1,491 ns / +27 ps |
+| Réseau, 50 MHz | +2,777 ns / +51 ps | +3,066 ns / +18 ps |
+| Synchronisation, 25 MHz | +15,151 ns / +52 ps | +19,806 ns / +35 ps |
+| Ensemble du design, traversées incluses | **+1,323 ns / +50 ps** | **+1,070 ns / +9 ps** |
+
+L'image de carte utilise 37 767 LUT, 43 028 bascules, 52,5 blocs RAM de 36 Kib équivalents et 4 DSP. Les 70 965 connexions sont routées sans erreur. Aucun point interne ne reste sans contrainte. Les avertissements DRC concernent la configuration de tension et les étages de pipeline DSP. Les rapports CDC ne relèvent aucune traversée classée dangereuse ou inconnue. La différence de profil et de clés entre les images intervient aussi dans les résultats de routage.
+
+La FIFO RX du cœur à horloges séparées passe de 512 à 2 048 mots. Sur la rafale comprise dans l'audit, les 12 pings valides et les 12 requêtes NTP reçoivent une réponse en simulation. Le pic atteint 1 762 mots, les 16 crédits RX sont récupérés et l'écart maximal entre l'espacement des T2 et celui des trames vaut 6,07 ns. Le chemin ICMP à un octet par cycle fixe toujours le débit soutenu.
+
+L'image a été chargée en mémoire volatile par JTAG sur l'Arty. Le serveur a retrouvé la strate 2 avec LI 0 et le RefID `82.65.124.136`. Les douze échanges NTP de contrôle passent en IPv4 et IPv6, dont six en mode entrelacé. Ils couvrent le profil en clair et les clés de banc 1 et 1 024. La carte a répondu aux huit pings de contrôle et a émis cinq trames de télémétrie UART valides. La suite Rust compte 1 315 tests réussis, test long inclus. Les 165 tests référencés par RFC passent.
+
 ## Acquisition accélérée et démarrage de `xleave`, 15 décembre 2026
 
 Mesure après routage sur Arty A7-100T avec Vivado 2026.1, le profil

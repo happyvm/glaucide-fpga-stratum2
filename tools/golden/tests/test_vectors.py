@@ -42,7 +42,11 @@ class VectorsTest(unittest.TestCase):
             V.write_all(a)
             self.assertEqual(sorted(os.listdir(a)), sorted(os.listdir(V.DEFAULT_OUT)))
             for n in os.listdir(a):
-                self.assertEqual(_slurp(os.path.join(a, n)), _slurp(os.path.join(V.DEFAULT_OUT, n)), n)
+                # Git can check out the .hex and README text files as CRLF.
+                # Keep the byte-for-byte generator check above independent.
+                generated = _slurp(os.path.join(a, n)).replace(b"\r\n", b"\n")
+                committed = _slurp(os.path.join(V.DEFAULT_OUT, n)).replace(b"\r\n", b"\n")
+                self.assertEqual(generated, committed, n)
 
     def test_scenario_set(self):
         self.assertEqual(set(V.scenarios()), EXPECTED)

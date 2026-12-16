@@ -284,14 +284,14 @@ fn sync25_ages_dispersion_and_expires_across_era_without_a_step() {
     let (disp_o, disp) = signal::<U<32>, S>();
     let (li_o, li) = signal::<U<2>, S>();
     let mut state = SyncStateOf::<true>::default();
+    let start = 0xffff_fffe_0000_0000u64;
     let mut sim = Running::new(state.run(
         (
-            input, now_in, tie(Bit::One), tie(U::from(0xe8u8)),
+            input, now_in, tie(Bit::One), tie(U::from(start)), tie(U::from(0xe8u8)),
             tie(U::from(1u8)), tie(U::from(2u8)), tie(U::from(3u8)), tie(U::from(4u8)),
         ),
         (ok_o, str_o, rid, rts, delay, disp_o, li_o),
     ));
-    let start = 0xffff_fffe_0000_0000u64;
     let set_time = |t: u64| time.set(U::new((t as u128) << 32));
     set_time(start);
     while !sel.ready().to_bool() {

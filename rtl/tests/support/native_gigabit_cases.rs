@@ -185,6 +185,17 @@ fn run_giga_observed<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
     start: impl FnOnce(&mut K),
     probe: impl FnOnce(&CoreW<GigaRx, GigaTx, C, K>) -> Observe,
 ) -> (Vec<TxLog>, bool) {
+    run_giga_with_drain(frames, hold_tx, idle_before, 20_000, start, probe)
+}
+
+fn run_giga_with_drain<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
+    frames: impl IntoIterator<Item = Vec<u8>>,
+    hold_tx: u64,
+    idle_before: &[(usize, usize)],
+    drain_ticks: u64,
+    start: impl FnOnce(&mut K),
+    probe: impl FnOnce(&CoreW<GigaRx, GigaTx, C, K>) -> Observe,
+) -> (Vec<TxLog>, bool) {
     let mut acts = VecDeque::from(vec![Act::default(); 128]);
     for (id, raw) in frames.into_iter().enumerate() {
         for &(_, byte_times) in idle_before.iter().filter(|&&(before, _)| id == before) {
@@ -204,7 +215,7 @@ fn run_giga_observed<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
         acts.extend(vec![Act::default(); 12]);
     }
     // Drain even after the expected count so a late duplicate cannot escape.
-    let budget = acts.len() as u64 * 8 / 5 + 20_000;
+    let budget = acts.len() as u64 * 8 / 5 + drain_ticks;
     let log = Rc::new(RefCell::new(Vec::new()));
     let mut source = GigaSource { acts };
     let mut sink = GigaSink {
