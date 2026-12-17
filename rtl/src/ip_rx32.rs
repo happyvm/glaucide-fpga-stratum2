@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Native fixed IPv4/IPv6 header admission and word payload trimming.
+//! Native IPv4/IPv6 header admission, atomic IPv6 UDP fragments and payload trimming.
 use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use super::csum::csum_ok;
 use super::eth_rx::EthMeta;
@@ -21,9 +21,39 @@ pub struct IpDesc32 {
     pub multicast: Bit,
     pub rx_ts: U<64>,
 }
+// State holds the remaining option data bytes, whether a TLV length is
+// due, whether EOL has been seen, and whether the option list is invalid.
+#[lower]
+fn ipv4_option_byte(state: U<11>, byte: U<8>) -> U<11> {
+    let remaining = state.slice::<0, 8>();
+    let needs_length = state.bit(8);
+    let padding = state.bit(9);
+    let invalid = state.bit(10);
+    let in_value = Bit::from(remaining != 0u8);
+    let at_type = !padding & !needs_length & !in_value;
+    let is_eol = Bit::from(byte == 0u8);
+    let is_tlv = Bit::from(byte > 1u8);
+    // This local endpoint does not accept loose or strict source routing.
+    let source_route = Bit::from(byte == 131u8) | Bit::from(byte == 137u8);
+    let bad = invalid | (padding & !is_eol)
+        | (needs_length & Bit::from(byte < 2u8)) | (at_type & source_route);
+    let left = mux(needs_length, byte - 2u8, mux(in_value, remaining - 1u8, remaining));
+    left.zext::<11>()
+        | ((at_type & is_tlv).zext::<11>() << 8u32)
+        | ((padding | (at_type & is_eol)).zext::<11>() << 9u32)
+        | (bad.zext::<11>() << 10u32)
+}
+
 #[derive(Trace, Default)]
 pub struct IpClass32<const V6: bool> {
     pub active: Reg<Bit>,
+    pub frag_second: Reg<Bit>,
+    pub frag_udp: Reg<Bit>,
+    pub opt_count: Reg<U<4>>,
+    pub opt_done: Reg<Bit>,
+    pub opt_ended_frame: Reg<Bit>,
+    pub opt_sum: Reg<U<32>>,
+    pub opt_state: Reg<U<11>>,
     pub icmp: Reg<Bit>,
     pub udp: Reg<Bit>,
     pub left: Reg<U<16>>,
@@ -76,25 +106,27 @@ impl<const V6: bool>
                 h.data.slice::<0, 128>(),
                 h.data.slice::<0, 32>().zext::<128>(),
             );
-            let proto = mux(v6, h.data.slice::<264, 8>(), h.data.slice::<80, 8>());
+            let outer_proto = mux(v6, h.data.slice::<264, 8>(), h.data.slice::<80, 8>());
             let hop = mux(v6, h.data.slice::<256, 8>(), h.data.slice::<88, 8>());
             let tl = h.data.slice::<128, 16>();
-            let len = mux(v6, h.data.slice::<272, 16>(), tl - 20u8);
+            let ihl = h.data.slice::<152, 4>();
+            let ipv4_header_len = ihl.zext::<16>() << 2u32;
+            let ip_len = mux(v6, h.data.slice::<272, 16>(), tl - ipv4_header_len);
             let s4 = src.slice::<0, 32>();
             let hi = s4.slice::<24, 8>();
             let src4 = Bit::from(hi != 0u8)
                 & Bit::from(hi != 127u8)
                 & Bit::from(hi < 224u8)
                 & Bit::from(s4 != ip.get());
-            let valid4 = Bit::from(h.data.slice::<152, 8>() == 0x45u8)
+            let basic4 = Bit::from(h.data.slice::<156, 4>() == 4u8)
+                & Bit::from(ihl >= 5u8)
                 & !e.multicast
                 & !e.src.bit(40)
                 & Bit::from((h.data.slice::<96, 16>() & 0x3fffu16) == 0u8)
                 & Bit::from(hop != 0u8)
-                & Bit::from(tl > 20u8)
+                & Bit::from(tl > ipv4_header_len)
                 & src4
-                & Bit::from(dst.slice::<0, 32>() == ip.get())
-                & csum_ok(h.sum);
+                & Bit::from(dst.slice::<0, 32>() == ip.get());
             let own_ll = Bit::from(dst == ll.get());
             let own = (own_ll | (gv.get() & Bit::from(dst == gua.get()))) & !e.dst.bit(40);
             let snaddr =
@@ -109,21 +141,62 @@ impl<const V6: bool>
                 & !(gv.get() & Bit::from(src == gua.get()));
             let valid6 = Bit::from(h.data.slice::<316, 4>() == 6u8)
                 & !e.src.bit(40)
-                & Bit::from(len != 0u8)
-                & Bit::from(hop != 0u8)
+                & Bit::from(ip_len != 0u8)
                 & Bit::from(src.slice::<120, 8>() != 0xffu8);
+            let header_available = !self.active.get()
+                & Bit::from(head.peek().is_some())
+                & Bit::from(em.peek().is_some());
+            let w = words.head();
+            let word_available = Bit::from(words.peek().is_some());
+            let scan_options = !v6 & h.complete & h.payload & basic4
+                & Bit::from(ihl > 5u8)
+                & (Bit::from(outer_proto == 1u8) | Bit::from(outer_proto == 17u8));
+            let opt_done = self.opt_done.get();
+            let opt_count = self.opt_count.get();
+            let opt_first = Bit::from(opt_count == 0u8);
+            let take_opt = header_available & scan_options & !opt_done & word_available;
+            let next_opt_count = opt_count + 1u8;
+            let last_opt = w.last | Bit::from(next_opt_count == ihl - 5u8);
+            let opt_sum = mux(opt_first, h.sum, self.opt_sum.get())
+                + w.data.slice::<16, 16>().zext::<32>() + w.data.slice::<0, 16>().zext::<32>();
+            let opt_state = self.opt_state.get();
+            let opt_lane0 = ipv4_option_byte(opt_state, w.data.slice::<24, 8>());
+            let opt_lane1 = ipv4_option_byte(opt_lane0, w.data.slice::<16, 8>());
+            let opt_lane2 = ipv4_option_byte(opt_lane1, w.data.slice::<8, 8>());
+            let next_opt_state = ipv4_option_byte(opt_lane2, w.data.slice::<0, 8>());
+            let clean_options = !opt_state.bit(10) & Bit::from(opt_state.slice::<0, 9>() == 0u8);
+            let options_ok = mux(
+                scan_options,
+                opt_done & !self.opt_ended_frame.get() & clean_options,
+                Bit::from(ihl == 5u8),
+            );
+            let valid4 = basic4 & options_ok & csum_ok(mux(scan_options, self.opt_sum.get(), h.sum));
             let valid = h.complete & h.payload & mux(v6, valid6, valid4);
+            // Only atomic UDP is supported. Offset zero and M=0 mean the
+            // packet is independent of every other fragment with this ID.
+            let scan_frag = valid & v6 & own & usrc
+                & Bit::from(outer_proto == 44u8) & Bit::from(ip_len > 8u8);
+            let frag_second = self.frag_second.get();
+            let frag_first = header_available & scan_frag & !frag_second & word_available;
+            let first_atomic_udp = Bit::from(w.data.slice::<24, 8>() == 17u8)
+                & Bit::from((w.data & 0x0000_fff9u32) == 0u8);
+            let atomic_udp = scan_frag & frag_second & word_available
+                & self.frag_udp.get() & !w.last;
+            let len = mux(atomic_udp, ip_len - 8u8, ip_len);
+            let proto = mux(atomic_udp, U::<8>::from(17u8), outer_proto);
             let to_i = valid
                 & mux(
                     v6,
-                    Bit::from(proto == 58u8) & (own | solicited),
-                    Bit::from(proto == 1u8),
+                    Bit::from(outer_proto == 58u8) & (own | solicited),
+                    Bit::from(outer_proto == 1u8),
                 );
-            let to_u = valid & Bit::from(proto == 17u8) & (!v6 | (own & usrc));
-            let take_h = !self.active.get()
-                & Bit::from(head.peek().is_some())
-                & Bit::from(em.peek().is_some())
+            let to_u = atomic_udp | (valid & Bit::from(outer_proto == 17u8) & (!v6 | (own & usrc)));
+            let finish_frag = word_available & (frag_second | w.last);
+            let take_h = header_available
+                & (!scan_frag | finish_frag)
+                & (!scan_options | opt_done)
                 & (!(to_i | to_u) | (to_i & im.ready()) | (to_u & um.ready()));
+            let skip_frag_word = frag_first | (take_h & scan_frag);
             let _ = head.recv_if(take_h);
             let _ = em.recv_if(take_h);
             let desc = IpDesc32 {
@@ -155,7 +228,6 @@ impl<const V6: bool>
                     rx_ts: e.ts,
                 });
             }
-            let w = words.head();
             let count = word_bytes(w.keep).zext::<16>();
             let left = self.left.get();
             let fi = self.icmp.get();
@@ -167,7 +239,7 @@ impl<const V6: bool>
             let emit = fwd & mux(held, w.last, !hold);
             let room = (fi & iw.ready()) | (fu & uw.ready());
             let take = self.active.get() & Bit::from(words.peek().is_some()) & (!emit | room);
-            let _ = words.recv_if(take);
+            let _ = words.recv_if(take | skip_frag_word | take_opt);
             let keep = mux(
                 Bit::from(count > left),
                 word_keep(left.slice::<0, 3>()),
@@ -196,7 +268,13 @@ impl<const V6: bool>
                 "FrameWord32: partial only with last"
             );
             with!(self <= {
-                take_h ? {active:h.payload,icmp:to_i,udp:to_u,left:len,held:Bit::Zero},
+                take_opt ? {opt_count:next_opt_count,opt_sum:opt_sum,opt_state:next_opt_state,
+                    opt_done:last_opt,opt_ended_frame:w.last},
+                frag_first ? {frag_second: !w.last, frag_udp: first_atomic_udp},
+                take_h ? {active:h.payload & !(scan_frag & w.last) & !(scan_options & self.opt_ended_frame.get()),
+                    icmp:to_i,udp:to_u,left:len,
+                    held:Bit::Zero,frag_second:Bit::Zero,opt_count:U::<4>::from(0u8),
+                    opt_done:Bit::Zero,opt_state:U::<11>::from(0u8)},
                 take&fwd& !held& !end ? left:left-count,
                 take&fwd&hold ? {held:Bit::One,data:w.data,keep:keep},
                 take&w.last ? {active:Bit::Zero,icmp:Bit::Zero,udp:Bit::Zero,held:Bit::Zero},

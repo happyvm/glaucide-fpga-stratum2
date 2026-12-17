@@ -445,6 +445,69 @@ fn four_peers_fail_over_across_era_then_recover_from_total_loss() {
 }
 
 #[test]
+fn rfc5905_a5_5_3_root_distance_excludes_high_dispersion_and_recovers() {
+    // All four peers keep replying coherently. Only the advertised
+    // dispersion changes, so an outage or a falseticker cannot explain
+    // the loss of synchronisation.
+    let below = 14 * 65_536 / 10;
+    let above = 16 * 65_536 / 10;
+    let snapshots = simulate_metrics::<BoardFrance>([(0b1111, 1); 32], |round, _| {
+        let dispersion = match round {
+            0..=7 | 24..=31 => below,
+            8..=15 => above,
+            _ => u32::MAX,
+        };
+        (u32::from_be_bytes(*b"GPS\0"), 0, 0, dispersion)
+    });
+    let stable = snapshots[7];
+    assert!(stable.0);
+    assert_eq!(stable.1, 2);
+    assert!(stable.4 >= u128::from(below) && stable.4 < 3 * 65_536 / 2);
+    let held = snapshots[15];
+    for &(locked, level, refid, reference, _) in &snapshots[15..24] {
+        assert_eq!((locked, level), (false, 16));
+        assert_eq!((refid, reference), (held.2, held.3));
+    }
+    let recovered = snapshots[31];
+    assert!(recovered.0);
+    assert_eq!(recovered.1, 2);
+    assert!(recovered.3.wrapping_sub(held.3) as i64 > 0);
+    assert!(recovered.4 >= u128::from(below) && recovered.4 < 3 * 65_536 / 2);
+}
+
+#[test]
+fn rfc5905_a5_5_3_root_distance_failover_follows_the_only_usable_source() {
+    // All four peers remain reachable and agree on time. Rotate the only
+    // acceptable dispersion through all four slots, then return to slot zero.
+    const ROUNDS_PER_SOURCE: usize = 12;
+    const LOW_DISPERSION: u32 = 65_536 / 8;
+    let active_slots = [0u8, 1, 2, 3, 0];
+    let rounds = ROUNDS_PER_SOURCE * (1 + active_slots.len());
+    let snapshots = simulate_metrics::<BoardFrance>((0..rounds).map(|_| (0b1111, 1)), |round, peer| {
+        let phase = round as usize / ROUNDS_PER_SOURCE;
+        let dispersion = if phase == 0 || peer == active_slots[phase - 1] {
+            LOW_DISPERSION
+        } else {
+            u32::MAX
+        };
+        (u32::from_be_bytes(*b"GPS\0"), 0, 0, dispersion)
+    });
+    let upstreams = BoardFrance::UPSTREAM.map(|(_, ip, _)| ip as u32);
+    assert!(snapshots[ROUNDS_PER_SOURCE - 1].0);
+    let mut previous_reference = None;
+    for (phase, slot) in active_slots.into_iter().enumerate() {
+        let round = (phase + 2) * ROUNDS_PER_SOURCE - 1;
+        let (locked, level, refid, reference, dispersion) = snapshots[round];
+        assert_eq!((locked, level, refid), (true, 2, upstreams[usize::from(slot)]), "phase {phase}, slot {slot}");
+        assert!((u128::from(LOW_DISPERSION)..3 * 65_536 / 2).contains(&dispersion));
+        if let Some(previous) = previous_reference {
+            assert!(reference.wrapping_sub(previous) as i64 > 0);
+        }
+        previous_reference = Some(reference);
+    }
+}
+
+#[test]
 fn rfc5905_s11_2_3_stratum_ceiling_releases_sync_until_a_usable_update() {
     let plan = [(0b1111, 14); 8]
         .into_iter()

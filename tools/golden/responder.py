@@ -201,9 +201,6 @@ def _ipv6(f: eth.EthFrame, cfg: Config) -> List[bytes]:
     # G2 (RFC 8200 section 4): extension headers are not handled; only UDP/ICMPv6 directly.
     if p.next_header in ipv6.EXTENSION_HEADERS or p.next_header not in (ipv6.NH_UDP, ipv6.NH_ICMPV6):
         return []
-    # G3 (RFC 8200 section 3): hop limit 0 is dropped (NDP needs exactly 255, checked later).
-    if p.hop_limit == 0:
-        return []
     # G4 (RFC 4291 section 2.7): a multicast source address is illegal.
     if p.src[0] == 0xFF:
         return []

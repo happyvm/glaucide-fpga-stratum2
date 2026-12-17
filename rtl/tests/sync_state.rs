@@ -220,6 +220,40 @@ fn rfc5905_s7_3_current_sync_state_suppresses_leap_warnings() {
 }
 
 #[test]
+#[ignore = "the server does not yet publish calendar-qualified leap announcements"]
+fn rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day() {
+    const DAY: u64 = 86_400;
+    let observed = [
+        (3_644_697_600u64, 1u8), // 2015-07-01 00:00 UTC, insertion
+        (4_044_470_400u64, 2u8), // 2028-03-01 00:00 UTC, synthetic deletion
+    ].map(|(month_start, warning)| {
+        let mut b = bench();
+        let times = [
+            month_start - DAY - 1,
+            month_start - DAY,
+            month_start - 2,
+            month_start + 2,
+        ];
+        let leap = times.map(|seconds| {
+            let time = seconds << 32;
+            b.set_time(time);
+            b.corrected_at.set(U::from(time));
+            b.push(Selected {
+                leap: U::from(warning),
+                t4: U::from(time),
+                ..sel()
+            });
+            let state = b.settle();
+            assert_eq!((state.synced, state.stratum), (true, 2));
+            state.leap
+        });
+        (leap, [0, warning, warning, 0])
+    });
+    let (actual, expected): (Vec<_>, Vec<_>) = observed.into_iter().unzip();
+    assert_eq!(actual, expected, "leap announcement at the UTC month boundary");
+}
+
+#[test]
 fn invalid_and_out_of_range_strata_are_unsynchronised() {
     for (valid, stratum, sync, out_st) in [
         (false, 1u8, false, 16u8),

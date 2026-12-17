@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // RFC 9109 §4. Exercise changing source ports across both IP families and
 // signing profiles through the UDP and MII paths, including RATE responses.
+// Both provisioned keys and plain requests from one address share its quota.
 #[test]
 fn rfc9109_s4_mixed_wire_replies_preserve_entropy_ports_even_when_rate_limited() {
     type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<true>>;
@@ -8,20 +9,24 @@ fn rfc9109_s4_mixed_wire_replies_preserve_entropy_ports_even_when_rate_limited()
     let quota = usize::from(Mixed::RATE_LIMIT_PER_S);
     assert!(quota >= 2);
     let ports = [0xffff, 0xc000, 0xd005, 123, 0xfffe, 0xc001];
+    let keys = [CMAC_KEY, CMAC_KEY_LAST];
     let mut requests = Vec::new();
     for i in 0..quota + 3 {
         for v6 in [i % 2 != 0, i % 2 == 0] {
             let port = ports[(i + 2 * usize::from(v6)) % ports.len()];
-            let signed = (i % 2 == 0) ^ v6;
+            let key = match (i + usize::from(v6)) % 3 {
+                0 => None,
+                mode => Some((mode as u32, keys[mode - 1])),
+            };
             let nonce = BASE + requests.len() as u64;
             let header = build_request(6, 0xec, nonce);
-            let packet = if signed {
-                signed_request(&header, 1, CMAC_KEY)
+            let packet = if let Some((id, secret)) = key {
+                signed_request(&header, id, secret)
             } else {
                 header
             };
             let frame = rfc_request_from_port(v6, port, &packet);
-            requests.push(((frame, 260), (v6, port as u16, signed, i >= quota)));
+            requests.push(((frame, 260), (v6, port as u16, key, i >= quota)));
         }
     }
 
@@ -30,7 +35,7 @@ fn rfc9109_s4_mixed_wire_replies_preserve_entropy_ports_even_when_rate_limited()
     let outcomes = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
         &frames,
         150_000,
-        &[U::from(CMAC_KEY)],
+        &keys.map(U::from),
         |wire, _, _, _| {
             let Kind::Reply(v6, stratum, _, code) = kind(wire) else {
                 panic!("unexpected transmitted packet");
@@ -39,7 +44,7 @@ fn rfc9109_s4_mixed_wire_replies_preserve_entropy_ports_even_when_rate_limited()
             let ethernet = body(wire, wire.len() - 4, "dynamic UDP destination");
             let payload = &ethernet[payload_start..];
             let index = be64(&payload[24..32]).checked_sub(BASE).unwrap() as usize;
-            let (_, (family, client_port, signed, rate)) = requests[index];
+            let (_, (family, client_port, key, rate)) = requests[index];
             assert!(!std::mem::replace(&mut seen[index], true));
             assert_eq!(v6, family);
             assert_eq!(
@@ -59,10 +64,10 @@ fn rfc9109_s4_mixed_wire_replies_preserve_entropy_ports_even_when_rate_limited()
                     0
                 }
             );
-            assert_eq!(payload.len(), if signed { 68 } else { 48 });
-            if signed {
-                assert_eq!(&payload[48..52], &1u32.to_be_bytes());
-                assert_eq!(&payload[52..], &cmac48(&payload[..48]));
+            assert_eq!(payload.len(), if key.is_some() { 68 } else { 48 });
+            if let Some((id, secret)) = key {
+                assert_eq!(&payload[48..52], &id.to_be_bytes());
+                assert_eq!(&payload[52..], &cmac48_with_key(&payload[..48], secret));
             }
             (vec![], false)
         },

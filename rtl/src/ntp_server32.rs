@@ -26,6 +26,7 @@ const CHECK: u8 = 6;
 const SIGN: u8 = 7;
 
 pub const CMAC_CLIENTS: usize = 1024;
+pub const XLEAVE_CACHE_SLOTS: usize = 2 * CMAC_CLIENTS;
 const AUTH_LEN: u8 = crate::ntp_client32::CMAC_LEN;
 // Additional time from generating T3 to TX SFD in the idle 100 Mb/s MII path.
 // 120 AES cycles plus trailer transfer and the longer UDP/IP transmit path.
@@ -154,17 +155,17 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     /// its own TX confirmation. Only confirmed entries can move to way 2.
     /// Both ways retain {receive cookie, family, signed, key slot} and IP.
     #[ram_style("block")]
-    pub xl_ctx: Mem<U<76>, 2048, DefaultClock>,
+    pub xl_ctx: Mem<U<76>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     #[ram_style("block")]
     pub xl_peer: Mem<U<128>, 2048, DefaultClock>,
     /// Confirmed {receive cookie, transmit SFD} from the wire.
     #[ram_style("block")]
-    pub xl_stamps: Mem<U<128>, 2048, DefaultClock>,
+    pub xl_stamps: Mem<U<128>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     pub xl_ctx_q: Reg<U<76>>,
     pub xl_peer_q: Reg<U<128>>,
     pub xl_stamps_q: Reg<U<128>>,
     #[ram_style("block")]
-    pub xl_old_ctx: Mem<U<76>, 2048, DefaultClock>,
+    pub xl_old_ctx: Mem<U<76>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     #[ram_style("block")]
     pub xl_old_peer: Mem<U<128>, 2048, DefaultClock>,
     #[ram_style("block")]
@@ -172,6 +173,8 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     pub xl_old_ctx_q: Reg<U<76>>,
     pub xl_old_peer_q: Reg<U<128>>,
     pub xl_old_tx_q: Reg<U<64>>,
+    /// Clear cached cookies and completions through the existing BRAM write ports.
+    pub xl_init: Reg<U<12>>,
     pub xl_lookup_slot: Reg<U<11>>,
     pub xl_from_old: Reg<Bit>,
     /// Debug pulses, MSB first: hit, fallback, eviction, age expiry.
@@ -279,6 +282,7 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             xl_old_tx_q: Default::default(),
             xl_from_old: Default::default(),
             xl_events: Default::default(),
+            xl_init: Default::default(),
             xl_lookup_slot: Default::default(),
             xl_lookup: Default::default(),
             xl_client_rx: Default::default(),
@@ -595,7 +599,10 @@ impl<C: ConfigSet, const XL: bool>
             // NTP seconds are more than half an era away: storing a cold
             // cookie would make every later T2 look like a backwards step.
             let clock_ok = sync | Bit::from(Self::FREE_RUNNING);
-            let cache_ok = xl_on & self.xl_clock_ok.get() & !clock_step;
+            let init = self.xl_init.get();
+            let xl_initializing = xl_on & Bit::from(init < XLEAVE_CACHE_SLOTS as u16);
+            let init_slot = init.slice::<0, 11>();
+            let cache_ok = xl_on & !xl_initializing & self.xl_clock_ok.get() & !clock_step;
             let xl_reply = cache_ok & xl_version & go_n & monotonic & matching & fresh
                 & Bit::from(client_rx != org_now) & Bit::from(client_rx != 0u64)
                 & Bit::from(previous_tx != rx);
@@ -606,7 +613,7 @@ impl<C: ConfigSet, const XL: bool>
             let completion = tx_stamp.get();
             let tx_cookie = completion.slice::<64,64>();
             let tag = stamp_tag.get();
-            let record_stamp = xl_on & tag.bit(11) & Bit::from(tx_cookie != 0u64);
+            let record_stamp = xl_on & !xl_initializing & tag.bit(11) & Bit::from(tx_cookie != 0u64);
             let lookup_slot = self.xl_lookup_slot.get();
             let old_ctx_read = if XL {self.xl_old_ctx.read(lookup_slot)} else {U::<76>::from(0u8)};
             let old_peer_read = if XL {self.xl_old_peer.read(lookup_slot)} else {U::<128>::from(0u8)};
@@ -751,15 +758,22 @@ impl<C: ConfigSet, const XL: bool>
                 xl_on & take & (Bit::from(pos == 32u8) | Bit::from(pos == 36u8)) ?
                     xl_client_rx: client_rx_next,
                 done ? { xl_used: xl_reply, xl_t3: previous_tx, xl_from_old: xl_reply & old_hit },
-                save_ctx | (consume & main_hit) ? xl_ctx.at(lookup_slot): ctx_data,
+                xl_initializing ? xl_init: init + 1u8,
+                xl_initializing | save_ctx | (consume & main_hit) ?
+                    xl_ctx.at(mux(xl_initializing, init_slot, lookup_slot)):
+                        mux(xl_initializing, U::<76>::from(0u8), ctx_data),
                 save_ctx ? xl_peer.at(lookup_slot): peer,
-                promote | discard_old ? xl_old_ctx.at(lookup_slot): old_data,
+                xl_initializing | promote | discard_old ?
+                    xl_old_ctx.at(mux(xl_initializing, init_slot, lookup_slot)):
+                        mux(xl_initializing, U::<76>::from(0u8), old_data),
                 promote ? xl_old_peer.at(lookup_slot): self.xl_peer_q.get(),
                 promote ? xl_old_tx.at(lookup_slot): stamps.slice::<0,64>(),
                 save_ctx ? { xl_floor: rx, xl_have_floor: Bit::One },
                 xl_on & self.xl_have_floor.get() & (clock_step | done & go_n & !monotonic) ?
                     { xl_barrier: floor, xl_barred: Bit::One },
-                record_stamp ? xl_stamps.at(tag.slice::<0,11>()): completion.slice::<0,128>(),
+                xl_initializing | record_stamp ?
+                    xl_stamps.at(mux(xl_initializing, init_slot, tag.slice::<0,11>())):
+                        mux(xl_initializing, U::<128>::from(0u8), completion.slice::<0,128>()),
                 t3p: now.slice::<32, 64>() + tx_latency.get() + mux(signed, U::<64>::from(AUTH_TX_DELAY), zero64),
                 hash_ready:self.bucket_ready.get(),
                 combine ? {bix:combined_hi.slice::<20,12>(),bucket_ready:Bit::One},

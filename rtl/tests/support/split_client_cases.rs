@@ -82,8 +82,8 @@ impl ConfigSet for CliCfg {
 /// [`CliCfg`] with the IPv4 upstream only (the synchronisation test: one
 /// peer, no request queued behind another).
 #[derive(Default)]
-struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0, const RANDOM: bool = false, const DUPLICATE: bool = false>;
-impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32, const RANDOM: bool, const DUPLICATE: bool> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID, RANDOM, DUPLICATE> {
+struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0, const RANDOM: bool = false, const DUPLICATE: bool = false, const SEED: u64 = { CliCfg::ENTROPY_SEED }>;
+impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32, const RANDOM: bool, const DUPLICATE: bool, const SEED: u64> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID, RANDOM, DUPLICATE, SEED> {
     const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
     const CMAC_KEY: u128 = KEY;
     const CMAC_KEY_ID: u32 = ID;
@@ -105,13 +105,13 @@ impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32, const RANDOM: bool, co
     const RATE_LIMIT_PER_S: u16 = CliCfg::RATE_LIMIT_PER_S;
     const KOD_ENABLE: bool = false;
     const RATE_SECRET: u64 = CliCfg::RATE_SECRET;
-    const ENTROPY_SEED: u64 = 0x6E74_705F_7365_6564;
+    const ENTROPY_SEED: u64 = SEED;
 }
 
 /// [`CliCfg`] with the IPv6 upstream only (slot 1).
 #[derive(Default)]
-struct CliCfg6<const RANDOM: bool = false>;
-impl<const RANDOM: bool> ConfigSet for CliCfg6<RANDOM> {
+struct CliCfg6<const RANDOM: bool = false, const REMOTE: u128 = UP6>;
+impl<const RANDOM: bool, const REMOTE: u128> ConfigSet for CliCfg6<RANDOM, REMOTE> {
     const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
     const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
@@ -122,7 +122,7 @@ impl<const RANDOM: bool> ConfigSet for CliCfg6<RANDOM> {
     const GUA_ENABLED: bool = CliCfg::GUA_ENABLED;
     const UPSTREAM: [(bool, u128, bool); 4] = [
         (false, 0, false),
-        (true, UP6, true),
+        (true, REMOTE, true),
         (false, 0, false),
         (false, 0, false),
     ];
@@ -591,6 +591,7 @@ struct Probes {
     str0: Reg<U<8>, ntp_fpga::clocks::ClkSync25>,
     off0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     dly0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
+    dly1: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     dsp0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     jit0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
     t40: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
@@ -640,6 +641,7 @@ fn probes<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(c: &CoreW<R, T, C, K>)
         str0: c.sync.engine.selection.str0.clone(),
         off0: c.sync.engine.selection.off0.clone(),
         dly0: c.sync.engine.selection.dly0.clone(),
+        dly1: c.sync.engine.selection.dly1.clone(),
         dsp0: c.sync.engine.selection.dsp0.clone(),
         jit0: c.sync.engine.selection.jit0.clone(),
         t40: c.sync.engine.selection.t40.clone(),
@@ -692,6 +694,13 @@ fn pins<C: ConfigSet + 'static, K: TestClock + 'static>() -> Pins<impl Future<Ou
 fn pins_with_clock<C: ConfigSet + 'static, K: TestClock + 'static>(
     init: impl FnOnce(&mut K),
 ) -> Pins<impl Future<Output = ()>> {
+    pins_configured::<C, K>(init, |_| {})
+}
+
+fn pins_configured<C: ConfigSet + 'static, K: TestClock + 'static>(
+    init: impl FnOnce(&mut K),
+    configure: impl FnOnce(&mut TopW<C, K>),
+) -> Pins<impl Future<Output = ()>> {
     while now() % 8 != 0 {
         txhdl::comp::settle();
     }
@@ -705,6 +714,7 @@ fn pins_with_clock<C: ConfigSet + 'static, K: TestClock + 'static>(
     let mut o = || outs.next().unwrap();
     let top: &'static mut TopW<C, K> = Box::leak(Box::default());
     init(&mut top.core.clock);
+    configure(top);
     let p = probes(&top.core);
     mdio_o_.set(Bit::One);
     er_o.set(Bit::Zero);
@@ -1597,6 +1607,16 @@ fn clocks_with_keys<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
     pre: &[(Vec<u8>, usize)],
     max_ticks: u64,
     keys: &[U<128>],
+    react: impl FnMut(&[u8], u64, &TimeLog, &Probes) -> (Vec<(Vec<u8>, usize)>, bool),
+) -> Vec<u64> {
+    clocks_with_keys_and_clock::<R, T, C, K>(pre, max_ticks, keys, TestClock::start, react)
+}
+
+fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
+    pre: &[(Vec<u8>, usize)],
+    max_ticks: u64,
+    keys: &[U<128>],
+    init: impl FnOnce(&mut K),
     mut react: impl FnMut(&[u8], u64, &TimeLog, &Probes) -> (Vec<(Vec<u8>, usize)>, bool),
 ) -> Vec<u64> {
     while now() % 8 != 0 {
@@ -1625,7 +1645,7 @@ fn clocks_with_keys<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
         core.server.cmac_keys = txhdl::comp::Mem::with(keys);
         core.server.cmac_subkeys = txhdl::comp::Mem::with(&k1);
     }
-    core.clock.start();
+    init(&mut core.clock);
     let p = probes(&core);
     let mut times = TimeLog::default();
     let t0 = now();

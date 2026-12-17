@@ -255,3 +255,46 @@ fn rfc5905_s9_1_all_address_and_source_port_bits_bind_the_kiss_to_its_peer() {
         check_endpoint_bits::<true, true>(v6);
     }
 }
+
+#[test]
+fn rfc5905_s7_3_outgoing_poll_preserves_all_signed_precision_encodings() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for precision in i8::MIN..=i8::MAX {
+            let mut board = bench_profile::<true, true>();
+            board.prec.set(U::from(precision as u8));
+            board.slot(0, peer, v6, true);
+            board.until_reqs(1, 300);
+            let request = &board.reqs[0];
+            assert_eq!(request.v6, v6);
+            assert_eq!(request.bytes[3] as i8, precision, "IPv6={v6}");
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s7_3_rate_backoff_is_reflected_in_the_next_request_poll_field() {
+    fn check<const WIDE: bool, const TAGGED: bool>() {
+        for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+            let mut board = bench_profile::<WIDE, TAGGED>();
+            board.poll.set(U::from(6u8));
+            board.slot(0, peer, v6, true);
+            board.until_reqs(1, 300);
+            let first = board.reqs[0].clone();
+            assert_eq!(first.bytes[2], 6);
+            if TAGGED {
+                board.confirm(first.t1(), T0);
+            }
+            let mut rate = kod_reply(&first, peer, b"RATE");
+            rate.pay[2] = 10;
+            board.feed(rate);
+            assert_eq!(board.misses.len(), 1);
+            // Verify the scheduler independently from the packet header.
+            expect_next_poll(&mut board, 128 * SEC);
+            assert_eq!(board.reqs[1].bytes[2], 7, "wide={WIDE}, tagged={TAGGED}, v6={v6}");
+        }
+    }
+
+    check::<false, false>();
+    check::<true, false>();
+    check::<true, true>();
+}

@@ -91,6 +91,42 @@ fn rfc9748_s4_3_private_extension_types_are_opaque_to_plain_time_service() {
 }
 
 #[test]
+fn rfc7822_s3_mtu_requests_with_invalid_inner_fields_do_not_spend_quota() {
+    for family in 0..2 {
+        let ntp_len = if family == 0 { 1472 } else { 1452 };
+        let lengths = [16, ntp_len - 48 - 16 - 28, 28];
+        let mut tail = Vec::new();
+        for length in lengths {
+            tail.extend_from_slice(&0xf900u16.to_be_bytes());
+            tail.extend_from_slice(&(length as u16).to_be_bytes());
+            tail.resize(tail.len() + length - 4, 0xa5);
+        }
+        let mut requests = Vec::new();
+        for (start, length) in [
+            (16, 0u16),
+            (16, 65_532),
+            (16 + lengths[1], 24),
+            (16 + lengths[1], 32),
+        ] {
+            let mut packet = req(8 * requests.len() + family);
+            packet.bytes.extend_from_slice(&tail);
+            let length_start = 48 + start + 2;
+            packet.bytes[length_start..length_start + 2].copy_from_slice(&length.to_be_bytes());
+            assert_eq!(packet.bytes.len(), ntp_len);
+            requests.push(packet);
+        }
+        // Keep the address and second fixed. Distinct origins let the harness
+        // detect a reply to the wrong datagram as well as a lost quota entry.
+        for _ in 0..2 {
+            let mut packet = req(8 * requests.len() + family);
+            packet.bytes.extend_from_slice(&tail);
+            requests.push(packet);
+        }
+        assert_eq!(exercise(requests, 1, true, SECRET).len(), 2);
+    }
+}
+
+#[test]
 fn rfc7822_s3_plain_server_rejects_malformed_and_ambiguous_tails() {
     for family in 0..2 {
         let inputs = ntp_extension_tails::cases()
@@ -780,11 +816,26 @@ fn with_xleave(latency: u64, test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Ou
 fn with_xleave_completion_cookie(
     latency: u64,
     v6: bool,
-    mut completion_cookie: impl FnMut(u64) -> u64,
+    completion_cookie: impl FnMut(u64) -> u64,
     test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>),
 ) {
+    with_xleave_reset_control(latency, v6, completion_cookie, |poll, sync, _| test(poll, sync));
+}
+
+#[derive(Clone, Copy)]
+struct XlReset {
+    late_completion: Option<(u64, u64)>,
+    wait_for_cache: bool,
+}
+
+fn with_xleave_reset_control(
+    latency: u64,
+    v6: bool,
+    mut completion_cookie: impl FnMut(u64) -> u64,
+    test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>, &std::cell::Cell<Option<XlReset>>),
+) {
     use ntp_fpga::config::Board;
-    use ntp_fpga::ntp_server32::NtpServer32Of;
+    use ntp_fpga::ntp_server32::{NtpServer32Of, XLEAVE_CACHE_SLOTS};
     use ntp_fpga::tx_words32::peer_slot;
     let (meta4, m4) = chan::<Meta, DefaultClock>();
     let (words4, p4) = chan::<FrameWord32, DefaultClock>();
@@ -809,10 +860,33 @@ fn with_xleave_completion_cookie(
         ),
         (mt, pt),
     ));
+    for _ in 0..XLEAVE_CACHE_SLOTS {
+        sim.cycle();
+    }
     const ORIGIN: u64 = 0x8765_4321_9876_5432;
     const CLIENT: u64 = 0x0123_4567_1011_1213;
     let slot = |ip| peer_slot(U::new(ip), Bit::from_bool(v6)).raw();
+    let reset_before_poll = std::cell::Cell::<Option<XlReset>>::new(None);
     let mut poll_at = |src: u128, ts: u64, cookie: u64, epoch: bool, sfd: Option<u64>| {
+        let mut drain_after_reply = false;
+        if let Some(reset) = reset_before_poll.take() {
+            txhdl::comp::set_reset(true);
+            sim.cycle();
+            txhdl::comp::set_reset(false);
+            if let Some((cookie, sfd)) = reset.late_completion {
+                stamp.set(U::new((u128::from(cookie) << 64) | u128::from(sfd)));
+                tag.set(U::new(slot(src) | (1 << 11)));
+                sim.cycle();
+                tag.set(U::new(0));
+            }
+            if reset.wait_for_cache {
+                for _ in 0..XLEAVE_CACHE_SLOTS {
+                    sim.cycle();
+                }
+            } else {
+                drain_after_reply = true;
+            }
+        }
         let mut h = req(0).bytes;
         h[24..32].copy_from_slice(&cookie.to_be_bytes());
         h[32..40].copy_from_slice(&CLIENT.to_be_bytes());
@@ -858,10 +932,15 @@ fn with_xleave_completion_cookie(
         sim.cycle();
         tag.set(U::new(0));
         sim.cycle();
+        if drain_after_reply {
+            for _ in 0..XLEAVE_CACHE_SLOTS {
+                sim.cycle();
+            }
+        }
         (t2, t3, flags)
     };
     synced.set(Bit::One);
-    test(&mut poll_at, &synced);
+    test(&mut poll_at, &synced, &reset_before_poll);
 }
 
 fn check_xleave_history(cold: bool) {

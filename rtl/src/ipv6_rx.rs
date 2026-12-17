@@ -27,8 +27,8 @@
 //! * G2: next header 58 (ICMPv6) or 17 (UDP). Every other value, **all
 //!   extension headers included** (0, 43, 44, 50, 51, 60, ...), is dropped:
 //!   extension headers are never walked;
-//! * G3: hop limit not 0 (the NDP rule "hop limit = 255" is the business of
-//!   the ICMPv6 unit: `hop` is passed in the meta);
+//! * G3: Hop Limit is delivered unchanged to the upper layer. This receiver
+//!   handles local delivery (RFC 8200 section 3). NDP requires 255.
 //! * G4: the source is not multicast (first byte != `0xFF`). The unspecified
 //!   source `::` is **accepted** here exactly as the model does (the model
 //!   only rejects it later, in ICMPv6/NDP, T3.3, which needs it for DAD
@@ -236,9 +236,8 @@ impl
 
             // Header rules, byte by byte.
             let c0 = Bit::from(b.data.slice::<4, 4>() == U::<4>::from(6u8)) & !m.src.bit(40);
-            let c7 = Bit::from(b.data != U::<8>::from(0u8));
             let c8 = Bit::from(b.data != U::<8>::from(0xFFu8));
-            let ok_n = (p0 & c0) | (!p0 & ok & (!p7 | c7) & (!p8 | c8));
+            let ok_n = (p0 & c0) | (!p0 & ok & (!p8 | c8));
 
             // Verdict on byte 40 (index 39).
             let src = self.src.get();
@@ -365,7 +364,6 @@ impl
                     | (Bit::from(self.m_b0.get().slice::<4, 4>() == 6u8)
                         & !self.esrc.get().bit(40)
                         & Bit::from(plen != 0u16)
-                        & Bit::from(self.hop.get() != 0u8)
                         & Bit::from(src.slice::<120, 8>() != 0xFFu8)),
                 "emitted IPv6 metadata retain the validated header"
             );
@@ -397,10 +395,6 @@ impl
                 "payload length not 0 (G1)"
             );
             check!(!m_any | !last, "a packet has a byte after the header");
-            check!(
-                !m_any | !Bit::from(self.hop.get() == 0u8),
-                "hop limit not 0 (G3)"
-            );
             check!(
                 !m_any | !Bit::from(src.slice::<120, 8>() == 0xFFu8),
                 "source not multicast (G4)"
@@ -443,10 +437,6 @@ impl
                     | (Bit::from(self.m_b0.get().slice::<4, 4>() == 6u8)
                         & !self.esrc.get().bit(40)),
                 "ok: byte 0 and the group bit were good"
-            );
-            check!(
-                !(ok & Bit::from(pos >= 8)) | !Bit::from(self.hop.get() == 0u8),
-                "ok: hop limit was not 0"
             );
             check!(
                 !(ok & Bit::from(pos >= 9)) | !Bit::from(self.m_s8.get() == 0xFFu8),

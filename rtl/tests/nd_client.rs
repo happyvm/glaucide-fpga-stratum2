@@ -483,11 +483,11 @@ fn na_learning_table() {
     long.extend_from_slice(&[0; 8]);
     let cases: Vec<(&str, Vec<u8>, u128, Option<(u128, u64)>)> = vec![
         ("tlla to gua", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &tlla, GUA)), PEER, Some((PEER, AA_MAC))),
-        ("no tlla: eth src", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &[], GUA)), PEER, Some((PEER, PEER_MAC))),
+        ("no tlla", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0x40, &[], PEER, GUA)), PEER, None),
         ("tlla to ll", eth6(MAC, PEER_LL, LL, 255, &ok_msg(PEER_LL, &tlla, LL)), PEER_LL, Some((PEER_LL, AA_MAC))),
-        ("S=1 R=1 O=0", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0xc0, &[], PEER, GUA)), PEER, Some((PEER, PEER_MAC))),
-        ("SLLA ignored in NA", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &opt(1, AA_MAC), GUA)), PEER, Some((PEER, PEER_MAC))),
-        ("unknown option skipped", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &[9, 1, 0, 0, 0, 0, 0, 0], GUA)), PEER, Some((PEER, PEER_MAC))),
+        ("S=1 R=1 O=0", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0xc0, &tlla, PEER, GUA)), PEER, Some((PEER, AA_MAC))),
+        ("SLLA ignored in NA", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &opt(1, AA_MAC), GUA)), PEER, None),
+        ("unknown option skipped", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &[&[9, 1, 0, 0, 0, 0, 0, 0][..], &tlla].concat(), GUA)), PEER, Some((PEER, AA_MAC))),
         // F5: not solicited.
         ("S=0 O=0", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0, &tlla, PEER, GUA)), PEER, None),
         ("S=0 O=1", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0x20, &tlla, PEER, GUA)), PEER, None),

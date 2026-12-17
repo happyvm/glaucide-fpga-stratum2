@@ -619,32 +619,36 @@ fn rfc5905_s7_3_address_comparison_preserves_all_refid_bits_and_primary_codes() 
 }
 
 #[test]
-fn better_sample_expires_at_exact_dispersion_limit() {
+fn rfc5905_s10_best_sample_expires_at_exact_dispersion_limit_across_the_era() {
     // At one NTP second of age a sample gains exactly 64_425 Q32 units.
-    // Use independent runs because an accepted timestamp stays latched.
-    for (disp, expires) in [(MAXDISP - 64_426, false), (MAXDISP - 64_425, true)] {
-        let best = Smp::new(0, -5 * MS as i64, MS, disp, T0);
-        let backup = Smp::new(0, 3 * MS as i64, 4 * MS, 0, T0 + SEC);
-        let events = [Ev::S(best.clone()), Ev::S(backup.clone())];
-        let actual = run(&events, false, |cycle| cycle > 900);
-        assert_eq!(actual[0].stat.t4, best.t4);
-        assert_eq!(actual[1].stat.reach, 3);
-        assert!(actual[1].stat.valid);
-        if expires {
-            assert_eq!(actual[1].stat.t4, backup.t4);
-            assert_eq!(actual[1].stat.offset, backup.offset);
-            assert_eq!(actual[1].stat.delay, backup.delay);
-            assert_eq!(actual[1].stat.disp, tail(1));
-            assert_eq!(actual[1].stat.jitter, 0);
-        } else {
-            assert_eq!(
-                actual[1].stat,
-                Stat {
-                    reach: 3,
-                    disp: ((MAXDISP - 1) >> 1) + tail(2),
-                    ..actual[0].stat.clone()
-                }
-            );
+    // One timestamp tick earlier the truncated growth is 64_424.
+    let dispersion = MAXDISP - 64_425;
+    for start in [T0, u64::MAX - SEC / 2] {
+        for age in [SEC - 1, SEC, SEC + 1] {
+            let best = Smp::new(0, -5 * MS as i64, MS, dispersion, start);
+            let backup = Smp::new(0, 3 * MS as i64, 4 * MS, 0, start.wrapping_add(age));
+            // Separate runs keep the prior accepted sample identical for every age.
+            let events = [Ev::S(best.clone()), Ev::S(backup.clone())];
+            let actual = run(&events, false, |cycle| cycle > 900);
+            assert_eq!(actual[0].stat.t4, best.t4);
+            assert_eq!(actual[1].stat.reach, 3);
+            assert!(actual[1].stat.valid);
+            if age >= SEC {
+                assert_eq!(actual[1].stat.t4, backup.t4);
+                assert_eq!(actual[1].stat.offset, backup.offset);
+                assert_eq!(actual[1].stat.delay, backup.delay);
+                assert_eq!(actual[1].stat.disp, tail(1));
+                assert_eq!(actual[1].stat.jitter, 0);
+            } else {
+                assert_eq!(
+                    actual[1].stat,
+                    Stat {
+                        reach: 3,
+                        disp: ((MAXDISP - 1) >> 1) + tail(2),
+                        ..actual[0].stat.clone()
+                    }
+                );
+            }
         }
     }
 }

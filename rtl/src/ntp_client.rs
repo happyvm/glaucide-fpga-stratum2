@@ -178,7 +178,7 @@
 //!   `local_ll`; then `PAY`. The request goes out before any payload byte.
 //! * `PAY`: the 48 bytes on `pay4` / `pay6`, one per cycle when the channel
 //!   has room, `last` on byte 47, `err` = 0: byte 0 = 0x23 (LI 0, VN 4,
-//!   mode 3), byte 2 = `poll_log2` (raw, sampled when byte 2 is sent), byte
+//!   mode 3), byte 2 = the configured `poll_log2` or the higher local RATE exponent, byte
 //!   3 = `precision` (sampled when byte 3 is sent), bytes 40..47 = the
 //!   **Origin nonce** (below) big endian, every other byte 0 (Python
 //!   `build_request`).
@@ -749,7 +749,8 @@ impl
             let ival_m = mux(in_burst, U::<17>::from(0x1_FFFFu32), pt_s);
             let pcl = poll_clamp(poll_log2.get());
             let kxw = kx_s.zext::<8>();
-            let ecur = mux(kxw > pcl, kxw, pcl);
+            let backed_off = kxw > pcl;
+            let ecur = mux(backed_off, kxw, pcl);
             // `pt` of slot i from its own `kx`.
             let pe0 = mux(
                 self.kx0.get().zext::<8>() > pcl,
@@ -1018,7 +1019,7 @@ impl
                     U::<8>::from(REQ_B0),
                     mux(
                         Bit::from(k == 2),
-                        poll_log2.get(),
+                        mux(backed_off, kxw, poll_log2.get()),
                         mux(Bit::from(k == 3), precision.get(), U::<8>::from(0u8)),
                     ),
                 ),

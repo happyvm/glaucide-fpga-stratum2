@@ -202,7 +202,63 @@ fn rfc7822_s3_mixed_server_rejects_unsupported_extensions_in_both_profiles() {
     }
 }
 
-fn auth_extension_upstream<C: ConfigSet + 'static>(v6: bool) {
+fn mtu_auth_extension_lengths(v6: bool) -> [usize; 2] {
+    // A total IP length of 1500 includes IP, UDP, 48 NTP header
+    // octets, the extension chain and the 20-octet Key ID and tag.
+    let ip_header = if v6 { 40 } else { 20 };
+    let extensions = 1500 - ip_header - 8 - 48 - 20;
+    [16, extensions - 16]
+}
+
+#[test]
+fn rfc8573_s3_mtu_extended_request_cannot_pollute_the_mixed_mii_server() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const PORT: u16 = 41000;
+    const BASE_NONCE: u64 = 0x7527_9133_1234_5678;
+    for v6 in [false, true] {
+        let header = build_request(6, PREC, BASE_NONCE);
+        let extended = auth_extension_message(&header, 1, CMAC_KEY, &mtu_auth_extension_lengths(v6));
+        let mtu_frame = rfc_request_from_port(v6, PORT, &extended);
+        assert_eq!(mtu_frame.len(), 1514);
+        let plain = build_request(6, PREC, BASE_NONCE + 1);
+        let signed = signed_request(&build_request(6, PREC, BASE_NONCE + 2), 1, CMAC_KEY);
+        let frames = [
+            (mtu_frame.clone(), 12),
+            (rfc_request_from_port(v6, PORT + 1, &plain), 12),
+            (mtu_frame, 12),
+            (rfc_request_from_port(v6, PORT + 2, &signed), 12),
+        ];
+        let mut origins = Vec::new();
+        clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+            &frames,
+            60_000,
+            &[U::from(CMAC_KEY)],
+            |frame, _, _, _| {
+                let eth = body(frame, frame.len() - 4, "MTU AES-CMAC server");
+                let off = if v6 { 62 } else { 42 };
+                let response = &eth[off..];
+                let index = origins.len() + 1;
+                assert!(index <= 2, "unexpected extra reply");
+                let port = PORT + index as u16;
+                assert_eq!(&eth[off - 6..off - 4], &port.to_be_bytes());
+                let origin = be64(&response[24..32]);
+                assert_eq!(origin, BASE_NONCE + index as u64);
+                if index == 1 {
+                    assert_eq!(response.len(), 48);
+                } else {
+                    assert_eq!(response.len(), 68);
+                    assert_eq!(&response[48..52], &1u32.to_be_bytes());
+                    assert_eq!(&response[52..], &cmac48(&response[..48]));
+                }
+                origins.push(origin);
+                (vec![], false)
+            },
+        );
+        assert_eq!(origins, [BASE_NONCE + 1, BASE_NONCE + 2]);
+    }
+}
+
+fn malformed_auth_extension_upstream<C: ConfigSet + 'static>(v6: bool) {
     let mut board = pins::<C, WarpClock<1_000>>();
     let poll = next_upstream_poll(&mut board, v6, 60_000);
     let Kind::Req(_, nonce) = kind(&poll.bytes) else {
@@ -212,14 +268,22 @@ fn auth_extension_upstream<C: ConfigSet + 'static>(v6: bool) {
     let reference = u32::from_be_bytes(*b"GPS\0");
     let good = build_reply(1, reference, nonce, t, t + 1);
     let kiss = build_reply(0, u32::from_be_bytes(*b"DENY"), nonce, 0, 0);
+    let mtu = mtu_auth_extension_lengths(v6);
     for header in [&good, &kiss] {
-        for lengths in [&[16][..], &[28], &[16, 28], &[16, 32], &[64, 124]] {
-            let packet = auth_extension_message(header, CMAC_ID, CMAC_KEY, lengths);
-            board.send(&client_upstream_frame(v6, &packet), 12);
-            assert!(board.run(850).is_empty());
+        for lengths in [&[16][..], &[28], &[16, 28], &[16, 32], &[64, 124], &mtu] {
+            let mut packet = auth_extension_message(header, CMAC_ID, CMAC_KEY, lengths);
+            let tag_start = packet.len() - 16;
+            // Keep the MAC valid while the first field claims more bytes than exist.
+            let overrun = (lengths.iter().sum::<usize>() as u16 + 4).to_be_bytes();
+            packet[50..52].copy_from_slice(&overrun);
+            let tag = cmac_test_message(&packet[..tag_start - 4], CMAC_KEY);
+            packet[tag_start..].copy_from_slice(&tag);
+            let frame = client_upstream_frame(v6, &packet);
+            board.send(&frame, 12);
+            assert!(board.run(850.max(2 * frame.len() as u64 + 400)).is_empty());
             assert!(
                 board.p.out(usize::from(v6)),
-                "extended signed reply closed the poll"
+                "signed malformed extension chain closed the poll"
             );
             assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
         }
@@ -232,9 +296,66 @@ fn auth_extension_upstream<C: ConfigSet + 'static>(v6: bool) {
 }
 
 #[test]
-fn rfc8573_s3_upstream_keeps_poll_open_after_correctly_signed_unsupported_extensions() {
-    auth_extension_upstream::<CmacPeer>(false);
-    auth_extension_upstream::<Signed6>(true);
+fn rfc8573_s3_upstream_keeps_poll_open_after_signed_malformed_extensions() {
+    malformed_auth_extension_upstream::<CmacPeer>(false);
+    malformed_auth_extension_upstream::<Signed6>(true);
+}
+
+fn check_upstream_authenticates_the_complete_extension_chain<C: ConfigSet + 'static>(
+    v6: bool,
+    lengths: &[usize],
+) -> bool {
+    let mut board = pins::<C, WarpClock<1_000>>();
+    let poll = next_upstream_poll(&mut board, v6, 60_000);
+    let Kind::Req(_, nonce) = kind(&poll.bytes) else { unreachable!() };
+    let slot = usize::from(v6);
+    let t2 = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let header = build_reply(1, reference, nonce, t2, t2 + 1);
+    let valid = auth_extension_message(&header, CMAC_ID, CMAC_KEY, lengths);
+    let tag_start = valid.len() - 16;
+
+    let mut bad_first_value = valid.clone();
+    bad_first_value[52] ^= 1;
+    let mut bad_last_value = valid.clone();
+    bad_last_value[tag_start - 5] ^= 1;
+    let mut header_only_mac = valid.clone();
+    header_only_mac[tag_start..].copy_from_slice(&cmac48(&header));
+    let mut wrong_key_id = valid.clone();
+    wrong_key_id[tag_start - 4..tag_start].copy_from_slice(&(CMAC_ID + 1).to_be_bytes());
+    let mut truncated_mac = valid.clone();
+    truncated_mac.pop();
+
+    for packet in [&bad_first_value, &bad_last_value, &header_only_mac, &wrong_key_id, &truncated_mac] {
+        let frame = client_upstream_frame(v6, packet);
+        board.send(&frame, 12);
+        assert!(board.run(10 * frame.len() as u64 + 800).is_empty());
+        assert!(board.p.out(slot), "invalid extended MAC closed the poll, v6={v6}");
+        assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+    }
+    let frame = client_upstream_frame(v6, &valid);
+    board.send(&frame, 12);
+    assert!(board.run(10 * frame.len() as u64 + 800).is_empty());
+    let accepted = !board.p.out(slot);
+    if accepted {
+        check_upstream_sample(&board.p, v6, reference);
+    }
+    accepted
+}
+
+#[test]
+fn rfc8573_s3_upstream_authenticates_the_complete_extension_chain() {
+    // Exercise all four final-block lengths, plus extension chains up to MTU.
+    for lengths in [[16], [20], [24], [28]] {
+        assert!(check_upstream_authenticates_the_complete_extension_chain::<CmacPeer>(false, &lengths));
+        assert!(check_upstream_authenticates_the_complete_extension_chain::<Signed6>(true, &lengths));
+    }
+    assert!(check_upstream_authenticates_the_complete_extension_chain::<CmacPeer>(
+        false, &mtu_auth_extension_lengths(false),
+    ));
+    assert!(check_upstream_authenticates_the_complete_extension_chain::<Signed6>(
+        true, &mtu_auth_extension_lengths(true),
+    ));
 }
 
 fn check_signed_upstream_checksum_complement<C: ConfigSet + 'static>(v6: bool) {
@@ -294,20 +415,21 @@ fn rfc8573_s3_sparse_key_ids_select_the_correct_key_in_both_directions() {
     let mut frames = Vec::new();
     let mut replies = VecDeque::new();
     for v6 in [false, true] {
-        for &id in ids.iter().rev() {
+        for (index, &id) in ids.iter().rev().enumerate() {
             let nonce = 0x7710_0000_0000_0000 + frames.len() as u64;
             let port = 49000 + frames.len() as u16;
             let h = build_request(6, 0xec, nonce);
             let key = keys[id as usize - 1].raw();
             // The high ID bits must participate in validation even though
             // only ten bits participate in the hardware address.
-            let alias = id + 1024;
-            for packet in [
-                signed_request(&h, alias, key),
-                signed_request(&h, id, key ^ 1),
-            ] {
+            let alias_bits = std::iter::once(10).chain((11 + index..32).step_by(ids.len()));
+            for bit in alias_bits {
+                let alias = id + (1 << bit);
+                let packet = signed_request(&h, alias, key);
                 frames.push((rfc_request_from_port(v6, port, &packet), 120));
             }
+            let wrong_key = signed_request(&h, id, key ^ 1);
+            frames.push((rfc_request_from_port(v6, port, &wrong_key), 120));
             frames.push((
                 rfc_request_from_port(v6, port, &signed_request(&h, id, key)),
                 120,
@@ -317,7 +439,7 @@ fn rfc8573_s3_sparse_key_ids_select_the_correct_key_in_both_directions() {
     }
     let seen = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
         &frames,
-        260_000,
+        400_000,
         &keys,
         |frame, _, _, _| {
             let (v6, nonce, port, id, key) = replies.pop_front().expect("unexpected reply");

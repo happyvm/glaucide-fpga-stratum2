@@ -716,6 +716,48 @@ fn rfc5905_s11_2_1_root_distance_rounding_and_saturation_never_revive_a_bad_sour
 }
 
 #[test]
+fn rfc5905_s11_2_1_each_distance_term_can_cross_the_strict_cutoff() {
+    const SECOND: u64 = 1 << 32;
+    const NOW: u64 = 2 * SECOND;
+    const LIMIT: u64 = 3 << 31;
+    const PHI_ONE_SECOND: u64 = 64_425;
+
+    // Root delay is negative: −1 unit of 16.16. The exact combined
+    // distance is initially one 32.32 tick below the FPGA cutoff.
+    let base = Stat {
+        valid: 1,
+        reach: 1,
+        stratum: 1,
+        t4: NOW,
+        delay: SECOND,
+        root_delay: u64::from(u32::MAX),
+        root_disp: 0x2000,
+        jitter: 511,
+        disp: LIMIT - 1 - (SECOND - 65_536) / 2 - (0x2000 << 16) - 511 - 256,
+        ..Stat::default()
+    };
+    let changes = [
+        ("round-trip delay", 1, Stat { delay: SECOND + 2, ..base }),
+        ("local dispersion", 1, Stat { disp: base.disp + 1, ..base }),
+        ("jitter", 1, Stat { jitter: base.jitter + 1, ..base }),
+        ("age", PHI_ONE_SECOND, Stat { t4: NOW - SECOND, ..base }),
+        ("root delay", 32_768, Stat { root_delay: 0, ..base }),
+        ("root dispersion", 65_536, Stat { root_disp: base.root_disp + 1, ..base }),
+    ];
+    for (term, delta, mut at_limit) in changes {
+        let below = Stat { disp: base.disp - (delta - 1), ..base };
+        at_limit.disp -= delta - 1;
+        let above = Stat { disp: at_limit.disp + 1, ..at_limit };
+        let events = [(NOW, below), (NOW, at_limit), (NOW, above), (NOW, base)];
+        let got = drive(1, &events, true, |_| 0, |tick| tick % 47 > 17);
+        assert_eq!((got[0].sel.valid, got[0].sel.root_dist), (1, LIMIT - delta), "{term}");
+        assert_eq!(got[1].sel, Sel::default(), "{term} at the cutoff");
+        assert_eq!(got[2].sel, Sel::default(), "{term} above the cutoff");
+        assert_eq!((got[3].sel.valid, got[3].sel.root_dist), (1, LIMIT - 1), "{term} recovery");
+    }
+}
+
+#[test]
 fn rfc5905_s11_2_1_alarm_and_unreachable_sources_cannot_count_towards_startup() {
     const NOW: u64 = 70 << 32;
     let source = Stat {

@@ -2,7 +2,16 @@
 
 Le profil mixte du serveur natif accepte les requêtes NTP classiques de 48 octets et les requêtes AES-CMAC de 68 octets, en IPv4 et IPv6. Il applique le même limiteur par source aux deux formats. Une requête signée doit porter un identifiant provisionné et un tag valide pour atteindre le limiteur. Le serveur signe la réponse, y compris un éventuel KoD `RATE`, avec la clé de la requête.
 
-Le profil couvre les 48 octets de l’en-tête NTP. Les paquets avec champs d’extension sont hors du profil. Côté client authentifié, configurer explicitement la clé pour que le client exige une réponse signée.
+Le serveur authentifie l’en-tête NTP fixe de 48 octets. Le client FPGA
+à clé partagée accepte en réception des réponses avec des extensions
+de longueur valide et vérifie le tag sur l’en-tête et chaque octet des
+extensions. La requête émise par le client contient l’en-tête et son MAC.
+[RFC 8573 §3](https://www.rfc-editor.org/rfc/rfc8573.html#section-3)
+
+Le client traite un bloc de 16 octets en 40 cycles, soit 0,80 µs à 50 MHz.
+Une réponse sans extension utilise 120 cycles de calcul. À MTU IP de
+1 500 octets, la vérification utilise 3 640 cycles en IPv4 et 3 600
+cycles en IPv6. T4 reste capturé au SFD de réception.
 
 ## Provisionnement
 

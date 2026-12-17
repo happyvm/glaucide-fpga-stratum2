@@ -1,19 +1,28 @@
 // Logical 1Gb/s offered-load test. DefaultClock's simulator tick is 5 ns,
 // so the PHY-facing byte models use 5 byte enables per 8 ticks (8 ns/byte).
 // This validates buffering/service rate, not 125 MHz physical timing or SFD calibration.
+mod wire_extension_tails {
+    include!("ntp_extension_tails.rs");
+}
+
 clock!(GigaRx, 1, 0);
 clock!(GigaTx, 1, 0);
 #[derive(Default)]
-struct GigaCfg<const LIMITED: bool, const POLLING: bool = false, const GLOBAL: bool = true>;
-impl<const LIMITED: bool, const POLLING: bool, const GLOBAL: bool> ConfigSet
-    for GigaCfg<LIMITED, POLLING, GLOBAL>
+struct GigaCfg<
+    const LIMITED: bool,
+    const POLLING: bool = false,
+    const GLOBAL: bool = true,
+    const MAC_ADDRESS: u64 = { Test::LOCAL_MAC },
+>;
+impl<const LIMITED: bool, const POLLING: bool, const GLOBAL: bool, const MAC_ADDRESS: u64>
+    ConfigSet for GigaCfg<LIMITED, POLLING, GLOBAL, MAC_ADDRESS>
 {
-    const LOCAL_MAC: u64 = Test::LOCAL_MAC;
+    const LOCAL_MAC: u64 = MAC_ADDRESS;
     const LOCAL_IP4: u32 = Test::LOCAL_IP4;
     const GATEWAY_IP4: u32 = Test::GATEWAY_IP4;
     const NETMASK4: u32 = Test::NETMASK4;
     const GATEWAY_IP6: u128 = Test::GATEWAY_IP6;
-    const LOCAL_GUA: u128 = Test::LOCAL_GUA;
+    const LOCAL_GUA: u128 = (Test::LOCAL_GUA & !0x00ff_ffff) | (MAC_ADDRESS as u128 & 0x00ff_ffff);
     const GUA_ENABLED: bool = GLOBAL && Test::GUA_ENABLED;
     const UPSTREAM: [(bool, u128, bool); 4] = if POLLING {
         CliCfg::UPSTREAM
@@ -528,6 +537,27 @@ fn giga_expect_reply_ids(requests: &[Vec<u8>], frames: Vec<Vec<u8>>, expected: V
 }
 
 #[test]
+fn rfc7822_s3_gigabit_server_recovers_after_each_malformed_unsigned_tail() {
+    let cases = wire_extension_tails::cases();
+    let mut requests = giga_requests(&[false, false, true, true], cases.len() * 4);
+    let mut expected = Vec::new();
+    for (case, (_, tail)) in cases.iter().enumerate() {
+        for family in 0..2 {
+            let extended = 4 * case + 2 * family;
+            giga_add_payload(&mut requests[extended], tail);
+            if wire_extension_tails::valid(tail) {
+                expected.push(extended);
+            }
+            // Follow every extended request with an ordinary one in the
+            // same family, without resetting or draining the receive path.
+            expected.push(extended + 1);
+        }
+    }
+    let frames = requests.iter().map(|request| with_fcs(request)).collect();
+    giga_expect_reply_ids(&requests, frames, expected);
+}
+
+#[test]
 fn gigabit_ntp_payload_tails_and_ethernet_padding() {
     // Cover every byte lane in the final word, plus a full-size IP packet.
     // Ethernet padding is outside both declared lengths and the UDP checksum.
@@ -746,6 +776,66 @@ fn gigabit_duplicate_address_detection_uses_unsolicited_multicast_reply() {
     giga_check_mixed_replies(&requests, replies, expected);
 }
 
+fn check_ethernet_link_local_service<const MAC_ADDRESS: u64>(address: u128) {
+    // The alternate address keeps the same solicited-node group but uses
+    // the opposite U/L bit. The IPv6 destination must still match in full.
+    let alternate = address ^ (1u128 << 57);
+    let requests: Vec<_> = [alternate, address, alternate, address]
+        .into_iter()
+        .enumerate()
+        .map(|(index, dst)| {
+            let payload = build_request(6, PREC, GIGA_ORIGIN + index as u64);
+            udp6_frame(MAC_ADDRESS, UP6_MAC, UP6, dst, 40000, 123, &payload)
+        })
+        .collect();
+    let frames = requests.iter().map(|request| with_fcs(request));
+    let replies = run_giga::<GigaCfg<false, false, false, MAC_ADDRESS>, DisciplinedClock>(frames);
+    giga_check_reply_ids(&requests, &replies, vec![1, 3]);
+}
+
+#[test]
+fn rfc2464_s5_modified_eui64_is_the_link_local_ntp_destination() {
+    check_ethernet_link_local_service::<0x00_11_22_33_44_55>(
+        0xfe80_0000_0000_0000_0211_22ff_fe33_4455,
+    );
+    check_ethernet_link_local_service::<0x02_11_22_33_44_55>(
+        0xfe80_0000_0000_0000_0011_22ff_fe33_4455,
+    );
+}
+
+#[test]
+fn rfc4862_s5_4_3_duplicate_address_probe_matches_the_full_configured_address() {
+    const ALL_NODES: u128 = 0xff02_0000_0000_0000_0000_0000_0000_0001;
+    const ALL_NODES_MAC: u64 = 0x3333_0000_0001;
+    let global = Test::LOCAL_GUA;
+    let foreign = global ^ (1u128 << 40);
+    assert_eq!(sn_addr(foreign), sn_addr(LL));
+    assert_eq!(giga_solicited_mac(foreign), giga_solicited_mac(LL));
+    let targets = [foreign, global, LL, foreign, LL, global];
+    let requests: Vec<_> = (0..targets.len())
+        .map(|index| {
+            let payload = build_request(6, PREC, GIGA_ORIGIN + index as u64);
+            udp6_frame(MAC, UP6_MAC, UP6, LL, 40000, 123, &payload)
+        })
+        .collect();
+    let mut frames = Vec::new();
+    for (target, ordinary) in targets.into_iter().zip(&requests) {
+        let probe = giga_ns(target, 0, sn_addr(target), giga_solicited_mac(target), &[]);
+        frames.extend([with_fcs(&probe), with_fcs(ordinary)]);
+    }
+
+    let link_reply = giga_na(LL, ALL_NODES, ALL_NODES_MAC, false);
+    let global_reply = giga_na(global, ALL_NODES, ALL_NODES_MAC, false);
+    let enabled = run_giga::<GigaCfg<false>, DisciplinedClock>(frames.clone());
+    giga_check_mixed_replies(
+        &requests,
+        enabled,
+        vec![link_reply.clone(), global_reply.clone(), link_reply.clone(), global_reply],
+    );
+    let disabled = run_giga::<GigaCfg<false, false, false>, DisciplinedClock>(frames);
+    giga_check_mixed_replies(&requests, disabled, vec![link_reply.clone(), link_reply]);
+}
+
 #[test]
 fn gigabit_ndp_option_rejections_recover_before_the_next_solicitation() {
     let mut slla = vec![1, 1];
@@ -816,6 +906,81 @@ fn giga_echo_pair(v6: bool, len: usize, seq: u16) -> (Vec<u8>, Vec<u8>) {
         }
     };
     (make(false), make(true))
+}
+
+#[test]
+#[ignore = "the native IPv6 receive path does not generate ICMPv6 Port Unreachable"]
+fn rfc4443_s3_1_closed_ipv6_udp_port_returns_port_unreachable() {
+    const IPV6_MIN_MTU: usize = 1280;
+    const MAX_QUOTE: usize = IPV6_MIN_MTU - 40 - 8;
+    const GLOBAL_PEER: u128 = 0x2001_0db8_0001_0000_0000_0000_0000_0035;
+    let observed = [
+        (UP6, LL, 0),                       // UDP header with no application data
+        (UP6, LL, 48),                      // Complete invocation fits in the quote
+        (GLOBAL_PEER, Test::LOCAL_GUA, 1400), // The IPv6 minimum MTU limits the quote
+    ].map(|(remote, local, payload_len)| {
+        let requests = giga_requests(&[true], 1);
+        let payload: Vec<_> = (0..payload_len).map(|i| (37 * i + i / 256) as u8).collect();
+        let mut closed_port = udp6_frame(MAC, UP6_MAC, remote, local, 53535, 124, &payload);
+        // Preserve the actual invoking header, including these mutable fields.
+        closed_port[14..18].copy_from_slice(&0x6ab1_2345u32.to_be_bytes());
+        closed_port[21] = 17;
+
+        let frames = [with_fcs(&closed_port), with_fcs(&requests[0])];
+        let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+        let (ntp, errors): (Vec<_>, Vec<_>) = replies
+            .into_iter()
+            .partition(|(frame, _)| matches!(kind(frame), Kind::Reply(..)));
+        giga_check_reply_ids(&requests, &ntp, vec![0]);
+
+        if let [(frame, _)] = errors.as_slice() {
+            let quote = &closed_port[14..closed_port.len().min(14 + MAX_QUOTE)];
+            let reply = body(frame, 54 + 8 + quote.len(), "ICMPv6 Port Unreachable");
+            assert_eq!(&reply[..6], &mac6(UP6_MAC));
+            assert_eq!(&reply[12..14], &0x86ddu16.to_be_bytes());
+            assert_eq!(&reply[18..20], &((8 + quote.len()) as u16).to_be_bytes());
+            assert_eq!(reply[20], 58);
+            assert_eq!(&reply[22..38], &local.to_be_bytes());
+            assert_eq!(&reply[38..54], &remote.to_be_bytes());
+            assert_eq!(&reply[54..56], &[1, 4]);
+            assert_eq!(&reply[58..62], &[0; 4]);
+            assert_eq!(&reply[62..], quote);
+            assert_eq!(fold(sum16(pseudo6(local, remote, 58, 8 + quote.len()), &reply[54..])), 0xffff);
+        }
+        errors.len()
+    });
+    assert_eq!(observed, [1, 1, 1], "ICMPv6 Port Unreachable reply count by UDP payload size");
+}
+
+#[test]
+fn rfc4443_s4_2_echo_reply_matches_the_address_and_data_while_serving_ntp() {
+    const GLOBAL_PEER: u128 = 0x2001_0db8_0001_0000_0000_0000_0000_0035;
+    const ROUTER_MAC: u64 = 0x0200_0000_0042;
+    let lengths = [0, 1, 2, 3, 7, 31, 64, 127];
+    let requests = giga_requests(&[false, true], lengths.len());
+    let mut frames = Vec::new();
+    let mut expected = Vec::new();
+    for (id, (length, ntp)) in lengths.into_iter().zip(&requests).enumerate() {
+        let (local, remote, sender_mac) = if id % 2 == 0 {
+            (LL, UP6, UP6_MAC)
+        } else {
+            (Test::LOCAL_GUA, GLOBAL_PEER, ROUTER_MAC)
+        };
+        let mut message = vec![128, 0, 0, 0, 0x52, 0x12, 0, id as u8];
+        message.extend((0..length).map(|byte| (byte * 73 + id) as u8));
+        let mut invalid_code = message.clone();
+        invalid_code[1] = 1;
+        let invalid = icmp6_frame(MAC, sender_mac, remote, local, invalid_code);
+        let query = icmp6_frame(MAC, sender_mac, remote, local, message.clone());
+        frames.extend([with_fcs(&invalid), with_fcs(ntp), with_fcs(&query)]);
+
+        message[0] = 129;
+        let mut reply = icmp6_frame(sender_mac, MAC, local, remote, message);
+        reply[21] = 64;
+        expected.push(reply);
+    }
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    giga_check_mixed_replies(&requests, replies, expected);
 }
 
 fn giga_echo_cases() -> [(bool, usize); 12] {
@@ -906,6 +1071,384 @@ fn gigabit_ip_header_rejections_preserve_the_next_request() {
 }
 
 #[test]
+fn rfc791_s3_1_only_ipv4_udp_protocol_dispatches_ntp() {
+    const UDP: u8 = 17;
+    let requests = giga_requests(&[false], 256);
+    let mut frames = Vec::new();
+    for (request, protocol) in requests.iter().zip(0..=u8::MAX) {
+        let mut wire = request.clone();
+        assert_eq!(wire[23], UDP);
+        wire[23] = protocol;
+        wire[24..26].fill(0);
+        let checksum = !fold(sum16(0, &wire[14..34]));
+        wire[24..26].copy_from_slice(&checksum.to_be_bytes());
+        frames.push(with_fcs(&wire));
+    }
+    giga_expect_reply_ids(&requests, frames, vec![usize::from(UDP)]);
+}
+
+#[test]
+fn rfc791_s3_1_ipv4_ihl_below_five_or_wrong_version_cannot_dispatch_ntp() {
+    let invalid_first_bytes = [0x05, 0x35, 0x55, 0x65, 0xf5, 0x40, 0x41, 0x42, 0x43, 0x44];
+    let requests = giga_requests(&[false], invalid_first_bytes.len() * 2);
+    let mut frames = Vec::new();
+    for (&first_byte, pair) in invalid_first_bytes.iter().zip(requests.chunks_exact(2)) {
+        let mut wire = pair[0].clone();
+        assert_eq!(wire[14], 0x45);
+        wire[14] = first_byte;
+        wire[24..26].fill(0);
+        let checksum = !fold(sum16(0, &wire[14..34]));
+        wire[24..26].copy_from_slice(&checksum.to_be_bytes());
+        frames.push(with_fcs(&wire));
+        frames.push(with_fcs(&pair[1]));
+    }
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn rfc2474_s3_ipv4_dscp_preserves_ntp_delivery() {
+    let requests = giga_requests(&[false], 64);
+    let frames = requests.iter().zip(0u8..64).map(|(request, dscp)| {
+        let mut wire = request.clone();
+        wire[15] = dscp << 2;
+        wire[24..26].fill(0);
+        let checksum = !fold(sum16(0, &wire[14..34]));
+        wire[24..26].copy_from_slice(&checksum.to_be_bytes());
+        with_fcs(&wire)
+    }).collect();
+    giga_expect_reply_ids(&requests, frames, (0..requests.len()).collect());
+}
+
+#[test]
+fn rfc3168_s17_ipv4_congestion_mark_requires_an_updated_header_checksum() {
+    let requests = giga_requests(&[false], 6);
+    let mut frames = Vec::new();
+    for (group, ect) in requests.chunks_exact(3).zip([1u8, 2]) {
+        for (index, request) in group.iter().enumerate() {
+            let mut wire = request.clone();
+            wire[15] = (46 << 2) | ect;
+            wire[24..26].fill(0);
+            let checksum = !fold(sum16(0, &wire[14..34]));
+            wire[24..26].copy_from_slice(&checksum.to_be_bytes());
+
+            if index != 0 {
+                wire[15] |= 3;
+                if index == 2 {
+                    wire[24..26].fill(0);
+                    let marked_checksum = !fold(sum16(0, &wire[14..34]));
+                    wire[24..26].copy_from_slice(&marked_checksum.to_be_bytes());
+                }
+            }
+            frames.push(with_fcs(&wire));
+        }
+    }
+    giga_expect_reply_ids(&requests, frames, vec![0, 2, 3, 5]);
+}
+
+#[test]
+fn rfc6864_s4_1_atomic_ipv4_identification_does_not_deduplicate_ntp_requests() {
+    let ids = [0u16, 0x1234, u16::MAX];
+    let requests = giga_requests(&[false], ids.len() * 4);
+    let mut frames = Vec::new();
+    for (&ip_id, group) in ids.iter().zip(requests.chunks_exact(4)) {
+        for (index, request) in group.iter().enumerate() {
+            let mut wire = request.clone();
+            let fragment_field = if index == 1 { 0x2000u16 } else { 0x4000 };
+            if index == 1 {
+                // Leave an incomplete, non-atomic datagram with the same IPv4 ID.
+                let fragment_payload_len = 16;
+                wire.truncate(34 + fragment_payload_len);
+                let ip_len = (wire.len() - 14) as u16;
+                wire[16..18].copy_from_slice(&ip_len.to_be_bytes());
+            }
+            wire[18..20].copy_from_slice(&ip_id.to_be_bytes());
+            wire[20..22].copy_from_slice(&fragment_field.to_be_bytes());
+            wire[24..26].fill(0);
+            let checksum = !fold(sum16(0, &wire[14..34]));
+            wire[24..26].copy_from_slice(&checksum.to_be_bytes());
+            wire.resize(wire.len().max(60), 0);
+            frames.push(with_fcs(&wire));
+        }
+    }
+    let expected = (0..requests.len()).filter(|id| id % 4 != 1).collect();
+    giga_expect_reply_ids(&requests, frames, expected);
+}
+
+#[test]
+fn rfc894_frame_format_ipv4_ntp_requires_the_ipv4_ethertype() {
+    let ether_types = [0x0000u16, 76, 0x0806, 0x86dd, 0x88b5];
+    let requests = giga_requests(&[false], ether_types.len() * 2);
+    let mut frames = Vec::new();
+    for (&ether_type, pair) in ether_types.iter().zip(requests.chunks_exact(2)) {
+        let mut wrong_type = pair[0].clone();
+        assert_eq!(&wrong_type[12..14], &0x0800u16.to_be_bytes());
+        assert_eq!(wrong_type.len() - 14, 76);
+        wrong_type[12..14].copy_from_slice(&ether_type.to_be_bytes());
+        frames.push(with_fcs(&wrong_type));
+        frames.push(with_fcs(&pair[1]));
+    }
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn rfc1624_s5_ipv4_zero_header_checksum_after_ttl_update_preserves_ntp_delivery() {
+    // At each starting TTL, interleave a datagram carrying the stale
+    // checksum with both zero representations at the correct TTL.
+    let requests = giga_requests(&[false], 9);
+    let mut frames = Vec::new();
+    let mut expected = Vec::new();
+    for (group, ttl) in [2u8, 64, 255].into_iter().enumerate() {
+        for case in 0..3 {
+            let index = group * 3 + case;
+            let mut frame = requests[index].clone();
+            frame[22] = ttl - 1;
+            frame[18..20].fill(0);
+            frame[24..26].fill(0);
+            // Choose Identification so the reference recomputation after
+            // the decrement ends at one's-complement negative zero.
+            let identification = !fold(sum16(0, &frame[14..34]));
+            frame[18..20].copy_from_slice(&identification.to_be_bytes());
+            assert_eq!(fold(sum16(0, &frame[14..34])), u16::MAX);
+
+            let new_word = u16::from_be_bytes([frame[22], frame[23]]);
+            frame[22] = ttl;
+            let old_word = u16::from_be_bytes([frame[22], frame[23]]);
+            let old = !fold(sum16(0, &frame[14..34]));
+            assert_ne!(old, 0);
+            let updated = !fold(u32::from(!old) + u32::from(!old_word) + u32::from(new_word));
+            assert_eq!(updated, 0);
+            frame[22] = ttl - 1;
+            let wire = [old, updated, u16::MAX][case];
+            frame[24..26].copy_from_slice(&wire.to_be_bytes());
+            assert_eq!(fold(sum16(0, &frame[14..34])) == u16::MAX, case != 0);
+            frames.push(with_fcs(&frame));
+            if case != 0 { expected.push(index); }
+        }
+    }
+    giga_expect_reply_ids(&requests, frames, expected);
+}
+
+#[test]
+fn rfc2464_s3_ipv6_ntp_requires_the_ipv6_ethertype() {
+    let ether_types = [0x0000u16, 96, 0x0800, 0x0806, 0x88b5];
+    let requests = giga_requests(&[true], ether_types.len() * 2);
+    let mut frames = Vec::new();
+    for (&ether_type, pair) in ether_types.iter().zip(requests.chunks_exact(2)) {
+        let mut wrong_type = pair[0].clone();
+        assert_eq!(&wrong_type[12..14], &0x86ddu16.to_be_bytes());
+        assert_eq!(wrong_type.len() - 14, 96);
+        wrong_type[12..14].copy_from_slice(&ether_type.to_be_bytes());
+        frames.push(with_fcs(&wrong_type));
+        frames.push(with_fcs(&pair[1]));
+    }
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn rfc8200_s3_ipv6_payload_length_must_cover_the_complete_udp_datagram() {
+    let invalid_lengths = [0u16, 7, 8, 55, 57, 1500, u16::MAX];
+    let requests = giga_requests(&[true], invalid_lengths.len() * 2);
+    let mut frames = Vec::new();
+    for (&length, pair) in invalid_lengths.iter().zip(requests.chunks_exact(2)) {
+        let mut wrong_length = pair[0].clone();
+        assert_eq!(&wrong_length[18..20], &56u16.to_be_bytes());
+        wrong_length[18..20].copy_from_slice(&length.to_be_bytes());
+        frames.push(with_fcs(&wrong_length));
+        frames.push(with_fcs(&pair[1]));
+    }
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn rfc8200_s4_7_no_next_header_does_not_dispatch_bytes_as_ntp() {
+    let requests = giga_requests(&[true], 6);
+    let mut frames = Vec::new();
+    for (id, request) in requests.iter().enumerate() {
+        let mut frame = request.clone();
+        if id % 2 == 0 {
+            // The bytes after the IPv6 header look like a complete valid
+            // UDP packet, but Next Header declares no upper-layer protocol.
+            frame[20] = 59;
+        }
+        frames.push(with_fcs(&frame));
+    }
+    giga_expect_reply_ids(&requests, frames, vec![1, 3, 5]);
+}
+
+fn giga_ipv4_with_options(request: &[u8], options: &[u8]) -> Vec<u8> {
+    const IPV4: usize = 14;
+    const UDP: usize = 34;
+    assert!(!options.is_empty() && options.len() <= 40 && options.len() % 4 == 0);
+    let mut frame = request.to_vec();
+    let ihl = 5 + options.len() / 4;
+    frame.splice(UDP..UDP, options.iter().copied());
+    frame[IPV4] = 0x40 | ihl as u8;
+    let total_length = (frame.len() - IPV4) as u16;
+    frame[16..18].copy_from_slice(&total_length.to_be_bytes());
+    frame[24..26].fill(0);
+    let checksum = !fold(sum16(0, &frame[IPV4..IPV4 + ihl * 4]));
+    frame[24..26].copy_from_slice(&checksum.to_be_bytes());
+    frame
+}
+
+#[test]
+fn rfc1122_s3_2_1_8_ipv4_nop_options_preserve_ntp_udp_delivery() {
+    let requests = giga_requests(&[false], 20);
+    let frames = requests
+        .iter()
+        .enumerate()
+        .map(|(id, request)| {
+            if id % 2 == 0 {
+                let mut options = vec![1; (1 + id / 2) * 4];
+                *options.last_mut().unwrap() = 0;
+                with_fcs(&giga_ipv4_with_options(request, &options))
+            } else {
+                with_fcs(request)
+            }
+        })
+        .collect();
+    giga_expect_reply_ids(&requests, frames, (0..requests.len()).collect());
+}
+
+#[test]
+fn rfc1122_s3_2_1_8_ipv4_option_chain_checks_length_padding_and_checksum() {
+    let good = [1, 1, 1, 30, 3, 0xab, 0, 0];
+    let cases: [(&[u8], bool, bool); 8] = [
+        (&good, false, true),
+        (&[30, 2, 1, 1], false, true),
+        (&[30, 0, 0, 0], false, false),
+        (&[30, 1, 0, 0], false, false),
+        (&[1, 1, 1, 30, 6, 0xbb, 0, 0], false, false),
+        (&[0, 1, 0, 0], false, false),
+        (&[131, 3, 4, 0], false, false),
+        (&good, true, false),
+    ];
+    let requests = giga_requests(&[false], cases.len() * 2);
+    let mut frames = Vec::new();
+    let mut expected = Vec::new();
+    for (index, ((options, bad_checksum, accepted), pair)) in
+        cases.into_iter().zip(requests.chunks_exact(2)).enumerate()
+    {
+        let mut frame = giga_ipv4_with_options(&pair[0], options);
+        if bad_checksum {
+            frame[24] ^= 1;
+        }
+        frames.push(with_fcs(&frame));
+        frames.push(with_fcs(&pair[1]));
+        if accepted {
+            expected.push(2 * index);
+        }
+        expected.push(2 * index + 1);
+    }
+    giga_expect_reply_ids(&requests, frames, expected);
+}
+
+#[test]
+fn rfc6437_s2_ipv6_flow_labels_and_traffic_classes_preserve_ntp_udp_delivery() {
+    let labels: Vec<u32> = [0, 0x000f_ffff]
+        .into_iter()
+        .chain((0..20).map(|bit| 1 << bit))
+        .collect();
+    let requests = giga_requests(&[true], 256);
+    let frames = requests
+        .iter()
+        .enumerate()
+        .map(|(class, request)| {
+            let flow_label = labels[class % labels.len()];
+            let mut frame = request.clone();
+            let header = (6 << 28) | ((class as u32) << 20) | flow_label;
+            frame[14..18].copy_from_slice(&header.to_be_bytes());
+            // Neither field contributes to the IPv6 UDP pseudo-header.
+            with_fcs(&frame)
+        })
+        .collect();
+    giga_expect_reply_ids(&requests, frames, (0..256).collect());
+}
+
+#[test]
+fn rfc8200_s3_local_ipv6_destination_processes_zero_hop_limit() {
+    let mut requests = giga_requests(&[true], 5);
+    for (request, (dst, hop_limit)) in requests.iter_mut().zip([
+        (LL, 1),
+        (LL, 0),
+        (Test::LOCAL_GUA, 0),
+        (LL ^ 0x40, 0),
+        (LL, u8::MAX),
+    ]) {
+        request[21] = hop_limit;
+        request[38..54].copy_from_slice(&dst.to_be_bytes());
+        giga_set_udp_checksum(request);
+    }
+    let frames = requests.iter().map(|request| with_fcs(request)).collect();
+    giga_expect_reply_ids(&requests, frames, vec![0, 1, 2, 4]);
+}
+
+fn giga_ipv6_fragment(request: &[u8], offset: usize, end: usize, more: bool) -> Vec<u8> {
+    const UDP: usize = 54;
+    const IDENTIFICATION: u32 = 0x1234_5678;
+    assert_eq!(offset % 8, 0);
+    let data = &request[UDP + offset..UDP + end];
+    assert!(!more || data.len() % 8 == 0);
+    let length = u16::try_from(8 + data.len()).unwrap();
+    let fragment = u16::try_from(offset).unwrap() | u16::from(more);
+    let mut frame = request[..UDP].to_vec();
+    frame[18..20].copy_from_slice(&length.to_be_bytes());
+    frame[20] = 44;
+    frame.extend_from_slice(&[17, 0]);
+    frame.extend_from_slice(&fragment.to_be_bytes());
+    frame.extend_from_slice(&IDENTIFICATION.to_be_bytes());
+    frame.extend_from_slice(data);
+    with_fcs(&frame)
+}
+
+fn giga_ipv6_fragment_replies() -> Vec<usize> {
+    // All fragments share the same source, destination and identification.
+    // The first and last fragments leave an unreassembled interval.
+    let requests = giga_requests(&[true], 3);
+    let frames = [
+        giga_ipv6_fragment(&requests[0], 0, 16, true),
+        giga_ipv6_fragment(&requests[1], 0, requests[1].len() - 54, false),
+        giga_ipv6_fragment(&requests[0], 32, requests[0].len() - 54, false),
+        with_fcs(&requests[2]),
+    ];
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    replies.iter().map(|(frame, _)| giga_reply(frame, &requests).0).collect()
+}
+
+#[test]
+fn rfc8200_s4_5_incomplete_ipv6_packet_leaves_next_udp_request_intact() {
+    // Permit a future implementation to deliver the independent atomic
+    // fragment while requiring the plain packet and excluding the partial one.
+    let mut ids = giga_ipv6_fragment_replies();
+    ids.retain(|&id| id != 1);
+    assert_eq!(ids, [2]);
+}
+
+#[test]
+fn rfc6946_s4_ipv6_atomic_fragment_is_delivered_independently() {
+    assert_eq!(giga_ipv6_fragment_replies(), [1, 2]);
+}
+
+#[test]
+fn rfc8200_s4_5_atomic_udp_requires_a_complete_fragment_header_and_udp_payload() {
+    let requests = giga_requests(&[true], 8);
+    let mut frames = Vec::new();
+    for (id, request) in requests.iter().enumerate() {
+        let atomic = giga_ipv6_fragment(request, 0, request.len() - 54, false);
+        let mut wire = atomic[..atomic.len() - 4].to_vec();
+        match id {
+            0 => wire.truncate(62), // no UDP payload after the Fragment header
+            2 => wire.truncate(61), // partial Identification word
+            4 => wire[54] = 59,     // no next header
+            6 => wire[19] = 8,      // declared IPv6 payload ends at the Fragment header
+            _ => {}
+        }
+        frames.push(with_fcs(&wire));
+    }
+    giga_expect_reply_ids(&requests, frames, vec![1, 3, 5, 7]);
+}
+
+#[test]
 fn gigabit_matches_ntp_replies_to_each_link_local_global_and_routed_request() {
     let mut requests = Vec::new();
     for id in 0..96u64 {
@@ -979,6 +1522,42 @@ fn gigabit_rejects_non_unicast_and_local_ip_sources() {
     }
     let frames = requests.iter().map(|q| with_fcs(q)).collect();
     giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn rfc4291_s2_7_no_ipv6_multicast_scope_or_flags_are_valid_as_a_udp_source() {
+    // The full flags/scope byte must be irrelevant to the source prohibition.
+    // Interleave valid unicast requests to both addresses configured on the FPGA.
+    let mut requests = Vec::new();
+    for flags_scope in 0..=u8::MAX {
+        let dst = if flags_scope % 2 == 0 { LL } else { Test::LOCAL_GUA };
+        let multicast = (u128::from(0xff00 | u16::from(flags_scope)) << 112) | 1;
+        for src in [multicast, UP6] {
+            let payload = build_request(6, PREC, GIGA_ORIGIN + requests.len() as u64);
+            requests.push(udp6_frame(MAC, UP6_MAC, src, dst, 40000, 123, &payload));
+        }
+    }
+    let frames = requests.iter().map(|q| with_fcs(q)).collect();
+    giga_expect_reply_ids(&requests, frames, (1..requests.len()).step_by(2).collect());
+}
+
+#[test]
+fn rfc4291_s2_5_special_ipv6_addresses_are_not_local_ntp_destinations() {
+    let foreign = [
+        0,
+        1,
+        0x0000_0000_0000_0000_0000_ffff_c000_0202,
+        sn_addr(LL),
+    ];
+    let mut requests = Vec::new();
+    for address in foreign {
+        for dst in [address, LL, Test::LOCAL_GUA] {
+            let payload = build_request(6, PREC, GIGA_ORIGIN + requests.len() as u64);
+            requests.push(udp6_frame(MAC, UP6_MAC, UP6, dst, 40001, 123, &payload));
+        }
+    }
+    let frames = requests.iter().map(|q| with_fcs(q)).collect();
+    giga_expect_reply_ids(&requests, frames, (0..requests.len()).filter(|id| id % 3 != 0).collect());
 }
 
 #[test]

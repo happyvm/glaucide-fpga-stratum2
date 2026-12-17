@@ -23,7 +23,8 @@ fn xleave_separate_client_sets_at_minimum_mii_gap() {
         let p = if i < n { h } else { signed_request(&h, id as u32 + 1, keys[id].raw()) };
         (udp4_frame(MAC, UP4_MAC, src, IP4, port, 123, &p), 24)
     };
-    let wave: Vec<_> = (0..wave_len).map(|i| request(i, 0)).collect();
+    let mut wave: Vec<_> = (0..wave_len).map(|i| request(i, 0)).collect();
+    wave[0].1 += XLEAVE_RX_INIT_GAP;
     let mut next = Vec::new();
     let mut first = vec![0; wave_len];
     let mut count = 0;
@@ -103,7 +104,7 @@ fn xleave_authentication_and_family_are_part_of_the_identity() {
     };
     let mut seen: Vec<(u64, u64)> = Vec::new();
     clocks_with_keys::<Rx40a, Tx40a, Mixed, DisciplinedClock>(
-        &[request(0, &[])], 110_000, &keys, |frame, sfd, _, _| {
+        &[after_xleave_cache_init(request(0, &[]))], 110_000, &keys, |frame, sfd, _, _| {
             let i = seen.len();
             let (v6, id, prior, hit) = steps[i];
             let eth = body(frame, frame.len() - 4, "xleave identity");

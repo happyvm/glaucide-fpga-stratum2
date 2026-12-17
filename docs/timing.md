@@ -1,5 +1,23 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Extensions AES-CMAC côté client amont, 17 décembre 2026
+
+Vivado 2026.1 a routé le profil Arty A7-100T avec authentification du
+client amont en IPv4 et IPv6, UART de diagnostic et 1 024 clés de test
+côté serveur. Le script applique 50 ps d’incertitude de hold sur chacune
+des trois horloges MMCM avant le placement.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,495 ns | +39 ps |
+| Réseau, 50 MHz | +2,104 ns | +28 ps |
+| Synchronisation, 25 MHz | +16,726 ns | +20 ps |
+| Ensemble du design, traversées incluses | +1,090 ns | +10 ps |
+
+Le design utilise 39 565 LUT (62,41 %), 54,5 tuiles BRAM (40,37 %) et
+4 DSP. Le tampon des blocs reçus par le client occupe deux RAMB36.
+Vivado a routé les 72 735 nets sans erreur.
+
 ## Date de référence et rafale ICMP, 16 décembre 2026
 
 Vivado 2026.1 a routé deux générations TxHDL pour l'Arty A7-100T. La référence utilise le profil français avec 1 024 clés synthétiques et sans UART. L'image de carte reprend les 1 024 clés du banc et les compteurs UART `--load-test`. Les deux mesures intègrent 50 ps d'incertitude de hold sur les trois horloges MMCM.
@@ -14,6 +32,19 @@ Vivado 2026.1 a routé deux générations TxHDL pour l'Arty A7-100T. La référe
 L'image de carte utilise 37 767 LUT, 43 028 bascules, 52,5 blocs RAM de 36 Kib équivalents et 4 DSP. Les 70 965 connexions sont routées sans erreur. Aucun point interne ne reste sans contrainte. Les avertissements DRC concernent la configuration de tension et les étages de pipeline DSP. Les rapports CDC ne relèvent aucune traversée classée dangereuse ou inconnue. La différence de profil et de clés entre les images intervient aussi dans les résultats de routage.
 
 La FIFO RX du cœur à horloges séparées passe de 512 à 2 048 mots. Sur la rafale comprise dans l'audit, les 12 pings valides et les 12 requêtes NTP reçoivent une réponse en simulation. Le pic atteint 1 762 mots, les 16 crédits RX sont récupérés et l'écart maximal entre l'espacement des T2 et celui des trames vaut 6,07 ns. Le chemin ICMP à un octet par cycle fixe toujours le débit soutenu.
+
+### Coût du changement de profondeur RX
+
+Sur le profil à quatre amonts, avec 1 024 clés de banc et les compteurs UART dans les deux images, la comparaison des points de contrôle routés `boot_fix` et `vivado_board_20261216` donne les valeurs suivantes.
+
+| Ressource | Avant | Après | Écart global |
+|---|---:|---:|---:|
+| LUT | 37 793 | 37 767 | −26 |
+| Bascules | 42 625 | 43 028 | +403 |
+| BRAM équivalentes de 36 Kib | 51 | 52,5 | +1,5 |
+| DSP | 4 | 4 | 0 |
+
+L'extraction Vivado de la hiérarchie routée `u_top/core/rx_path/data` donne 37 → 28 LUT, 79 → 108 bascules et 1 → 2,5 BRAM équivalentes de 36 Kib. Le surcoût de 1,5 BRAM équivalente représente 1,11 point d'occupation du FPGA et correspond à tout l'écart de BRAM relevé au niveau de la carte. La rafale occupe 1 762 des 2 048 mots. Les écarts globaux de LUT et de bascules incluent les autres modifications RTL ainsi que les effets du placement.
 
 L'image a été chargée en mémoire volatile par JTAG sur l'Arty. Le serveur a retrouvé la strate 2 avec LI 0 et le RefID `82.65.124.136`. Les douze échanges NTP de contrôle passent en IPv4 et IPv6, dont six en mode entrelacé. Ils couvrent le profil en clair et les clés de banc 1 et 1 024. La carte a répondu aux huit pings de contrôle et a émis cinq trames de télémétrie UART valides. La suite Rust compte 1 315 tests réussis, test long inclus. Les 165 tests référencés par RFC passent.
 

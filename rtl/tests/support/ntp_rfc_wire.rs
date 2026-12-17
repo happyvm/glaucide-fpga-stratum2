@@ -349,6 +349,13 @@ fn rfc5905_s9_2_valid_cmac_cannot_make_unknown_or_repeated_time_usable() {
     signed_upstream_time_checks::<Signed6>(true);
 }
 
+// The 100 Mb/s MII has one receiving edge for every two network-clock cycles.
+const XLEAVE_RX_INIT_GAP: usize = ntp_fpga::ntp_server32::XLEAVE_CACHE_SLOTS / 2;
+
+fn after_xleave_cache_init((frame, gap): (Vec<u8>, usize)) -> (Vec<u8>, usize) {
+    (frame, gap + XLEAVE_RX_INIT_GAP)
+}
+
 // RFC 9769 §2 and RFC 8573 §3. An invalid MAC cannot consume a stored
 // receive timestamp. Only the first authenticated use gets the old SFD.
 #[test]
@@ -371,7 +378,7 @@ fn rfc9769_s2_bad_mac_cannot_consume_or_replace_a_confirmed_timestamp() {
         let send = |port, p: &[u8]| (rfc_request_from_port(v6, port, p), 64);
         let mut history: Vec<(u64, u64)> = Vec::new();
         let seen = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
-            &[send(42000, &packet(0, 0))],
+            &[after_xleave_cache_init(send(42000, &packet(0, 0)))],
             60_000,
             &keys,
             |frame, sfd, _, _| {
@@ -584,36 +591,82 @@ fn rfc5905_s12_root_metrics_reach_both_network_families_and_age_between_polls() 
     }
 }
 
-fn check_upstream_status_on_wire(phases: &[(u32, u8, (u8, u8))]) {
-    let mut board = pins::<CliCfg4<4>, WarpClock<80_000>>();
-    for (phase, &(root_delay, leap, expected)) in phases.iter().enumerate() {
+fn check_upstream_status_on_wire<C: ConfigSet + 'static>(
+    upstream_v6: bool,
+    phases: &[(u32, u8, u8, (u8, u8))],
+) {
+    // MD5 of the 16 network-order octets of fe80::99 starts with 974b053a.
+    let upstream_refid = if upstream_v6 { 0x974b_053a } else { UP4 };
+    let mut board = pins_configured::<C, WarpClock<80_000>>(TestClock::start, |top| {
+        if C::SERVER_CMAC {
+            let subkeys = ntp_fpga::ntp_cmac::server_subkeys(&[CMAC_KEY]);
+            top.core.server.cmac_keys = txhdl::comp::Mem::with(&[U::from(CMAC_KEY)]);
+            top.core.server.cmac_subkeys = txhdl::comp::Mem::with(&[U::from(subkeys[0])]);
+        }
+    });
+    let (selected_t4, delay) = if upstream_v6 {
+        (board.p.t41.clone(), board.p.dly1.clone())
+    } else {
+        (board.p.t40.clone(), board.p.dly0.clone())
+    };
+    let mut previous_reference = [None; 2];
+    for (phase, &(root_delay, leap, upstream_stratum, expected)) in phases.iter().enumerate() {
         let reference = u32::from_be_bytes([b'G', b'P', b'S', b'0' + phase as u8]);
-        let previous_t4 = board.p.t40.get().raw();
+        let previous_t4 = selected_t4.get().raw();
         for i in 0..8 {
-            let poll = next_upstream_poll(&mut board, false, 30_000);
-            let Kind::Req(false, nonce) = kind(&poll.bytes) else {
+            let poll = next_upstream_poll(&mut board, upstream_v6, 100_000);
+            let Kind::Req(_, nonce) = kind(&poll.bytes) else {
                 unreachable!()
             };
             let half = i * ((1u64 << 32) / 2000);
             let t2 = board.up_time(poll.sfd_tick, 0) - half;
             let t3 = board.up_time(2 * (board.n + 12 + 15), 0) + half;
-            let mut answer = build_reply(1, reference, nonce, t2, t3);
+            let mut answer = build_reply(upstream_stratum, reference, nonce, t2, t3);
             answer[0] = (leap << 6) | (3 << 3) | 4;
             answer[4..8].copy_from_slice(&root_delay.to_be_bytes());
-            board.send(&client_upstream_frame(false, &answer), 12);
+            board.send(&client_upstream_frame(upstream_v6, &answer), 12);
         }
         assert!(board.run(4_000).is_empty());
-        check_upstream_sample(&board.p, false, reference);
-        assert_ne!(board.p.t40.get().raw(), previous_t4);
+        check_upstream_sample(&board.p, upstream_v6, reference);
+        assert_ne!(selected_t4.get().raw(), previous_t4);
+        // Only one upstream is enabled. Its measured delay is in 32.32.
+        // Compare both downstream wire headers against the signed 16.16 sum.
+        let local_delay = delay.get().raw().div_ceil(1 << 16) as i64;
+        let expected_delay = (i64::from(root_delay as i32) + local_delay)
+            .min(i64::from(i32::MAX)) as i32;
 
         for v6 in [false, true] {
             let nonce = 0x3344_5566_7788_9900 + (phase as u64) * 2 + u64::from(v6);
             let request = build_request(6, 0xe8, nonce);
+            let request = if C::SERVER_CMAC {
+                signed_request(&request, 1, CMAC_KEY)
+            } else {
+                request
+            };
             board.send(&rfc_request_from_port(v6, 43434, &request), 12);
             let frame = board.next(11_000).expect("missing downstream reply");
             let eth = body(&frame.bytes, frame.bytes.len() - 4, "upstream state");
             let response = &eth[if v6 { 62 } else { 42 }..];
+            if C::SERVER_CMAC {
+                assert_eq!(response.len(), 68);
+                assert_eq!(&response[48..52], &1u32.to_be_bytes());
+                assert_eq!(&response[52..68], &cmac48(&response[..48]));
+            }
             assert_eq!(be64(&response[24..32]), nonce);
+            assert_eq!(be32(&response[12..16]), upstream_refid, "phase {phase}, IPv6={v6}");
+            let advertised_delay = i32::from_be_bytes(response[4..8].try_into().unwrap());
+            let reference_time = be64(&response[16..24]);
+            let previous = &mut previous_reference[usize::from(v6)];
+            if expected.1 == 16 {
+                assert_eq!(Some(reference_time), *previous, "reference changed while unsynchronised");
+            } else {
+                assert_eq!(advertised_delay, expected_delay, "phase {phase}, IPv6={v6}");
+                assert_ne!(reference_time, 0);
+                if let Some(old) = *previous {
+                    assert!(reference_time > old, "reference did not advance after fresh samples");
+                }
+            }
+            *previous = Some(reference_time);
             assert_eq!(
                 (response[0] >> 6, response[1]),
                 expected,
@@ -625,12 +678,40 @@ fn check_upstream_status_on_wire(phases: &[(u32, u8, (u8, u8))]) {
 
 #[test]
 fn rfc1305_s3_2_1_small_negative_root_delay_keeps_sync_on_wire() {
-    check_upstream_status_on_wire(&[(1, 0, (0, 2)), (u32::MAX, 0, (0, 2)), (1, 0, (0, 2))]);
+    check_upstream_status_on_wire::<CliCfg4<4>>(false, &[(1, 0, 1, (0, 2)), (u32::MAX, 0, 1, (0, 2)), (1, 0, 1, (0, 2))]);
 }
 
 #[test]
 fn rfc5905_s7_3_current_server_suppresses_upstream_leap_warnings_on_wire() {
-    check_upstream_status_on_wire(&[(1, 1, (0, 2)), (1, 2, (0, 2)), (1, 0, (0, 2))]);
+    check_upstream_status_on_wire::<CliCfg4<4>>(false, &[(1, 1, 1, (0, 2)), (1, 2, 1, (0, 2)), (1, 0, 1, (0, 2))]);
+}
+
+#[test]
+fn rfc5905_s7_3_server_crosses_stratum_ceiling_and_recovers_on_wire() {
+    check_upstream_status_on_wire::<CliCfg4<4>>(false, &[
+        (1, 0, 14, (0, 15)),
+        (1, 0, 15, (3, 16)),
+        (1, 0, 14, (0, 15)),
+    ]);
+}
+
+#[test]
+fn rfc5905_s7_3_ipv6_upstream_refid_is_published_on_both_transports() {
+    check_upstream_status_on_wire::<CliCfg6>(true, &[
+        (1, 0, 1, (0, 2)),
+        (1, 0, 15, (3, 16)),
+        (1, 0, 1, (0, 2)),
+    ]);
+}
+
+#[test]
+fn rfc8573_s3_signed_replies_cover_the_published_sync_state_during_loss_and_recovery() {
+    type Mixed = ntp_fpga::config::ServerCmac<CliCfg4<4>>;
+    check_upstream_status_on_wire::<Mixed>(false, &[
+        (1, 0, 14, (0, 15)),
+        (1, 0, 15, (3, 16)),
+        (1, 0, 14, (0, 15)),
+    ]);
 }
 
 // RFC 5905 Appendix A.5.3. Alternate versions and authentication on the
@@ -644,7 +725,7 @@ fn rfc5905_a5_3_fast_xmit_echoes_only_the_current_request_fields() {
         (4, 0, 49152, 1 << 32, false),
         (3, 0x7f, 40123, 1, true),
     ];
-    for v6 in [false, true] {
+    for families in [[false; 4], [true; 4], [false, true, true, false], [true, false, false, true]] {
         let make = |i: usize| {
             let (version, poll, port, nonce, signed) = cases[i];
             let mut h = build_request(poll, 0xf0, nonce);
@@ -656,7 +737,7 @@ fn rfc5905_a5_3_fast_xmit_echoes_only_the_current_request_fields() {
             } else {
                 h
             };
-            (rfc_request_from_port(v6, port, &p), 32)
+            (rfc_request_from_port(families[i], port, &p), 32)
         };
         let mut i = 0;
         let sent = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
@@ -666,7 +747,19 @@ fn rfc5905_a5_3_fast_xmit_echoes_only_the_current_request_fields() {
             |frame, _, _, _| {
                 let (version, poll, port, nonce, signed) = cases[i];
                 let eth = body(frame, frame.len() - 4, "fast_xmit");
+                let v6 = families[i];
                 let off = if v6 { 62 } else { 42 };
+                let (client_mac, ether_type) = if v6 {
+                    assert_eq!(&eth[22..38], &LL.to_be_bytes());
+                    assert_eq!(&eth[38..54], &UP6.to_be_bytes());
+                    (UP6_MAC, 0x86ddu16)
+                } else {
+                    assert_eq!(&eth[26..30], &IP4.to_be_bytes());
+                    assert_eq!(&eth[30..34], &UP4.to_be_bytes());
+                    (UP4_MAC, 0x0800u16)
+                };
+                assert_eq!(&eth[..6], &mac6(client_mac));
+                assert_eq!(&eth[12..14], &ether_type.to_be_bytes());
                 assert_eq!(&eth[off - 8..off - 6], &123u16.to_be_bytes());
                 assert_eq!(&eth[off - 6..off - 4], &port.to_be_bytes());
                 let p = &eth[off..];
@@ -710,7 +803,7 @@ fn rfc9769_s6_identical_authenticated_replay_gets_basic_then_xleave_resumes() {
         let mut replay = None;
         let mut history: Vec<(u64, u64)> = Vec::new();
         let sent = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
-            &[send(0)],
+            &[after_xleave_cache_init(send(0))],
             60_000,
             &[U::from(CMAC_KEY)],
             |frame, sfd, _, _| {
@@ -748,6 +841,193 @@ fn rfc9769_s6_identical_authenticated_replay_gets_basic_then_xleave_resumes() {
     }
 }
 
+#[test]
+fn rfc9769_s2_signed_interleaving_reuses_the_previous_sfd_across_an_era() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const TX: u64 = 0x3456_7890_1122_3344;
+    const RX: u64 = 0x7890_1234_5566_7788;
+    const INITIAL: u128 = (1u128 << 96) - (4_000 + 4 * XLEAVE_RX_INIT_GAP as u128) * INCR;
+    let wire_clock = |sfd: u64| ((INITIAL + u128::from(sfd) * INCR / 2) >> 32) as u64;
+    for v6 in [false, true] {
+        let request = |cookie: u64| {
+            let mut header = build_request(6, PREC, TX);
+            if cookie != 0 {
+                header[24..32].copy_from_slice(&cookie.to_be_bytes());
+                header[32..40].copy_from_slice(&RX.to_be_bytes());
+            }
+            rfc_request_from_port(v6, 53535, &signed_request(&header, 1, CMAC_KEY))
+        };
+        let mut history: Vec<u64> = Vec::new();
+        let stamps = clocks_with_keys_and_clock::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+            &[after_xleave_cache_init((request(0), 64))],
+            60_000,
+            &[U::from(CMAC_KEY)],
+            |clock| {
+                start_clock(clock);
+                clock.acc = Reg::new(U::from(INITIAL));
+                clock.g_prev = Reg::new(U::from(INITIAL - INCR));
+            },
+            |frame, sfd, _, _| {
+                let eth = body(frame, frame.len() - 4, "signed xleave era boundary");
+                let p = &eth[if v6 { 62 } else { 42 }..];
+                assert_eq!(p.len(), 68);
+                assert_eq!(&p[48..52], &1u32.to_be_bytes());
+                assert_eq!(&p[52..], &cmac48(&p[..48]));
+                let t2 = be64(&p[32..40]);
+                let t3 = be64(&p[40..48]);
+                let now = wire_clock(sfd);
+                match history.last() {
+                    None => {
+                        assert_eq!(be64(&p[24..32]), TX);
+                        assert_eq!(t2 >> 32, u32::MAX as u64);
+                        assert_eq!(now >> 32, u32::MAX as u64);
+                        assert!(t3 > t2);
+                    }
+                    Some(&previous_sfd) => {
+                        assert_eq!(be64(&p[24..32]), RX);
+                        assert_eq!(t2 >> 32, 0);
+                        assert!(diff_ns(t3, previous_sfd).abs() <= 45.0);
+                        assert_eq!(t3 >> 32, if history.len() == 1 { u32::MAX as u64 } else { 0 });
+                    }
+                }
+                history.push(now);
+                match history.len() {
+                    1 => (vec![(request(t2), 1_500)], false),
+                    2 => (vec![(request(t2), 64)], false),
+                    _ => (vec![], true),
+                }
+            },
+        );
+        assert_eq!((stamps.len(), history.len()), (3, 3));
+    }
+}
+
+#[test]
+fn rfc9769_s2_matching_origin_requires_distinct_client_receive_and_transmit_times() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const KEY_ID: u32 = 1;
+    const NONCE: u64 = 0x1357_2468_1122_3344;
+    for v6 in [false, true] {
+        for signed in [false, true] {
+            let request = |origin: u64, receive: u64| {
+                let mut header = build_request(6, PREC, NONCE);
+                header[24..32].copy_from_slice(&origin.to_be_bytes());
+                header[32..40].copy_from_slice(&receive.to_be_bytes());
+                let packet = if signed {
+                    signed_request(&header, KEY_ID, CMAC_KEY)
+                } else {
+                    header
+                };
+                (rfc_request_from_port(v6, 53535, &packet), 64)
+            };
+            let mut first = None;
+            let mut replies = 0;
+            let stamps = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+                &[after_xleave_cache_init(request(0, 0))],
+                60_000,
+                &[U::from(CMAC_KEY)],
+                |frame, sfd, _, _| {
+                    let eth = body(frame, frame.len() - 4, "xleave request timestamps");
+                    let payload = &eth[if v6 { 62 } else { 42 }..];
+                    let origin = be64(&payload[24..32]);
+                    let receive = be64(&payload[32..40]);
+                    let transmit = be64(&payload[40..48]);
+                    assert_eq!(payload.len(), if signed { 68 } else { 48 });
+                    if signed {
+                        assert_eq!(&payload[48..52], &KEY_ID.to_be_bytes());
+                        assert_eq!(&payload[52..], &cmac48(&payload[..48]));
+                    }
+                    replies += 1;
+                    match (replies, first) {
+                        (1, None) => {
+                            assert_eq!(origin, NONCE);
+                            first = Some((receive, sfd));
+                            (vec![request(receive, NONCE)], false)
+                        }
+                        (2, Some((cookie, _))) => {
+                            assert_eq!(origin, NONCE, "equal client timestamps require basic mode");
+                            assert!(transmit > receive);
+                            (vec![request(cookie, NONCE ^ 1)], false)
+                        }
+                        (3, Some((_, first_sfd))) => {
+                            assert_eq!(origin, NONCE ^ 1);
+                            assert!(diff_ns(transmit, ntp_at(first_sfd)).abs() <= 45.0);
+                            (vec![], true)
+                        }
+                        _ => panic!("unexpected reply {replies}"),
+                    }
+                },
+            );
+            assert_eq!((stamps.len(), replies), (3, 3), "v6={v6}, signed={signed}");
+        }
+    }
+}
+
+#[test]
+fn rfc9769_s2_clients_sharing_a_cmac_key_keep_distinct_timestamp_pairs() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const TX: u64 = 0x3456_7890_1122_3344;
+    const RX: u64 = 0x7890_1234_5566_7788;
+    // A starts in basic mode. B cannot use A's cookie. Both clients
+    // can then retrieve their own SFD after the shared slot changes owner.
+    let clients: [u8; 4] = [0, 1, 0, 1];
+    let own_pairs = [None, None, Some(0), Some(1)];
+    for families in [[false, false], [true, true], [false, true], [true, false]] {
+        let request = |index: usize, cookie: u64| {
+            let client = clients[index];
+            let mut header = build_request(6, PREC, TX + index as u64);
+            header[24..32].copy_from_slice(&cookie.to_be_bytes());
+            header[32..40].copy_from_slice(&(RX + index as u64).to_be_bytes());
+            let payload = signed_request(&header, 1, CMAC_KEY);
+            let port = 53535 + index as u16;
+            let frame = if families[usize::from(client)] {
+                udp6_frame(MAC, UP6_MAC ^ u64::from(client), UP6 ^ u128::from(client), LL, port, 123, &payload)
+            } else {
+                udp4_frame(MAC, UP4_MAC ^ u64::from(client), UP4 ^ u32::from(client), IP4, port, 123, &payload)
+            };
+            (frame, 64)
+        };
+        let mut history: Vec<(u64, u64)> = Vec::new();
+        let stamps = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+            &[after_xleave_cache_init(request(0, 0))],
+            60_000,
+            &[U::from(CMAC_KEY)],
+            |frame, sfd, _, _| {
+                let index = history.len();
+                let client = clients[index];
+                let eth = body(frame, frame.len() - 4, "shared-key xleave");
+                let v6 = families[usize::from(client)];
+                let ether_type = if v6 { 0x86ddu16 } else { 0x0800 };
+                assert_eq!(&eth[12..14], &ether_type.to_be_bytes());
+                let off = if v6 { 62 } else { 42 };
+                let expected_mac = (if v6 { UP6_MAC } else { UP4_MAC }) ^ u64::from(client);
+                assert_eq!(&eth[..6], &mac6(expected_mac));
+                assert_eq!(&eth[off - 6..off - 4], &(53535u16 + index as u16).to_be_bytes());
+                let p = &eth[off..];
+                assert_eq!(p.len(), 68);
+                assert_eq!(&p[48..52], &1u32.to_be_bytes());
+                assert_eq!(&p[52..], &cmac48(&p[..48]));
+                let t2 = be64(&p[32..40]);
+                let t3 = be64(&p[40..48]);
+                if let Some(previous) = own_pairs[index] {
+                    assert_eq!(be64(&p[24..32]), RX + index as u64);
+                    assert!(diff_ns(t3, ntp_at(history[previous].1)).abs() <= 45.0);
+                } else {
+                    assert_eq!(be64(&p[24..32]), TX + index as u64);
+                    assert!(t3 > t2);
+                }
+                history.push((t2, sfd));
+                match index {
+                    0 | 1 => (vec![request(index + 1, history[0].0)], false),
+                    2 => (vec![request(3, history[1].0)], false),
+                    _ => (vec![], true),
+                }
+            },
+        );
+        assert_eq!((stamps.len(), history.len()), (4, 4));
+    }
+}
+
 // RFC 9769 §2: a reply is lost after the server has consumed its cookie.
 // Retry from a different port, then resume interleaving twice in a row.
 #[test]
@@ -775,7 +1055,7 @@ fn rfc9769_s2_lost_interleaved_reply_recovers_across_port_changes() {
             };
             let mut replies: Vec<(u64, u64)> = Vec::new();
             let seen = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
-                &[make(0, &[])],
+                &[after_xleave_cache_init(make(0, &[]))],
                 75_000,
                 &[U::from(CMAC_KEY)],
                 |frame, sfd, _, _| {
@@ -961,6 +1241,45 @@ fn rfc9769_s2_rate_reply_leaves_the_confirmed_cookie_available() {
     }
 }
 
+#[test]
+fn rfc7822_s3_mii_upstream_rejects_malformed_tails_without_consuming_the_poll() {
+    fn check<C: ConfigSet + 'static>(v6: bool) {
+        let mut board = pins::<C, WarpClock<1_000>>();
+        let poll = next_upstream_poll(&mut board, v6, 60_000);
+        let Kind::Req(_, nonce) = kind(&poll.bytes) else { unreachable!() };
+        let t2 = board.up_time(poll.sfd_tick, 0);
+        let reference = u32::from_be_bytes(*b"GPS\0");
+        let reply = build_reply(1, reference, nonce, t2, t2 + 1);
+        let slot = usize::from(v6);
+        for (case, tail) in wire_extension_tails::cases() {
+            if wire_extension_tails::valid(&tail) {
+                continue;
+            }
+            let mut payload = reply.clone();
+            payload.extend_from_slice(&tail);
+            board.send(&client_upstream_frame(v6, &payload), 12);
+            assert!(board.run(850).is_empty(), "{case}");
+            assert!(board.p.out(slot), "IPv6={v6}, {case} consumed the poll");
+            assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0, "{case}");
+        }
+
+        let (_, valid_chain) = wire_extension_tails::cases()
+            .into_iter()
+            .find(|(name, _)| *name == "valid minimum chain")
+            .expect("valid 16 + 28 byte extension chain");
+        assert!(wire_extension_tails::valid(&valid_chain));
+        let mut payload = reply;
+        payload.extend_from_slice(&valid_chain);
+        board.send(&client_upstream_frame(v6, &payload), 12);
+        assert!(board.run(2_000).is_empty());
+        assert!(!board.p.out(slot));
+        check_upstream_sample(&board.p, v6, reference);
+    }
+
+    check::<CliCfg4>(false);
+    check::<CliCfg6>(true);
+}
+
 fn check_plain_upstream_wire_validation<C: ConfigSet + 'static>(v6: bool) {
     let mut board = pins::<C, WarpClock<1_000>>();
     let poll = next_upstream_poll(&mut board, v6, 60_000);
@@ -1041,6 +1360,188 @@ fn rfc9109_s4_native_upstream_reuses_only_its_allocated_port() {
     check_random_upstream_port::<CliCfg4<4, 0, 0, true>>(false);
     check_random_upstream_port::<CliCfg6<true>>(true);
     check_random_upstream_port::<CliCfg4<4, CMAC_KEY, CMAC_ID, true>>(false);
+    check_random_upstream_port::<Signed6<true>>(true);
+}
+
+#[test]
+fn rfc826_reception_invalid_arp_reply_fields_do_not_release_the_ntp_poll() {
+    // Hardware type, protocol type, hardware/protocol address lengths,
+    // operation and target protocol address, one mutation per run.
+    for offset in [15, 17, 18, 19, 21, 41] {
+        let mut board = pins::<CliCfg4, WarpClock<A_PINS>>();
+        let query = board.next(60_000).expect("no ARP request");
+        assert_eq!(kind(&query.bytes), Kind::ArpReq(UP4));
+        let mut bad = arp_reply(UP4, UP4_MAC);
+        bad[offset] ^= 1;
+        board.send(&bad, 12);
+        for pending in board.run(850) {
+            assert_eq!(kind(&pending.bytes), Kind::ArpReq(UP4), "ARP byte {offset}");
+        }
+        let retry = board.next(60_000).expect("no retry after rejected ARP");
+        assert_eq!(kind(&retry.bytes), Kind::ArpReq(UP4), "ARP byte {offset}");
+        assert!(!board.p.out(0));
+        assert!(answer_resolution(&mut board, &retry));
+        let poll = next_upstream_poll(&mut board, false, 60_000);
+        assert_eq!(&poll.bytes[..6], &mac6(UP4_MAC));
+    }
+}
+
+#[test]
+fn rfc5227_s2_1_1_arp_probe_finds_the_ntp_server_address_already_in_use() {
+    let broadcast = 0xffff_ffff_ffff;
+    let probe = |target| eth(broadcast, UP4_MAC, 0x0806, &arp(1, UP4_MAC, 0, 0, target));
+    let mut board = pins::<GigaCfg<false>, DisciplinedClock>();
+    board.send(&probe(IP4 ^ 0x40), 12);
+    assert!(board.run(850).is_empty(), "probe for an unowned address");
+    board.send(&probe(IP4), 12);
+    let response = board.next(2_000).expect("no ARP reply to probe");
+    let expected = eth(UP4_MAC, MAC, 0x0806, &arp(2, MAC, IP4, UP4_MAC, 0));
+    same(&response.bytes, &expected, "ARP probe reply");
+    assert!(board.run(850).is_empty(), "more than one reply to one probe");
+}
+
+fn check_upstream_resolution_waits_for_valid_advertisement(rejected: &[Vec<u8>]) {
+    for (case, frame) in rejected.iter().enumerate() {
+        let mut board = pins::<CliCfg6, WarpClock<A_PINS>>();
+        let solicitation = board.next(60_000).expect("no neighbor solicitation");
+        assert_eq!(kind(&solicitation.bytes), Kind::Ns(UP6));
+        board.send(frame, 12);
+        for pending in board.run(850) {
+            assert_eq!(kind(&pending.bytes), Kind::Ns(UP6), "advertisement {case} released the NTP poll");
+        }
+        let retry = board.next(60_000).expect("no retry after rejected advertisement");
+        assert_eq!(kind(&retry.bytes), Kind::Ns(UP6), "advertisement {case} released the NTP poll");
+        assert!(!board.p.out(1));
+        assert!(answer_resolution(&mut board, &retry));
+        let request = next_upstream_poll(&mut board, true, 60_000);
+        assert_eq!(&request.bytes[..6], &mac6(UP6_MAC));
+    }
+}
+
+#[test]
+fn rfc4861_s7_1_2_invalid_neighbor_advertisements_do_not_release_the_ntp_poll() {
+    let known_good = na(UP6, UP6_MAC);
+    let mut invalid_hop = known_good.clone();
+    invalid_hop[21] = 254;
+    let mut zero_hop = known_good.clone();
+    zero_hop[21] = 0;
+    let mut invalid_checksum = known_good.clone();
+    invalid_checksum[56] ^= 1;
+    let invalid_message = |offset, value| {
+        let mut message = known_good[54..].to_vec();
+        message[offset] = value;
+        icmp6_frame(MAC, UP6_MAC, UP6, LL, message)
+    };
+    check_upstream_resolution_waits_for_valid_advertisement(&[
+        invalid_hop,
+        zero_hop,
+        invalid_checksum,
+        invalid_message(1, 1),
+        invalid_message(25, 0),
+        invalid_message(25, 2),
+        invalid_message(8, 0xff),
+    ]);
+}
+
+#[test]
+fn rfc4861_s7_2_5_incomplete_neighbor_requires_target_link_layer_option() {
+    let packet = na(UP6, UP6_MAC);
+    let mut message = packet[54..78].to_vec();
+    message[4] &= !0x20; // Override is clear when no TLLA is supplied.
+    let no_tlla = icmp6_frame(MAC, UP6_MAC, UP6, LL, message);
+    check_upstream_resolution_waits_for_valid_advertisement(&[no_tlla]);
+}
+
+#[test]
+fn rfc4861_s7_1_2_solicited_advertisement_cannot_have_a_multicast_destination() {
+    let packet = na(UP6, UP6_MAC);
+    let multicast = icmp6_frame(
+        giga_solicited_mac(LL), UP6_MAC, UP6, sn_addr(LL), packet[54..].to_vec(),
+    );
+    check_upstream_resolution_waits_for_valid_advertisement(&[multicast]);
+}
+
+fn check_ipv6_upstream_scope<const REMOTE: u128>(next_hop: u128, ns_source: u128, ntp_source: u128) {
+    type Clock = WarpClock<A_PINS>;
+    const NEXT_MAC: u64 = 0x0200_0000_0042;
+    let mut board = pins::<CliCfg6<false, REMOTE>, Clock>();
+    let advertisement = na(next_hop, NEXT_MAC);
+    let response = icmp6_frame(MAC, NEXT_MAC, next_hop, ns_source, advertisement[54..].to_vec());
+    let limit = board.n + 60_000;
+    let poll = loop {
+        let frame = board.next(limit.saturating_sub(board.n)).expect("IPv6 resolution did not complete");
+        match kind(&frame.bytes) {
+            Kind::Ns(target) => {
+                assert_eq!(target, next_hop);
+                assert_eq!(&frame.bytes[22..38], &ns_source.to_be_bytes());
+                assert_eq!(&frame.bytes[38..54], &sn_addr(next_hop).to_be_bytes());
+                board.send(&response, 12);
+            }
+            Kind::Req(true, _) => break frame,
+            other => panic!("unexpected IPv6 output: {other:?}"),
+        }
+    };
+    let frame = body(&poll.bytes, 62 + 48, "routed IPv6 NTP request");
+    assert_eq!(&frame[..6], &mac6(NEXT_MAC));
+    assert_eq!(&frame[22..38], &ntp_source.to_be_bytes());
+    assert_eq!(&frame[38..54], &REMOTE.to_be_bytes());
+    let udp = &frame[54..];
+    assert_eq!(fold(sum16(giga_udp_pseudo(&frame, 54), udp)), u16::MAX);
+
+    let Kind::Req(true, nonce) = kind(&poll.bytes) else { unreachable!() };
+    let t2 = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let payload = build_reply(1, reference, nonce, t2, t2 + 1);
+    if next_hop != REMOTE {
+        let from_gateway = udp6_frame(MAC, NEXT_MAC, next_hop, ntp_source, 123, 123, &payload);
+        board.send(&from_gateway, 12);
+        assert!(board.run(850).is_empty());
+        assert!(board.p.out(1));
+        assert_eq!(board.p.t41.get().raw(), 0);
+    }
+    let from_peer = udp6_frame(MAC, NEXT_MAC, REMOTE, ntp_source, 123, 123, &payload);
+    board.send(&from_peer, 12);
+    assert!(board.run(2_000).is_empty());
+    assert!(!board.p.out(1));
+    check_upstream_sample(&board.p, true, reference);
+}
+
+#[test]
+fn rfc6724_s5_ipv6_upstream_uses_link_or_global_source_independently_of_next_hop() {
+    const ROUTED: u128 = 0x2001_0db8_0001_0000_0000_0000_0000_0099;
+    const ON_LINK: u128 = 0x2001_0db8_0000_0000_0000_0000_0000_0099;
+    let global = Test::LOCAL_GUA;
+    check_ipv6_upstream_scope::<UP6>(UP6, LL, LL);
+    check_ipv6_upstream_scope::<ON_LINK>(ON_LINK, global, global);
+    check_ipv6_upstream_scope::<ROUTED>(Test::GATEWAY_IP6, LL, global);
+}
+
+fn first_upstream_ports_for_seed<const SEED: u64>() -> [u16; 2] {
+    let mut board = pins::<CliCfg4<4, 0, 0, true, true, SEED>, WarpClock<A_PINS>>();
+    let ports = std::array::from_fn(|_| {
+        let poll = next_upstream_poll(&mut board, false, 60_000);
+        u16::from_be_bytes(poll.bytes[34..36].try_into().unwrap())
+    });
+    assert!(ports.into_iter().all(|port| (49152..=65535).contains(&port)));
+    assert_ne!(ports[0], ports[1], "two associations share a port");
+    ports
+}
+
+#[test]
+fn rfc6056_s3_3_upstream_udp_ports_depend_on_the_seed_for_each_association() {
+    let boots = [
+        first_upstream_ports_for_seed::<0>(),
+        first_upstream_ports_for_seed::<0x0123_4567_89ab_cdef>(),
+        first_upstream_ports_for_seed::<{ u64::MAX }>(),
+    ];
+    // A collision across boots is allowed. A constant allocation for the
+    // same association across all three deterministic boots is a regression.
+    for slot in 0..2 {
+        assert!(
+            boots[1..].iter().any(|ports| ports[slot] != boots[0][slot]),
+            "the seed does not change the port of association {slot}: {boots:?}"
+        );
+    }
 }
 
 #[test]
@@ -1057,13 +1558,47 @@ fn rfc9109_s4_distinct_ports_demultiplex_two_polls_to_the_same_upstream() {
     let Kind::Req(false, nonce) = kind(&polls[1].bytes) else { unreachable!() };
     let t = board.up_time(polls[1].sfd_tick, 0);
     let reply = build_reply(1, reference, nonce, t, t + 1);
-    board.send(&frame(ports[0], &reply), 12);
-    assert!(board.run(850).is_empty());
-    assert!(board.p.out(0) && board.p.out(1));
+    let mut deny = build_reply(0, u32::from_be_bytes(*b"DENY"), nonce, 0, 0);
+    deny[0] |= 0xc0;
+    let flags = [board.p.m_fl.read(0usize).raw(), board.p.m_fl.read(1usize).raw()];
+    for packet in [&deny, &reply] {
+        board.send(&frame(ports[0], packet), 12);
+        assert!(board.run(850).is_empty());
+        assert_eq!([board.p.m_fl.read(0usize).raw(), board.p.m_fl.read(1usize).raw()], flags);
+        assert!(board.p.out(0) && board.p.out(1));
+    }
     board.send(&frame(ports[1], &reply), 12);
     assert!(board.run(1500).is_empty());
     assert!(board.p.out(0) && !board.p.out(1));
     assert_eq!(board.p.rid1.get().raw(), u128::from(reference));
+}
+
+fn check_signed_reference_time<C: ConfigSet + 'static>(v6: bool) {
+    let mut board = pins::<C, WarpClock<1_000>>();
+    let poll = next_upstream_poll(&mut board, v6, 60_000);
+    let Kind::Req(_, nonce) = kind(&poll.bytes) else { unreachable!() };
+    let slot = usize::from(v6);
+    let t2 = board.up_time(poll.sfd_tick, 0);
+    let t3 = t2 + 1;
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let mut reply = build_reply(1, reference, nonce, t2, t3);
+    for reference_time in [t3 + 1, t3] {
+        reply[16..24].copy_from_slice(&reference_time.to_be_bytes());
+        let signed = signed_request(&reply, CMAC_ID, CMAC_KEY);
+        board.send(&client_upstream_frame(v6, &signed), 12);
+        assert!(board.run(2_000).is_empty());
+        assert_eq!(board.p.out(slot), reference_time > t3);
+        if reference_time > t3 {
+            assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+        }
+    }
+    check_upstream_sample(&board.p, v6, reference);
+}
+
+#[test]
+fn rfc5905_s7_3_signed_future_reference_preserves_poll_until_valid_reply() {
+    check_signed_reference_time::<CmacPeer>(false);
+    check_signed_reference_time::<Signed6>(true);
 }
 
 fn check_upstream_zero_udp_checksum<C: ConfigSet + 'static>(v6: bool) {
@@ -1200,6 +1735,56 @@ fn check_received_checksum_complement<C: ConfigSet + 'static>(v6: bool) {
 fn rfc7821_s3_2_4_upstream_accepts_a_compensated_timestamp_update() {
     check_received_checksum_complement::<CliCfg4>(false);
     check_received_checksum_complement::<CliCfg6>(true);
+}
+
+#[test]
+fn rfc7821_a_ipv6_timestamp_compensation_preserves_encoded_zero_udp_checksum() {
+    const UDP: usize = 54;
+    const NTP: usize = UDP + 8;
+    let mut board = pins::<CliCfg6, WarpClock<1_000>>();
+    let poll = next_upstream_poll(&mut board, true, 60_000);
+    let Kind::Req(true, nonce) = kind(&poll.bytes) else { unreachable!() };
+    let t2 = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let initial_t3 = t2 + 1;
+    let corrected_t3 = t2 + (3 << 16);
+    let mut reply = build_reply(1, reference, nonce, t2, initial_t3);
+    reply.extend_from_slice(&[0xf9, 0, 0, 16]);
+    reply.resize(64, 0);
+    reply.extend_from_slice(&[0x20, 0x05, 0, 28]);
+    reply.resize(92, 0);
+    let mut frame = client_upstream_frame(true, &reply);
+
+    // Balance the initial UDP sum in the opaque first extension, leaving
+    // the final Checksum Complement field zero before the T3 correction.
+    let pseudo = giga_udp_pseudo(&frame, UDP);
+    frame[UDP + 6..UDP + 8].fill(0);
+    let balance = !fold(sum16(pseudo, &frame[UDP..]));
+    frame[NTP + 62..NTP + 64].copy_from_slice(&balance.to_be_bytes());
+    assert_eq!(fold(sum16(pseudo, &frame[UDP..])), u16::MAX);
+    giga_set_udp_checksum(&mut frame);
+    assert_eq!(&frame[UDP + 6..UDP + 8], &[0xff; 2]);
+
+    frame[NTP + 40..NTP + 48].copy_from_slice(&corrected_t3.to_be_bytes());
+    assert_ne!(fold(sum16(pseudo, &frame[UDP..])), u16::MAX);
+    let end = frame.len();
+    let mut compensated = frame.clone();
+    compensated[end - 2..end]
+        .copy_from_slice(&timestamp_checksum_complement(initial_t3, corrected_t3));
+    assert_eq!(fold(sum16(pseudo, &compensated[UDP..])), u16::MAX);
+    let mut absent = compensated.clone();
+    absent[UDP + 6..UDP + 8].fill(0);
+    for rejected in [frame, absent] {
+        board.send(&rejected, 12);
+        assert!(board.run(850).is_empty());
+        assert!(board.p.out(1));
+        assert_eq!(board.p.t41.get().raw(), 0);
+    }
+
+    board.send(&compensated, 12);
+    assert!(board.run(2_000).is_empty());
+    assert!(!board.p.out(1));
+    check_upstream_sample(&board.p, true, reference);
 }
 
 #[test]

@@ -264,3 +264,46 @@ fn rfc9769_s5_repeated_receive_time_cannot_rebind_the_original_sfd() {
         assert_eq!((tx, flags & 12), (2 * SECOND + 81, 8));
     });
 }
+
+#[test]
+fn rfc9769_s2_reset_requires_a_fresh_classic_exchange_with_or_without_late_tx() {
+    for v6 in [false, true] {
+        let peer = if v6 { 0x2001_0db8_0000_0000_0000_0000_0000_0202 } else { IP };
+        for pending in [false, true] {
+            for wait_for_cache in [false, true] {
+                with_xleave_reset_control(LAT, v6, |cookie| cookie, |poll, _, reset| {
+                    let first = 100 * SECOND;
+                    let old_sfd = first + 55;
+                    let completed = (!pending).then_some(old_sfd);
+                    assert_eq!(poll(peer, first, 0, false, completed), (first, first + LAT, 0));
+
+                    reset.set(Some(XlReset {
+                        late_completion: pending.then_some((first, old_sfd)),
+                        wait_for_cache,
+                    }));
+                    let second = first + SECOND;
+                    let second_sfd = second + 77;
+                    assert_eq!(
+                        poll(peer, second, first, false, Some(second_sfd)),
+                        (second, second + LAT, 4),
+                        "pre-reset pair was usable, v6={v6}, pending={pending}, wait={wait_for_cache}"
+                    );
+
+                    let third = second + SECOND;
+                    if wait_for_cache {
+                        assert_eq!(poll(peer, third, second, false, None), (third, second_sfd, 8));
+                    } else {
+                        // A reply sent during initialization cannot seed the cache.
+                        let third_sfd = third + 99;
+                        assert_eq!(
+                            poll(peer, third, second, false, Some(third_sfd)),
+                            (third, third + LAT, 4)
+                        );
+                        let fourth = third + SECOND;
+                        assert_eq!(poll(peer, fourth, third, false, None), (fourth, third_sfd, 8));
+                    }
+                });
+            }
+        }
+    }
+}

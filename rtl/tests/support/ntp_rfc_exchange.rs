@@ -99,6 +99,7 @@ fn rfc_exchange(q: &ReqOut, service: Service, t2: u64, t3: u64, t4: u64) -> Repl
                         v6: h.family.to_bool(),
                         src: h.src_ip.raw(),
                         sport: h.sport.raw() as u16,
+                        dport: h.dport.raw() as u16,
                         pay: response,
                         rx_ts: t4,
                         err: false,

@@ -6,6 +6,7 @@
 //! resolve / retry cap, deadline misses, spoofed / duplicate / `err` replies,
 //! two slots in flight, a disabled slot, era wrap, and the Verilog lowering.
 use ntp_fpga::arp::ArpEntry;
+use ntp_fpga::config::{Board, BoardFrance, ConfigSet};
 use ntp_fpga::ntp_client::{NtpClient, DEADLINE_S, RES_TRIES};
 use ntp_fpga::ntp_client32::NtpClient32Of;
 use ntp_fpga::ntp_types::{Sample, PHI_Q32};
@@ -15,7 +16,7 @@ use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Reg, Running, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -67,6 +68,7 @@ struct Reply {
     v6: bool,
     src: u128,
     sport: u16,
+    dport: u16,
     rx_ts: u64,
     pay: Vec<u8>,
     err: bool,
@@ -89,6 +91,7 @@ struct Bench<F: Future<Output = ()>> {
     time: Out<U<96>>,
     tx_stamp: Out<U<128>>,
     stamp_present: Out<Bit>,
+    stamp_wait: Option<Reg<U<5>>>,
     /// The entropy word (`rnd`); 0 unless a test sets it.
     rnd: Out<U<64>>,
     /// The client's `rx_stamp` output.
@@ -153,6 +156,10 @@ fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
 }
 
 fn bench_profile<const WIDE: bool, const TAGGED: bool>() -> Bench<impl Future<Output = ()>> {
+    bench_config::<WIDE, TAGGED, Board>()
+}
+
+fn bench_config<const WIDE: bool, const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output = ()>> {
     let (tx_stamp, tx_stamp_i) = signal::<U<128>, DefaultClock>();
     let (stamp_present, stamp_present_i) = signal::<Bit, DefaultClock>();
     let mut up = vec![];
@@ -198,8 +205,10 @@ fn bench_profile<const WIDE: bool, const TAGGED: bool>() -> Bench<impl Future<Ou
     let (a1, v1, e1) = it.next().unwrap();
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
+    let native = WIDE.then(NtpClient32Of::<TAGGED, C>::default);
+    let stamp_wait = native.as_ref().map(|client| client.stamp_wait.clone());
     let sim = Running::new(async move {
-        if WIDE {
+        if let Some(mut client) = native {
             // Share the byte-level scoreboard while the DUT receives and
             // emits native words, including the final keep and err bits.
             let (rep_word_t, rep_word_r) = chan::<FrameWord32, DefaultClock>();
@@ -208,7 +217,6 @@ fn bench_profile<const WIDE: bool, const TAGGED: bool>() -> Bench<impl Future<Ou
             let mut input = Pack32::<DefaultClock>::default();
             let mut output4 = Unpack32::<DefaultClock>::default();
             let mut output6 = Unpack32::<DefaultClock>::default();
-            let mut client = NtpClient32Of::<TAGGED>::default();
             join2(
                 client.run(
                     (
@@ -256,6 +264,7 @@ fn bench_profile<const WIDE: bool, const TAGGED: bool>() -> Bench<impl Future<Ou
         time,
         tx_stamp,
         stamp_present,
+        stamp_wait,
         rnd,
         rx_stamp,
         meta_t,
@@ -455,7 +464,7 @@ impl<F: Future<Output = ()>> Bench<F> {
                         src: U::<128>::new(r.src),
                         dst: U::<128>::new(if r.v6 { GUA } else { LOCAL4 as u128 }),
                         sport: U::<16>::from(r.sport),
-                        dport: U::<16>::from(123u16),
+                        dport: U::<16>::from(r.dport),
                         len: U::<16>::from(r.pay.len() as u16),
                         eth_src: U::<48>::from(0x0200_0000_0099u64),
                         rx_ts: U::<64>::from(r.rx_ts),
@@ -580,6 +589,7 @@ fn good_reply(q: &ReqOut, src: u128, off: u64) -> Reply {
         v6: q.v6,
         src,
         sport: 123,
+        dport: q.sport,
         rx_ts: t1.wrapping_add(3 * ms),
         pay: reply_bytes(0, 4, 4, 1, 0xE9, t1, t2, t3),
         err: false,
@@ -722,6 +732,7 @@ fn replay_client_vectors<const WIDE: bool, const TAGGED: bool>() {
             v6: fam,
             src,
             sport,
+            dport: 123,
             rx_ts: t4,
             pay,
             err,
@@ -1529,6 +1540,7 @@ fn reply_flood_does_not_starve() {
         v6: false,
         src: 0xC000_0277,
         sport: 123,
+        dport: 123,
         rx_ts: 0,
         pay: vec![0x24; 48],
         err: false,

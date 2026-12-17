@@ -17,7 +17,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 | Horloge, config, top | `clock` (`DisciplinedClock`), `config` (statique, sans DHCP), `top`, `top_client`, `ip_arb`, `udp_arb` |
 
 **Vérification**
-- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 205 tests nommés sur 15 RFC. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
+- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 268 tests nommés sur 33 RFC, dont 265 actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Preuves formelles (SymbiYosys) : voir `docs/formal-report.md`.
 - Estimation de ressources : `docs/resources.md` (serveur seul ≈ 31 % des LUT et 12 % des bascules ; carte stratum 2 avec client ≈ 62 % des LUT, 24 % des bascules, 12 DSP).
 
@@ -33,7 +33,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 - Les caches ARP et voisins ne vieillissent pas (`flush` possible).
 - Le client du profil scindé utilise le T1 confirmé au SFD TX. Le profil français choisit un port local dans la plage dynamique à la première émission de chaque association et le conserve pour les sondages suivants. Le port distant reste 123.
 - Le client écarte les réponses horaires dont la date de référence est postérieure à T3. La sélection et l’état publié prennent en compte le signe du délai racine.
-- Le chemin natif 32 bits sans CMAC valide les limites des champs d’extension. Le serveur mixte conserve ses deux formats fixes de 48 et 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
+- Le chemin natif 32 bits valide les longueurs des champs d’extension. Le client amont avec clé vérifie le tag AES-CMAC sur l’en-tête et les extensions en IPv4 et IPv6. Le serveur mixte utilise deux formats fixes de 48 et 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
 - Le profil scindé a été placé, routé et chargé en SRAM sur l'Arty A7-100T. Les marges dépendent de l’image, du profil d’instrumentation et des contraintes. Voir [les rapports Vivado](timing.md) et [la mise en service](bringup-debug.md).
 
 ## Image avec validation des extensions et ports amont dynamiques
@@ -79,6 +79,25 @@ La carte a retrouvé la strate 2 après redémarrage. Les échanges classiques
 et xleave ont réussi en IPv4 et en IPv6, sans clé et avec les clés de test
 1 et 1 024. Les rapports et les journaux locaux sont dans
 `out/vivado_rfc_corrections/`.
+
+## Validation des corrections RFC en copie de travail
+
+Vivado 2026.1 a placé et routé le profil français scindé sur l’Arty A7-100T,
+avec 1 024 clés synthétiques et l’UART de diagnostic. Le flux applique
+50 ps d’incertitude de hold à chacune des trois horloges internes.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,232 ns | +25 ps |
+| Réseau, 50 MHz | +2,175 ns | +24 ps |
+| Discipline, 25 MHz | +10,979 ns | +32 ps |
+| Ensemble du design, traversées incluses | **+1,185 ns** | **+15 ps** |
+
+Le rapport indique 37 315 LUT sur 63 400 (58,86 %), 41 261 bascules,
+52,5 tuiles BRAM et 4 DSP. Les 67 987 nets à router sont tous routés.
+Le bitstream de diagnostic a été généré sans erreur DRC. Il contient
+des clés synthétiques et reste un artefact local de validation.
+Rapports dans `out/rfc-regression-timing/vivado/reports/`.
 
 ## Constats de la rédaction du guide de mise en service (T5.4)
 - **L'asymétrie de latence du PHY est invisible à NTP** : une carte à la fois client et serveur du même hôte ramène l'offset vu par l'hôte à environ 0 quel que soit le biais d'horodatage. Seule la somme des latences RX + TX est observable ; les biais ne peuvent pas être réglés par le seul offset. `docs/bringup.md` §5.3 donne le raisonnement (à confirmer) ; le design n'a pas de sortie PPS.

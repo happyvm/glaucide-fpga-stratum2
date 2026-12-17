@@ -151,17 +151,12 @@
 //!   rejects the message), target not multicast (first byte != 0xFF), at most
 //!   one Target LLA option (type 2) and then of length 1, **and it answers our
 //!   outstanding solicitation**: `rs_wait` is set, target == `resolving`, the
-//!   S (solicited) flag is set (bit 0x40 of byte 4), and the IPv6 source
-//!   address equals the target (RFC 4861 section 7.1.2: a solicited NA is sent
-//!   from the target). Then `learn{ ip = target, mac = TLLA if present, else
-//!   meta.eth_src }` and `rs_wait` is cleared (one learn per solicitation).
-//!   Otherwise nothing is learnt: an unsolicited NA, an NA with S = 0, an NA
-//!   for another target, with a spoofed source, with hop limit != 255, or one
-//!   that arrives after the timeout. No frame is sent. Whatever destination
-//!   `ipv6_rx` lets through is accepted (the unit does not look at it). The O
-//!   and R flags are not examined (S = 1 and a matching target is what a
-//!   neighbor that answers our NS sends). Other options, including a Source
-//!   LLA, are skipped.
+//!   S (solicited) flag is set (bit 0x40 of byte 4), the IPv6 destination
+//!   is unicast, and the IPv6 source address equals the target. An address
+//!   resolution in progress also requires the Target Link-Layer Address
+//!   option (RFC 4861 §§7.1.2 and 7.2.5). An accepted NA learns the option's
+//!   MAC and clears 'rs_wait'. The O and R flags do not affect learning.
+//!   Other options, including Source LLA, are skipped.
 //! * NS: **never learned from** (an NS creates no entry in our design, RFC
 //!   4861 section 7.2.3 would create a STALE one; we keep no STALE state). An
 //!   NS that the unit answers (rules M1-M6) is answered directly to the
@@ -485,12 +480,14 @@ impl<T: ArpTiming>
             let len_sel = mux(gsol, len_ns, len_k);
             // Learning (state CK1): only an NA that answers our solicitation
             // (F5): target == resolving, S = 1, source == target.
-            let need_na = notmc & !sbad & self.rsv_r.get() & self.na_s.get() & self.src_tgt_r.get();
+            let unicast_dst = Bit::from(mdst.slice::<120, 8>() != U::<8>::from(0xFFu8));
+            let need_na = notmc & !sbad & sseen & unicast_dst
+                & self.rsv_r.get() & self.na_s.get() & self.src_tgt_r.get();
             let lrn_go = is_ck1 & isna & need_na & learn.ready();
             if lrn_go.to_bool() {
                 learn.send(NdLearn {
                     ip: tgt,
-                    mac: mux(sseen, smac, esrc),
+                    mac: smac,
                 });
             }
             let ns_ok = is_ck1 & !isna & ok_ns;
@@ -693,8 +690,8 @@ impl<T: ArpTiming>
             // Learning (F5/F6): only an NA that answers our outstanding solicitation.
             check!(
                 !lrn_go
-                    | (isna & self.h255.get() & self.ml24.get() & self.gd.get() & !sbad & notmc),
-                "learn only from a well formed NA with hop limit 255 (N4)"
+                    | (isna & self.h255.get() & self.ml24.get() & self.gd.get() & !sbad & notmc & sseen & unicast_dst),
+                "learn only from a unicast NA with hop limit 255 and a valid target LLA (N4)"
             );
             // `rsv_r` and `src_tgt_r` are registered one cycle before CK1 uses them: the target and
             // the address being resolved cannot change in between, and the wait flag may have

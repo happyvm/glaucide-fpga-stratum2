@@ -197,8 +197,9 @@ fn client_t1_uses_confirmed_sfd_during_icmp_bursts() {
 }
 
 #[derive(Default)]
-struct Signed6;
-impl ConfigSet for Signed6 {
+struct Signed6<const RANDOM: bool = false>;
+impl<const RANDOM: bool> ConfigSet for Signed6<RANDOM> {
+    const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
     const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
     const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;

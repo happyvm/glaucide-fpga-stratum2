@@ -375,10 +375,12 @@ L'option `--cmac-upstream` sélectionne le client 32 bits authentifié sur
 le cœur 100/50/25 MHz. La carte utilise `192.168.0.250` et interroge
 l'amont IPv4 indiqué par `GLAUCIDE_CMAC_PEER4` (huit chiffres
 hexadécimaux en ordre réseau, `c0a80020` pour `192.168.0.32`).
-Le client émet et accepte le format de 68 octets, soit l'en-tête NTP
-de 48 octets, le Key ID de 4 octets et le tag AES-CMAC de 16 octets.
-Pour ce profil, toute réponse sans authentification valide est écartée
-avant le traitement des mesures et des KoD.
+Pour ajouter un amont IPv6 qui partage la clé du profil, renseigner
+`GLAUCIDE_CMAC_PEER6` avec 32 chiffres hexadécimaux en ordre réseau.
+Le client émet une requête de 68 octets. En réception, il vérifie
+l'en-tête de 48 octets et les extensions éventuelles avec l'identifiant
+de clé de 4 octets et le tag de 16 octets qui terminent le datagramme.
+Une mesure ou un KoD exige une authentification valide.
 
 Générez une clé AES-128 propre au banc et stockez-la dans un fichier
 privé. Le RTL généré et le bitstream contiennent cette clé.

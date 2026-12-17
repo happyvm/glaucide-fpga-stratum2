@@ -288,7 +288,8 @@ impl ConfigSet for BoardChrony {
     const GUA_ENABLED: bool = BoardAconet::GUA_ENABLED;
     const UPSTREAM: [(bool, u128, bool); 4] = [
         (false, read_hex(option_env!("GLAUCIDE_CMAC_PEER4"), 8, 0xc0a80020), true),
-        (false, 0, false),
+        (true, read_hex(option_env!("GLAUCIDE_CMAC_PEER6"), 32, 0),
+            option_env!("GLAUCIDE_CMAC_PEER6").is_some()),
         (false, 0, false),
         (false, 0, false),
     ];

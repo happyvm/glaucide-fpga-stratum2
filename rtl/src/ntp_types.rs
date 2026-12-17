@@ -51,9 +51,9 @@ pub(crate) fn valid_server_times(t2: U<64>, t3: U<64>, reference: U<64>, last_t3
     Bit::from(t2 != 0u64) & Bit::from(t3 != 0u64) & Bit::from(t3 != last_t3) & reference_ok
 }
 
-/// One word of an unsigned extension chain (RFC 7822 §3). Remaining
-/// counts body words after the header. The last field needs 28 bytes;
-/// earlier fields need 16. The caller bypasses this for the fixed CMAC format.
+/// Parse one word of an extension chain (RFC 7822 §3). Remaining counts
+/// body words after the header. Each field needs 16 bytes. The short flag
+/// marks a field below 28 bytes for callers checking an unsigned trailer.
 #[txhdl::lower]
 pub(crate) fn unsigned_extension_word(
     remaining: U<14>, short: Bit, bad: Bit, data: U<32>, keep: U<4>,

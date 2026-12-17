@@ -250,6 +250,37 @@ fn rfc5905_a5_5_6_panic_cannot_refresh_the_watch_timer_or_replay_a_correction() 
 }
 
 #[test]
+fn rfc5905_s11_3_watch_restarts_at_an_accepted_correction_after_a_spike() {
+    const WATCH: u64 = 900 * Q32;
+    const TIMER_TICK: u64 = 1 << 16;
+    for start in [0u64, 0u64.wrapping_sub(450 * Q32)] {
+        for sign in [-1i64, 1] {
+            let at = |age| start.wrapping_add(age);
+            let mut b = locked(start, 4);
+            let excursion = sign * Q32 as i64;
+            let spike = at(16 * Q32);
+            let ignored = observe(&mut b, spike, spike, excursion, 4);
+            assert_eq!((ignored.state, ignored.trim), (SPIK, 0));
+
+            let recovered = at(64 * Q32);
+            let clean = observe(&mut b, recovered, recovered, 0, 6);
+            assert_eq!((clean.state, clean.synced, clean.trim), (SYNC, true, 0));
+            assert_eq!(b.corrected_at.get().raw(), recovered as u128);
+
+            let new_deadline = recovered.wrapping_add(WATCH);
+            for now in [at(WATCH), new_deadline.wrapping_sub(TIMER_TICK)] {
+                let ignored = observe(&mut b, now, now, excursion, 6);
+                assert_eq!((ignored.state, ignored.trim), (SPIK, 0));
+                assert_eq!(b.corrected_at.get().raw(), recovered as u128);
+            }
+            let slew = observe(&mut b, new_deadline, new_deadline, excursion, 6);
+            assert_eq!((slew.state, signed32(slew.trim)), (SPIK, sign * i64::from(MAXTRIM)));
+            assert_eq!(b.corrected_at.get().raw(), new_deadline as u128);
+        }
+    }
+}
+
+#[test]
 fn rfc5905_a5_5_6_persistent_slew_reverses_without_integrator_windup() {
     for sign in [-1i64, 1] {
         let mut b = locked(0, 4);
@@ -272,5 +303,42 @@ fn rfc5905_a5_5_6_persistent_slew_reverses_without_integrator_windup() {
         let t = t + 16 * Q32;
         let o = observe(&mut b, t, t, offset, 4);
         assert_eq!((o.state, o.synced, o.trim), (SPIK, false, 0));
+    }
+}
+
+#[test]
+fn rfc5905_s11_3_holdover_boundaries_preserve_learned_frequency_across_an_era() {
+    for poll in 4..=10 {
+        let period = Q32 << poll;
+        let stamp = 0u64.wrapping_sub(period / 2);
+        for offset in [-2_000_003, 2_000_003] {
+            let mut board = locked(stamp.wrapping_sub(period), poll);
+            let accepted = observe(&mut board, stamp, stamp, offset, poll);
+            let (slew, frequency) = terms(offset, period, poll, true);
+            assert_ne!(frequency, 0);
+            assert_eq!(signed32(accepted.trim), slew + frequency);
+            for (age, trim, synced) in [
+                (period - 1, slew + frequency, true),
+                (period, frequency, true),
+                (8 * period - 1, frequency, true),
+                (8 * period, frequency, false),
+                (8 * period + 1, frequency, false),
+            ] {
+                let now = stamp.wrapping_add(age);
+                // Offer the same previously accepted T4 with a changed
+                // offset so a duplicate admitted as fresh is observable.
+                let duplicate = observe(&mut board, now, stamp, -offset, poll);
+                assert_eq!(
+                    (duplicate.state, duplicate.synced, signed32(duplicate.trim)),
+                    (SYNC, synced, trim),
+                    "poll {poll}, offset {offset}, elapsed {age}"
+                );
+                assert_eq!(board.corrected_at.get().raw(), u128::from(stamp));
+            }
+            let now = stamp.wrapping_add(9 * period);
+            let resumed = observe(&mut board, now, now, 0, poll);
+            assert_eq!((resumed.synced, signed32(resumed.trim)), (true, frequency));
+            assert_eq!(board.corrected_at.get().raw(), u128::from(now));
+        }
     }
 }

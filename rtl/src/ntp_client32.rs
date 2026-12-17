@@ -161,7 +161,12 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub m_path: Reg<Bit>,
     pub t2: Reg<U<64>>,
     pub t3: Reg<U<64>>,
-    pub cmac_mid: Reg<U<128>>,
+    pub cmac_rx_pos: Reg<U<11>>,
+    pub cmac_rx_len: Reg<U<11>>,
+    pub cmac_data_len: Reg<U<11>>,
+    pub cmac_rx_shift: Reg<U<96>>,
+    pub cmac_rx_blocks: Mem<U<128>, 128, DefaultClock>,
+    pub cmac_rx_block: Reg<U<128>>,
     pub cmac_wire_tag: Reg<U<128>>,
     pub cmac_wire_id: Reg<U<32>>,
     pub cmac_partial: Reg<Bit>,
@@ -169,7 +174,7 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub cmac_tx_nonce: Reg<U<64>>,
     pub aes_state: Reg<U<128>>,
     pub aes_cols: Reg<U<96>>,
-    pub aes_block: Reg<U<2>>,
+    pub aes_block: Reg<U<7>>,
     pub aes_column: Reg<U<2>>,
     pub aes_round: Reg<U<4>>,
     // Arithmetic.
@@ -266,7 +271,12 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             m_path: Default::default(),
             t2: Default::default(),
             t3: Default::default(),
-            cmac_mid: Default::default(),
+            cmac_rx_pos: Default::default(),
+            cmac_rx_len: Default::default(),
+            cmac_data_len: Default::default(),
+            cmac_rx_shift: Default::default(),
+            cmac_rx_blocks: Default::default(),
+            cmac_rx_block: Default::default(),
             cmac_wire_tag: Default::default(),
             cmac_wire_id: Default::default(),
             cmac_partial: Default::default(),
@@ -316,6 +326,8 @@ impl<const TAGGED: bool, C: ConfigSet> NtpClient32Of<TAGGED, C> {
     const AUTH: bool = C::CMAC_KEY_ID != 0;
     const KEYS: [u128; 11] = schedule(C::CMAC_KEY);
     const SUBKEY: u128 = subkey(Self::KEYS);
+    const SUBKEY_PARTIAL: u128 =
+        (Self::SUBKEY << 1) ^ if Self::SUBKEY >> 127 != 0 { 0x87 } else { 0 };
     const LENGTH: u8 = if Self::AUTH { CMAC_LEN } else { REQ_LEN as u8 };
     const TX_ADJ: u64 = if Self::AUTH {
         (CMAC_TX_CYCLES * super::CLOCK_PERIOD_PS * (1u64 << 32) + 500_000_000_000)
@@ -618,7 +630,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             let ival_m = mux(in_burst, U::<17>::from(0x1_FFFFu32), pt_s);
             let pcl = poll_clamp(poll_log2.get());
             let kxw = kx_s.zext::<8>();
-            let ecur = mux(kxw > pcl, kxw, pcl);
+            let backed_off = kxw > pcl;
+            let ecur = mux(backed_off, kxw, pcl);
             // `pt` of slot i from its own `kx`.
             let pe0 = mux(
                 self.kx0.get().zext::<8>() > pcl,
@@ -752,8 +765,33 @@ impl<const TAGGED: bool, C: ConfigSet>
             let plain_length = mux(extension,
                 Bit::from(ext_left == 0u8) & !ext_short & !ext_bad,
                 Bit::from(rx_length == 48u8));
-            let auth_length = Bit::from(pos == 64u8) & Bit::from(b.keep == 15u8)
-                & !self.cmac_partial.get() & Bit::from(self.cmac_wire_id.get() == C::CMAC_KEY_ID);
+            // The last 20 UDP payload bytes contain the key ID and tag.
+            let auth_meta_ok = Bit::from(mh.len >= CMAC_LEN as u16)
+                & Bit::from(mh.len <= 1518u16) & Bit::from(mh.len.slice::<0, 2>() == 0u8);
+            let auth_pos = self.cmac_rx_pos.get();
+            let auth_next = auth_pos + 4u8;
+            let auth_len = self.cmac_rx_len.get();
+            let covered_len = self.cmac_data_len.get();
+            let within_auth = Bit::from(auth_pos < auth_len);
+            let covered = Bit::from(auth_pos < covered_len);
+            let auth_take = cmac & take_b & within_auth;
+            let covered_take = auth_take & covered;
+            let complement = Bit::from(self.ext_left.get() == 0u8)
+                & Bit::from(data.slice::<16, 16>() == 0x2005u16);
+            let block_word = auth_pos.slice::<2, 2>();
+            let complete_block = Bit::from(block_word == 3u8);
+            let final_data_word = Bit::from(auth_next == covered_len);
+            let packed = self.cmac_rx_shift.get().concat::<32, 128>(data);
+            // RFC 4493 pads the last partial block with 0x80 then zeros.
+            let single_word = data.concat::<8, 40>(U::<8>::from(0x80u8)).zext::<128>();
+            let padded = mux(block_word == 0u8, single_word << 88u32,
+                mux(block_word == 1u8, (packed << 64u32) | (U::<128>::from(0x80u8) << 56u32),
+                    (packed << 32u32) | (U::<128>::from(0x80u8) << 24u32)));
+            let auth_block_data = mux(complete_block, packed, padded);
+            let auth_length = within_auth & Bit::from(auth_next == auth_len)
+                & Bit::from(b.keep == 15u8) & !self.cmac_partial.get()
+                & Bit::from(self.ext_left.get() == 0u8) & !self.ext_bad.get()
+                & Bit::from(self.cmac_wire_id.get() == C::CMAC_KEY_ID);
             let rx_ok = !b.err & self.hit.get()
                 & mux(cmac, auth_length & f_out & self.oke.get(), plain_length);
             let d64 = data.zext::<64>();
@@ -923,7 +961,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let at40 = Bit::from(k == 40);
             let ts_b = mux(at40, t1p.slice::<32, 32>(), t1r.slice::<32, 32>());
             let first_word = (U::<32>::from(REQ_B0) << 24u32)
-                | (poll_log2.get().zext::<32>() << 8u32)
+                | (mux(backed_off, kxw, poll_log2.get()).zext::<32>() << 8u32)
                 | precision.get().zext::<32>();
             let ntp_word = mux(
                 Bit::from(k >= 40u8),
@@ -953,7 +991,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             }
             let send_p = send_p4 | send_p6;
 
-            // CMAC over exactly three full 16-byte NTP header blocks.
+            // CMAC signs three header blocks and verifies a variable number of blocks.
             // One AES column per cycle; the same engine signs and verifies.
             let sign = cmac & send_p & Bit::from(k == 44u8);
             let verify = cmac & rx_done & rx_ok;
@@ -963,7 +1001,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             let block = self.aes_block.get();
             let round_last = Bit::from(round == 10u8);
             let column_last = Bit::from(column == 3u8);
-            let block_last = Bit::from(block == 2u8);
+            let last_rx_block = (covered_len - 1u8).slice::<4, 7>();
+            let block_last = Bit::from(block == mux(is_sign, U::<7>::from(2u8), last_rx_block));
             let block_end = round_last & column_last;
             let aes_done = aes_run & block_end & block_last;
             let rk0 = U::<128>::from(Self::KEYS[0]);
@@ -986,10 +1025,13 @@ impl<const TAGGED: bool, C: ConfigSet>
             let result = self.aes_cols.get().concat::<32, 128>(aes_word);
             let cmac_tx0 = self.cmac_tx_first.get().zext::<128>() << 96u32;
             let cmac_tx2 = self.cmac_tx_nonce.get().zext::<128>();
-            let cmac_rx2 = t2.concat::<64, 128>(t3);
-            let next0 = mux(is_sign, zero, self.cmac_mid.get());
-            let next1 = mux(is_sign, cmac_tx2, cmac_rx2) ^ U::<128>::from(Self::SUBKEY);
-            let next_block = mux(block == 0u8, next0, next1);
+            let next_index = block + 1u8;
+            let rx_read_index = mux(is_verify, next_index, U::<7>::from(0u8));
+            let rx_subkey = mux(covered_len.slice::<0, 4>() == 0u8,
+                U::<128>::from(Self::SUBKEY), U::<128>::from(Self::SUBKEY_PARTIAL));
+            let next_rx = self.cmac_rx_block.get() ^ mux(next_index == last_rx_block, rx_subkey, zero);
+            let next_tx = mux(block == 0u8, zero, cmac_tx2 ^ U::<128>::from(Self::SUBKEY));
+            let next_block = mux(is_sign, next_tx, next_rx);
             let authenticated = Bit::from(self.aes_state.get() == self.cmac_wire_tag.get());
 
             // ------------------------------------------- per-slot writes
@@ -1170,6 +1212,9 @@ impl<const TAGGED: bool, C: ConfigSet>
                     pos: U::<7>::from(0u8),
                     ext_left: U::<14>::from(0u8), ext_short: Bit::Zero, ext_bad: Bit::Zero,
                     cmac_partial: Bit::Zero,
+                    cmac_rx_pos: U::<11>::from(0u8),
+                    cmac_rx_len: mux(auth_meta_ok, mh.len.slice::<0, 11>(), U::<11>::from(0u8)),
+                    cmac_data_len: mh.len.slice::<0, 11>() - 20u8,
                 },
                 do_sc ? {
                     st: sc_next,
@@ -1180,13 +1225,19 @@ impl<const TAGGED: bool, C: ConfigSet>
                 scan_decide & !sc_act ? sp: ix + U::<2>::from(1u8),
                 take_b & Bit::from(pos < Self::LENGTH) ? pos: mux(Bit::from(rx_length > Self::LENGTH), U::<7>::from(Self::LENGTH), rx_length),
                 take_b & extension & !cmac ? { ext_left: ext_left, ext_short: ext_short, ext_bad: ext_bad },
+                auth_take & extension & covered ? {
+                    ext_left: ext_left, ext_bad: ext_bad | complement,
+                },
                 use_port & (send_q4 | send_q6) & allocate_port ? m_port.at(ix): new_port,
                 use_port & w_dis ? m_port.at(ix): U::<16>::from(0u8),
-                cmac & take_b & Bit::from(b.keep != 15u8) ? cmac_partial: Bit::One,
-                cmac & take_b & Bit::from(pos >= 16u8) & Bit::from(pos < 32u8) ?
-                    cmac_mid: (self.cmac_mid.get() << 32u32) | data.zext::<128>(),
-                cmac & take_b & Bit::from(pos == 48u8) ? cmac_wire_id: data,
-                cmac & take_b & Bit::from(pos >= 52u8) & Bit::from(pos < 68u8) ?
+                auth_take ? cmac_rx_pos: auth_next,
+                auth_take & (Bit::from(b.keep != 15u8) | b.err) ? cmac_partial: Bit::One,
+                covered_take ? cmac_rx_shift: packed.slice::<0, 96>(),
+                covered_take & (complete_block | final_data_word) ?
+                    cmac_rx_blocks.at(auth_pos.slice::<4, 7>()): auth_block_data,
+                cmac ? cmac_rx_block: self.cmac_rx_blocks.read(rx_read_index),
+                auth_take & Bit::from(auth_pos == covered_len) ? cmac_wire_id: data,
+                auth_take & Bit::from(auth_pos > covered_len) ?
                     cmac_wire_tag: (self.cmac_wire_tag.get() << 32u32) | data.zext::<128>(),
                 tagged ? awaiting_tx: (pending & !retire) | armed,
                 tagged ? tx_anchor: (self.tx_anchor.get() | anchors) & !reset_anchor,
@@ -1234,10 +1285,10 @@ impl<const TAGGED: bool, C: ConfigSet>
                 sign ? st: U::<4>::from(S_SIGN),
                 aes_done ? st: mux(is_sign, U::<4>::from(S_PAY), U::<4>::from(S_VERIFY_DONE)),
                 (sign | verify) ? {
-                    aes_block: U::<2>::from(0u8),
+                    aes_block: U::<7>::from(0u8),
                     aes_round: U::<4>::from(1u8),
                     aes_column: U::<2>::from(0u8),
-                    aes_state: mux(sign, cmac_tx0, hdr) ^ rk0,
+                    aes_state: mux(sign, cmac_tx0, self.cmac_rx_block.get()) ^ rk0,
                 },
                 aes_run ? {
                     aes_column: column + U::<2>::from(1u8),
@@ -1247,7 +1298,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     aes_round: mux(round_last, U::<4>::from(1u8), round + U::<4>::from(1u8)),
                     aes_state: mux(round_last & !block_last, result ^ next_block ^ rk0, result),
                 },
-                aes_run & block_end ? aes_block: block + U::<2>::from(1u8),
+                aes_run & block_end ? aes_block: next_index,
                 w_t40 ? t1r: nonce << 32u32,
                 send_p & Bit::from(k > 40) ? t1r: t1r << 32u32,
                 w_sent ? st: U::<4>::from(S_SCAN),
