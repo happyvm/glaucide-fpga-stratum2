@@ -148,7 +148,9 @@
 //!   (about +-2^31 s); the comparison `offset_r >= offset_0` is signed (bias
 //!   trick `x ^ 2^63`).
 //! * `peer` is 2 bits: every index is a peer, there is no out-of-range case.
-//! * After reset every memory is zero: `reach = 0`, `hv = 0`.
+//! * On reset a four-bit mask invalidates all peer histories. Distributed
+//!   RAM may retain its data, but the first event starts with reach and
+//!   result validity cleared, including when that event is a miss.
 //!
 //! # Invariants the formal properties can be written from
 //!
@@ -292,7 +294,7 @@ fn shr8v(x: U<8>, n: U<4>) -> U<8> {
     )
 }
 
-/// `1 << n` for `n` in 0..=7 (0 beyond). Formal only.
+/// `1 << n` for `n` in 0..=7 (0 beyond).
 #[lower]
 fn onehot8(n: U<4>) -> U<8> {
     mux(
@@ -506,6 +508,8 @@ pub struct ClockFilter {
     #[distributed]
     pub m_eff: Mem<U<37>, 8, DefaultClock>,
     // Per peer state.
+    /// One bit per peer, cleared by synchronous reset independently of RAM.
+    pub initialized: Reg<U<4>>,
     #[distributed]
     pub p_head: Mem<U<3>, 4, DefaultClock>,
     #[distributed]
@@ -607,7 +611,14 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     | Bit::from(sh.ref_id == local.slice::<64, 32>())
                     | Bit::from(sh.ref_id == peer_id(peer_ids.get(), sh.peer)));
             let insert = take_s & !circular;
-            let reset_peer = take_s & (circular | Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0)));
+            // A warm reset need not change the epoch bit. Forget stale reach
+            // and the retained winner before the first event for each peer.
+            // The ring head may start anywhere once old slots are unreachable.
+            let peer_bit = onehot8(ep.zext::<4>()).slice::<0, 4>();
+            let initialized = self.initialized.get();
+            let first = take & Bit::from((initialized & peer_bit) == 0u8);
+            let reset_peer = first
+                | (take_s & (circular | Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0))));
             let hd_n = self.p_head.read(ep) - U::<3>::from(1u8);
             let previous_reach = mux(reset_peer, U::<8>::from(0u8), self.p_reach.read(ep));
             let rc_n = (previous_reach << 1u32) | insert.zext::<8>();
@@ -1029,7 +1040,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                         & Bit::from(self.p_reach.read(wp) == self.q_reach.get())),
                 "head and reach of a peer change only when an event of that peer is taken"
             );
-            check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "tnow and the metadata of a peer change only when a sample of that peer is taken (a miss leaves them)");
+            check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "only a sample or the first event after reset can change peer metadata");
             check!(
                 !q_v | self.q_acc.get()
                     | ((!(self.p_hv.read(wp).bit(0) ^ self.q_hv.get())
@@ -1066,6 +1077,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
 
             with!(self <= {
                 // Intake: shift the stage ring, reach, store the sample.
+                take ? initialized: initialized | peer_bit,
                 take ? p_head.at(ep): hd_n,
                 take ? p_reach.at(ep): rc_n,
                 insert ? m_off.at(widx): sh.offset,
@@ -1073,8 +1085,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 insert ? m_dsp.at(widx): packed_disp,
                 insert ? m_t4.at(widx): sh.t4,
                 take_s ? p_tnow.at(ep): sh.t4,
-                take_s ? p_meta.at(ep): meta_n,
-                take_s ? p_epoch.at(ep): sh.epoch.zext::<1>(),
+                (take_s | first) ? p_meta.at(ep): mux(take_s, meta_n, U::<106>::from(0u8)),
+                (take_s | first) ? p_epoch.at(ep): (take_s & sh.epoch).zext::<1>(),
                 take ? {
                     st: U::<4>::from(S_AGE),
                     cp: ep,
@@ -1258,7 +1270,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 q_rjit: self.p_rjit.read(wp_n),
                 q_ws: e_s & Bit::from(e_slot == wa_n),
                 q_tk: (e_s | e_m) & Bit::from(e_p == wp_n),
-                q_tks: e_s & Bit::from(e_p == wp_n),
+                q_tks: (e_s | first) & Bit::from(e_p == wp_n),
                 q_acc: Bit::from(st == S_ACC) & Bit::from(cp == wp_n),
                 s_acc ? m_acc: Bit::One,
                 send_o ? {

@@ -184,6 +184,15 @@ struct Result {
 /// order across the two channels is only defined for an idle unit). `take(t)`:
 /// the consumer reads `stats` in cycle t.
 fn run(evs: &[Ev], seq: bool, take: impl Fn(usize) -> bool) -> Vec<Result> {
+    run_with_reset(evs, seq, take, None)
+}
+
+fn run_with_reset(
+    evs: &[Ev],
+    seq: bool,
+    take: impl Fn(usize) -> bool,
+    mut reset_before: Option<usize>,
+) -> Vec<Result> {
     let (st_t, st_r) = chan::<Sample, DefaultClock>();
     let (mi_t, mi_r) = chan::<U<2>, DefaultClock>();
     let (ou_t, ou_r) = chan::<PeerStat, DefaultClock>();
@@ -204,6 +213,13 @@ fn run(evs: &[Ev], seq: bool, take: impl Fn(usize) -> bool) -> Vec<Result> {
         );
         if next < evs.len() {
             let answered = out.len() == next;
+            if answered && reset_before == Some(next) {
+                txhdl::comp::set_reset(true);
+                sim.cycle();
+                txhdl::comp::set_reset(false);
+                reset_before = None;
+                t += 1;
+            }
             let kind_ok = next == 0
                 || answered
                 || std::mem::discriminant(&evs[next]) == std::mem::discriminant(&evs[next - 1]);
@@ -342,6 +358,39 @@ fn miss_on_a_fresh_peer_and_reach_register() {
     }
     assert!(!r[9].stat.valid);
     assert_eq!(r[9].stat.reach, 0);
+}
+
+#[test]
+fn warm_reset_forgets_every_peer_even_when_the_clock_epoch_repeats() {
+    let mut evs = vec![];
+    // Fill each history with a lower-delay winner and a later T4. Without
+    // invalidation the old estimate can win over every fresh measurement.
+    for i in 0..8 {
+        for p in 0..4 {
+            let mut s = Smp::new(p, -1234, MS, 500, T0 + (100 + i) * SEC);
+            s.epoch = p == 3;
+            evs.push(Ev::S(s));
+        }
+    }
+    let reset = evs.len();
+    evs.extend([Ev::M(3), Ev::M(1)]);
+    for p in [2, 1, 0, 3] {
+        evs.push(Ev::S(Smp::new(p, 987654, 30 * MS, 1000, T0)));
+        evs.push(Ev::M(p));
+    }
+    let cold = run(&evs[reset..], true, |_| true);
+    let warm = run_with_reset(&evs, true, |_| true, Some(reset));
+    for (a, b) in warm[reset..].iter().zip(&cold) {
+        assert_eq!(a.stat, b.stat);
+        assert_eq!(a.epoch, b.epoch);
+        assert_eq!(a.got - a.sent, b.got - b.sent);
+    }
+    assert!(warm[reset..reset + 2].iter().all(|r| !r.stat.valid && r.stat.reach == 0));
+    for pair in warm[reset + 2..].chunks_exact(2) {
+        assert!(pair[0].stat.valid && pair[1].stat.valid);
+        assert_eq!((pair[0].stat.reach, pair[1].stat.reach), (1, 2));
+        assert_eq!(pair[1].stat.offset, 987654);
+    }
 }
 
 #[test]
