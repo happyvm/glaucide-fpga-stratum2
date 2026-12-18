@@ -106,14 +106,13 @@ pub fn csum16_ok_after_add(acc: U<16>, word: U<16>) -> Bit {
     Bit::from(wide == 0xffffu32) | Bit::from(wide == 0x1fffeu32)
 }
 
-/// `csum_fold(acc) == 0xFFFF` (the receiver's test) with a single fold:
-/// the first fold `x1 = (acc & 0xFFFF) + (acc >> 16)` is at most 0x1FFFE,
-/// and the second fold gives 0xFFFF exactly when `x1` is 0xFFFF or
-/// 0x1FFFE. One addition shorter than the fold and compare (task T5.3).
+/// The double fold yields 0xffff exactly when the first sum is 0xffff
+/// (complementary halves) or 0x1fffe (both halves are 0xffff).
+/// Test these patterns without a carry chain in the RX path.
 #[lower]
 pub fn csum_ok(acc: U<32>) -> Bit {
-    let x1 = (acc & U::<32>::from(0xFFFFu32)) + (acc >> 16u32);
-    Bit::from(x1 == U::<32>::from(0xFFFFu32)) | Bit::from(x1 == U::<32>::from(0x1FFFEu32))
+    Bit::from(acc.slice::<0, 16>() == !acc.slice::<16, 16>())
+        | Bit::from(acc == 0xffff_ffffu32)
 }
 
 /// Sum of the eight 16-bit words of a 128-bit address, as a balanced tree

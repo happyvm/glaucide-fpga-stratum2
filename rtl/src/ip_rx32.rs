@@ -57,7 +57,8 @@ pub struct IpClass32<const V6: bool> {
     pub opt_count: Reg<U<4>>,
     pub opt_done: Reg<Bit>,
     pub opt_ended_frame: Reg<Bit>,
-    pub opt_sum: Reg<U<32>>,
+    // At most 30 halfwords (IHL=15), hence at most 30 * 65535.
+    pub opt_sum: Reg<U<21>>,
     pub opt_state: Reg<U<11>>,
     pub icmp: Reg<Bit>,
     pub udp: Reg<Bit>,
@@ -162,8 +163,8 @@ impl<const V6: bool>
             let take_opt = header_available & scan_options & !opt_done & word_available;
             let next_opt_count = opt_count + 1u8;
             let last_opt = w.last | Bit::from(next_opt_count == ihl - 5u8);
-            let opt_sum = mux(opt_first, h.sum, self.opt_sum.get())
-                + w.data.slice::<16, 16>().zext::<32>() + w.data.slice::<0, 16>().zext::<32>();
+            let opt_sum = mux(opt_first, h.sum.slice::<0, 21>(), self.opt_sum.get())
+                + w.data.slice::<16, 16>().zext::<21>() + w.data.slice::<0, 16>().zext::<21>();
             let opt_state = self.opt_state.get();
             let opt_lane0 = ipv4_option_byte(opt_state, w.data.slice::<24, 8>());
             let opt_lane1 = ipv4_option_byte(opt_lane0, w.data.slice::<16, 8>());
@@ -175,7 +176,11 @@ impl<const V6: bool>
                 opt_done & !self.opt_ended_frame.get() & clean_options,
                 Bit::from(ihl == 5u8),
             );
-            let valid4 = basic4 & options_ok & csum_ok(mux(scan_options, self.opt_sum.get(), h.sum));
+            // The held header cannot change until take_h. Select the sum
+            // with registered state, independently of address/length checks.
+            // options_ok blocks admission until the last option is included.
+            let header_sum = mux(opt_done, self.opt_sum.get().zext::<32>(), h.sum);
+            let valid4 = basic4 & options_ok & csum_ok(header_sum);
             let valid = h.complete & h.payload & mux(v6, valid6, valid4);
             // Only atomic UDP is supported. Offset zero and M=0 mean the
             // packet is independent of every other fragment with this ID.
@@ -268,6 +273,14 @@ impl<const V6: bool>
             if (take & emit & fu).to_bool() {
                 uw.send(ob);
             }
+            check!(
+                !take_opt | (Bit::from(h.sum <= 655350u32) & Bit::from(opt_count < 10u8)),
+                "IPv4 sum covers five prefix words and at most ten option words"
+            );
+            check!(
+                !(!v6 & header_available & options_ok) | Bit::from(opt_done == scan_options),
+                "IPv4 checksum selects the complete header under backpressure"
+            );
             check!(
                 !fwd | held | Bit::from(left > 0u8),
                 "native IP forwarding has a positive remaining length"

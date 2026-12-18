@@ -135,3 +135,141 @@ fn completion_type_and_cookie_follow_only_successful_frames() {
     assert!(input.is_empty() && underruns.is_empty());
     assert_eq!(got, expected);
 }
+
+// Use non-repeating bytes across both half-word boundaries, with a different
+// timestamp in the adjacent NTP field to catch an off-by-two-word selection.
+fn tagged_frame(v6: bool, client: bool, cookie: u64) -> Vec<FrameWord32> {
+    let base = if v6 { 62 } else { 42 };
+    let mut frame = vec![0u8; base + 48 + 4];
+    frame[12..14].copy_from_slice(if v6 { &[0x86, 0xdd] } else { &[8, 0] });
+    frame[if v6 { 20 } else { 23 }] = 17;
+    frame[base - 8..base - 4].copy_from_slice(&[0, 123, 0, 123]);
+    frame[base - 4..base - 2].copy_from_slice(&56u16.to_be_bytes());
+    frame[base] = if client { 0x23 } else { 0x24 };
+    frame[base + 1] = if client { 0 } else { 2 };
+    let offset = base + if client { 40 } else { 32 };
+    frame[base + 32..base + 48].fill(0xa5);
+    frame[offset..offset + 8].copy_from_slice(&cookie.to_be_bytes());
+    frame.chunks(4).enumerate().map(|(i, part)| {
+        let mut bytes = [0; 4];
+        bytes[..part.len()].copy_from_slice(part);
+        FrameWord32 {
+            data: U::from(u32::from_be_bytes(bytes)),
+            keep: U::from(if part.len() == 4 { 15u8 } else { 12u8 }),
+            last: Bit::from_bool(4 * (i + 1) >= frame.len()),
+            err: Bit::Zero,
+        }
+    }).collect()
+}
+
+#[test]
+fn cookie_slices_survive_a_full_tx_store_on_each_beat() {
+    for (v6, client, first_word) in [(false, false, 18), (false, true, 20),
+                                     (true, false, 23), (true, true, 25)] {
+        for stop in first_word..first_word + 3 {
+            let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+            let (otx, orx) = chan::<FrameWord32, DefaultClock>();
+            let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+            let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
+            let mut dut = TxWords32G::<5, 32, 6, DefaultClock, DefaultClock, true>::default();
+            let (wp, rp, pos) = (dut.wptr.clone(), dut.rb.clone(), dut.word_pos.clone());
+            let mut sim = Running::new(dut.run(
+                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx),
+            ));
+
+            // Two words can drain into the output channel before it stalls.
+            let filler_len = 32 + 2 - stop;
+            let mut input = vec![FrameWord32 {
+                data: U::from(0u32), keep: U::from(15u8), last: Bit::Zero, err: Bit::Zero,
+            }; filler_len];
+            input[filler_len - 1].last = Bit::One;
+            let cookie = 0xfe01_2345_6789_abcd;
+            input.extend(tagged_frame(v6, client, cookie));
+            let mut sent = 0;
+            let mut blocked = 0;
+            let mut first = true;
+            let mut got = Vec::new();
+            for cycle in 0..400 {
+                if tx.ready().to_bool() && sent < input.len() {
+                    tx.send(input[sent]);
+                    sent += 1;
+                }
+                sfd.set(Bit::Zero);
+                if cycle < 80 {
+                    if (wp.get() - rp.get()).raw() == 32 && pos.get().raw() == stop as u128
+                        && sent > filler_len + stop {
+                        blocked += 1;
+                    }
+                } else if let Some(word) = orx.recv() {
+                    sfd.set(Bit::from_bool(first));
+                    first = word.last.to_bool();
+                }
+                if let Some(st) = srx.recv() {
+                    got.push((st.client.to_bool(), st.cookie.raw() as u64));
+                }
+                sim.cycle();
+            }
+            assert!(blocked >= 20, "beat {stop} never stalled in a full store");
+            assert_eq!(sent, input.len());
+            assert_eq!(got, [(false, 0), (client, cookie)], "v6={v6}, beat={stop}");
+        }
+    }
+}
+
+#[test]
+fn full_cookie_fifo_allows_abort_then_stalls_only_the_next_commit() {
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+    let (otx, orx) = chan::<FrameWord32, DefaultClock>();
+    let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+    let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
+    let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true>::default();
+    let (wp, rp) = (dut.cookie_wr.clone(), dut.cookie_rd.clone());
+    let (commit, pos) = (dut.cptr.clone(), dut.word_pos.clone());
+    let mut sim = Running::new(dut.run(
+        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx),
+    ));
+
+    // Keep the first SFD pending until all 64 tag slots are occupied.
+    // One-word non-NTP frames isolate tag capacity from data capacity.
+    let mut input = vec![FrameWord32 {
+        data: U::from(0u32), keep: U::from(15u8), last: Bit::One, err: Bit::Zero,
+    }; 64];
+    let mut aborted = tagged_frame(true, true, 0x9876_5432_10fe_dcba);
+    aborted.last_mut().unwrap().err = Bit::One;
+    input.extend(aborted);
+    let cookie = 0x0123_4567_89ab_cdef;
+    let reply = tagged_frame(false, false, cookie);
+    let last_index = reply.len() - 1;
+    input.extend(reply);
+
+    let mut sent = 0;
+    let mut first = true;
+    let mut got = Vec::new();
+    let mut held = 0;
+    for cycle in 0..4000 {
+        if sent < input.len() && tx.ready().to_bool() {
+            tx.send(input[sent]);
+            sent += 1;
+        }
+        sfd.set(Bit::Zero);
+        if cycle < 200 {
+            if sent == input.len() && pos.get().raw() == last_index as u128 {
+                assert_eq!((wp.get() - rp.get()).raw(), 64);
+                assert_eq!(commit.get().raw(), 64);
+                held += 1;
+            }
+        } else if let Some(word) = orx.recv() {
+            sfd.set(Bit::from_bool(first));
+            first = word.last.to_bool();
+        }
+        if let Some(st) = srx.recv() {
+            got.push((st.client.to_bool(), st.cookie.raw() as u64));
+        }
+        sim.cycle();
+    }
+    assert!(held >= 40, "the abort or the final word failed to reach the full queue");
+    let mut expected = vec![(false, 0); 64];
+    expected.push((false, cookie));
+    assert_eq!(got, expected);
+    assert_eq!(wp.get(), rp.get());
+}
