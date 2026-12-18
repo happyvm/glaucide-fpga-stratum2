@@ -1,5 +1,123 @@
 # Analyse temporelle et placements-routages FPGA
 
+## UART, filtre et client NTP, 18 décembre 2026
+
+Comparaison entre `cf6bf2e` et le RTL `4140993` sous Vivado 2026.1
+sur Arty A7-100T. Les deux routages utilisent les quatre amonts français,
+la même table de 1 024 clés de banc côté serveur, le diagnostic
+`--load-test` et 50 ps d’incertitude supplémentaire de hold sur les
+trois horloges issues du MMCM.
+
+### Ressources après routage
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT totales | 40 729 | 40 305 (63,57 %) | −424 |
+| dont LUT en mémoire | 1 941 | 2 009 | +68 |
+| Bascules | 45 724 | 44 557 (35,14 %) | −1 167 |
+| Slices occupées | 14 933 | 14 874 (93,84 %) | −59 |
+| BRAM équivalentes de 36 Kib | 55 | 55 | 0 |
+| DSP | 4 | 4 | 0 |
+
+| Bloc | LUT avant | LUT après | Bascules avant | Bascules après |
+|---|---:|---:|---:|---:|
+| UART de diagnostic | 1 058 | 1 025 | 3 765 | 2 979 |
+| Filtre | 1 964 | 1 871 | 1 178 | 890 |
+| Client amont | 2 630 | 2 556 | 1 497 | 1 423 |
+
+Le rapport hiérarchique attribue aux trois blocs une réduction de
+200 LUT et 1 148 bascules. Le total inclut aussi les variations de
+placement, de réplication et de partage de logique dans le reste du
+design. Il reste 976 slices entièrement libres.
+
+### Marges après routage
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,274 ns | +1,065 ns | +22 ps | +53 ps |
+| Réseau, 50 MHz | +1,961 ns | +1,833 ns | +6 ps | +17 ps |
+| Synchronisation, 25 MHz | +16,001 ns | +16,467 ns | +35 ps | +29 ps |
+| Ensemble, traversées incluses | +1,093 ns | +0,982 ns | +6 ps | +15 ps |
+
+Le pire chemin de setup va du maintien du reset de démarrage à une
+réplique du reset de synchronisation (100 → 25 MHz). La marge de hold
+minimale est sur le passage des commandes du servo à l’horloge rapide
+(25 → 100 MHz). Au sein du domaine réseau, le setup minimal est dans le
+cache xleave du serveur et le hold minimal à l’entrée de la file des
+échantillons.
+
+Vivado a routé les 73 663 connexions, sans erreur de routage, violation
+de timing ni extrémité interne sans contrainte. Les 2 657 extrémités
+analysées par le rapport CDC sont classées sûres. Les neuf avertissements
+DRC de la référence restent présents, un pour les propriétés de tension
+de configuration et huit pour les registres de pipeline DSP.
+
+Les rapports locaux sont dans `out/opt-diagnostics/vivado/reports/`.
+Le bitstream `out/opt-diagnostics/vivado/arty_ntp_load.bit` contient
+les clés de banc. Cette révision reste à qualifier physiquement sur l’Arty.
+
+### Modifications
+
+- **UART** — Les 27 mots d’état entrent directement dans le registre
+  d’émission un cycle avant les 32 compteurs. Cela supprime une banque
+  intermédiaire de 864 bits avant optimisation par Vivado. Le débit,
+  le format et l’instant d’échantillonnage restent identiques.
+- **Filtre** — Les 32 entrées de dispersion gardent les 36 bits utiles
+  et un indicateur de dépassement. Le vieillissement ne peut pas rendre
+  éligible une dispersion déjà supérieure ou égale à 16 secondes.
+  Les huit lectures à adresse constante, nécessaires aux assertions,
+  restent dans le code de vérification. La synthèse utilise sept
+  RAM32M pour les huit dispersions vieillies et sept pour les 32 entrées.
+- **Client** — Un décodeur commun calcule le masque de sondage de l’amont
+  examiné. Le client compare l’origine par mots de 32 bits en séparant
+  le nonce du jeton xleave. Il relit le nonce enregistré pour finir le
+  paquet et calculer la signature. Les quatre nonces de 64 bits restent
+  accessibles simultanément pour identifier les confirmations TX qui
+  arrivent dans le désordre.
+
+Les douze avertissements `Synth 8-7186` de la référence disparaissent.
+La mémoire du filtre possède maintenant un seul port de lecture en
+synthèse. La table de nonces demande explicitement des registres pour
+ses lectures simultanées.
+
+### Vérifications des trois blocs
+
+Les 1 100 tests Rust passent avec
+`cargo test --release -p ntp_fpga --no-fail-fast -- --include-ignored`,
+dont le test long de dérive à ±500 ppm. Les 183 tests Python passent
+aussi. Les nouvelles régressions vérifient chaque bit de dépassement
+de dispersion sur les quatre amonts, toutes les échéances de sondage de
+16 à 131 072 secondes au tick près et le rejet d’une origine composée
+d’une moitié de nonce et d’une moitié de jeton entrelacé.
+
+Le [banc UART](bringup-debug.md#lire-le-diagnostic) compare chaque bit à
+l’historique des entrées sur les deux versions, y compris les échéances
+pendant une émission, deux émissions consécutives et un reset en cours
+de ligne. Le banc du filtre rejoue les 1 100 événements de référence.
+Sur les deux versions, l’attente maximale mesurée une fois la sortie
+disponible est de 598 cycles, sous la borne de 640 cycles.
+
+```sh
+python3 -m unittest discover tools/ntpperf
+iverilog -g2012 -s clock_filter_tb -o out/filter.vvp \
+  out/opt-diagnostics/rtl/arty_top.v rtl/hdl/tests/clock_filter_tb.sv
+vvp out/filter.vvp
+bash tools/formal/filter_client.sh out/opt-diagnostics/rtl/arty_top.v
+```
+
+Les [preuves ciblées](formal-report.md#dispersion-et-sondage-du-client-18-décembre-2026)
+portent sur la dispersion et le masque de sondage. Le
+[banc OpenSSL du client](server-cmac.md#signature-du-client-amont)
+emploie un profil de simulation distinct, avec clés publiques et
+xleave. Il vérifie en IPv4 et IPv6 le maintien du nonce pendant une
+pause de 17 cycles, le rejet des origines incorrectes et l’acceptation
+d’une extension signée avec mesure depuis le T1 confirmé.
+
+Les huit tests de charge et d’horodatage du profil scindé reproduisent
+les 38 mesures de la référence, avec 12 288 réponses pour 12 288
+requêtes à 1 Gbit/s logique. La [limite de T3 sous trafic ICMP](#horodatage-sur-le-mii-simulé-à-100-mbits)
+reste présente en mode classique. Le MII physique reste à 100 Mbit/s.
+
 ## Sélection NTP et chemin IPv6, 18 décembre 2026
 
 La référence est le commit `6960346` avec quatre amonts français, les
