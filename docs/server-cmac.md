@@ -44,6 +44,30 @@ cargo build --release -p ntp_fpga --bin top_gen
 python3 tools/mixed/check_server_cmac.py target/release/top_gen
 ```
 
+## Signature du client amont
+
+Le client conserve le nonce complet dès que le mot à l’octet 40 est
+accepté. Il relit cette même entrée pour l’octet 44 et pour le dernier
+bloc AES-CMAC. En réception, les deux mots de l’origine doivent
+correspondre entièrement au nonce ou entièrement au jeton entrelacé.
+
+Le banc suivant utilise deux clés publiques réservées à la simulation.
+Il interrompt l’émission pendant 17 cycles entre les mots du nonce et
+change les entrées de temps et d’aléa pendant la pause. OpenSSL fournit
+la requête signée attendue et trois réponses signées avec extension.
+Deux réponses ont une origine incorrecte. Seule la troisième doit
+produire un échantillon, avec le T1 confirmé. Le scénario est rejoué
+en IPv4 et IPv6.
+
+```sh
+GLAUCIDE_CMAC_ID_0=00000001 GLAUCIDE_CMAC_KEY_0=2b7e151628aed2a6abf7158809cf4f3c \
+GLAUCIDE_CMAC_ID_1=00000400 GLAUCIDE_CMAC_KEY_1=000102030405060708090a0b0c0d0e0f \
+GLAUCIDE_CMAC_PEER6=20010db8000000000000000000000099 GLAUCIDE_UPSTREAM_XLEAVE=1 \
+cargo run --release -p ntp_fpga --bin top_gen -- out/opt-diagnostics/rtl-cmac \
+  --with-client --native32 --split-clocks --cmac-upstream
+python3 tools/mixed/check_client_cmac.py out/opt-diagnostics/rtl-cmac/arty_top.v
+```
+
 ## Mode entrelacé `xleave`
 
 Le serveur NTPv4 à horloges séparées peut fournir l’horodatage du SFD TX

@@ -24,6 +24,15 @@ Le signal FPGA TX est câblé sur D10. [Contraintes de référence Digilent](htt
 
 ## Lire le diagnostic
 
+Le profil normal transmet 16 compteurs et un mot d’état après le chiffre
+PHY. Le profil `--load-test` transmet 32 compteurs et 27 mots d’état.
+L’UART enregistre les mots d’état dans le registre d’émission un cycle
+avant la capture des compteurs. Une ligne en cours reste figée même si
+les entrées changent. Si une échéance survient pendant l’émission, elle
+est ignorée et les compteurs continuent de progresser. Le test
+`python3 -m unittest discover tools/ntpperf` vérifie le flux série avec
+Icarus, y compris un reset en pleine ligne.
+
 ```text
 D 7 00000002 00000001 00000001 00000000 00000000 00000000 00000000 00000000 00000001 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
 ```

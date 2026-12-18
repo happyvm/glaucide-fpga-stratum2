@@ -1,5 +1,31 @@
 # Suivi des preuves formelles
 
+## Dispersion et sondage du client, 18 décembre 2026
+
+Le [banc Yosys](../tools/formal/filter_client.sh) isole deux calculs du
+Verilog à horloges séparées. La commande suivante vérifie les deux
+propriétés avec le solveur SAT de Yosys.
+
+```sh
+bash tools/formal/filter_client.sh out/opt-diagnostics/rtl/arty_top.v
+```
+
+- Le filtre code la dispersion d’entrée sur 37 bits. Le banc relie cette
+  valeur à l’entrée du calcul de vieillissement, en contournant la mémoire.
+  Pour toute dispersion sur 64 bits et tout accumulateur d’âge sur 80 bits,
+  le résultat et l’éligibilité sont identiques à ceux d’une addition sur
+  65 bits avec saturation à 16 secondes. Le retrait du bit de dépassement
+  dans une copie de contrôle fait échouer la preuve.
+- Pour chaque amont, le masque de sondage régulier correspond au plus grand
+  des deux exposants du cycle précédent, celui du sondage borné à 4…17 et
+  celui du recul après un KoD `RATE`. Les quatre valeurs de recul, le
+  sondage et l’index de lecture sont libres. La preuve porte sur deux cycles
+  hors reset. L’inversion de deux entrées est détectée.
+
+Les deux vérifications réussissent sur le RTL `4140993`. La simulation
+couvre en complément l’adressage des huit échantillons par amont, les
+transitions du planificateur et les échanges réseau.
+
 ## Sélection des quatre amonts, 18 décembre 2026
 
 La preuve ciblée [selection_metadata.sh](../tools/formal/selection_metadata.sh)
