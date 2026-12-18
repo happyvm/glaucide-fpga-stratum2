@@ -61,12 +61,33 @@ fn upstream_poll_recovers_after_late_reply_and_authentic_rate_on_wire() {
     assert!(!board.p.out(0), "authentic RATE did not close the poll");
     assert_eq!(board.p.t40.get().raw(), 0);
 
-    let resumed = next_upstream_poll(&mut board, false, 160_000);
-    let elapsed = board.up_time(resumed.sfd_tick, 0) - board.up_time(current.sfd_tick, 0);
+    // At 100 000x, one pipeline cycle costs 1 ms on the simulated clock.
+    // Check the poll decision against this client's T1 (SFD if confirmed)
+    // before waiting for the new request to traverse the TX pipeline.
+    let t1 = board.p.m_t1.read(0usize).raw() as u64;
+    let stop = board.n + 160_000;
+    while board.p.m_fl.read(0usize).raw() & 2 == 0 {
+        assert!(board.n < stop, "RATE never released the slot");
+        assert!(board.cycle().is_none(), "transmission before the next poll");
+    }
+    let decision = board.up_time(board.n * 2, 0);
     let expected = 1u64 << (POLL + 1 + 32);
+    let elapsed = decision - t1;
     assert!(
         elapsed.abs_diff(expected) <= 1u64 << 27,
-        "incorrect RATE interval"
+        "incorrect RATE decision after {:.6} s",
+        elapsed as f64 / (1u64 << 32) as f64
+    );
+    let resumed = next_upstream_poll(&mut board, false, 1_000);
+    let on_wire = board.up_time(resumed.sfd_tick, 0) - board.up_time(current.sfd_tick, 0);
+    assert!(
+        on_wire >= expected - (1u64 << 26),
+        "RATE shortened on the wire"
+    );
+    eprintln!(
+        "RATE decision {:.6} s, SFD to SFD {:.6} s",
+        elapsed as f64 / (1u64 << 32) as f64,
+        on_wire as f64 / (1u64 << 32) as f64
     );
 
     // Replaying the RATE nonce during the new poll cannot block a fresh
@@ -103,8 +124,9 @@ fn exercise_v3_extension<C: ConfigSet + 'static>(v6: bool) {
     let stamp = board.up_time(poll.sfd_tick, 0);
     let mut payload = build_reply(2, REF_ID, nonce, stamp, stamp);
     payload[0] = 0x9c; // LI=2, VN=3, mode=4
-                       // One 16-byte extension field, including its type and length.
-    payload.extend_from_slice(&[0x12, 0x34, 0, 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    // A final extension without a MAC occupies at least 28 bytes.
+    payload.extend_from_slice(&[0xf9, 0x34, 0, 28]);
+    payload.resize(76, 0);
     let slot = usize::from(v6);
     let truncated = client_upstream_frame(v6, &payload[..47]);
     let mut corrupt = client_upstream_frame(v6, &payload);
@@ -142,10 +164,9 @@ fn exercise_unknown_kiss<C: ConfigSet + 'static>(v6: bool) {
     assert_eq!(board.p.t41.get().raw(), 0);
     let retry = next_upstream_poll(&mut board, v6, 25_000);
     let elapsed = board.up_time(retry.sfd_tick, 0) - board.up_time(request.sfd_tick, 0);
-    // The first wire poll also paid for neighbor resolution. The scheduler
-    // spaces poll starts, including the first one before resolution.
+    // Initial resolution must not eat into the first 2 s interval.
     assert!(
-        elapsed.abs_diff(2u64 << 32) <= 1u64 << 29,
+        elapsed >= (2u64 << 32) - (1u64 << 26) && elapsed <= (2u64 << 32) + (1u64 << 27),
         "first retry spacing {:.3} s",
         elapsed as f64 / (1u64 << 32) as f64
     );

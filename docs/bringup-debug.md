@@ -24,6 +24,15 @@ Le signal FPGA TX est câblé sur D10. [Contraintes de référence Digilent](htt
 
 ## Lire le diagnostic
 
+Le profil normal transmet 16 compteurs et un mot d’état après le chiffre
+PHY. Le profil `--load-test` transmet 32 compteurs et 27 mots d’état.
+L’UART enregistre les mots d’état dans le registre d’émission un cycle
+avant la capture des compteurs. Une ligne en cours reste figée même si
+les entrées changent. Si une échéance survient pendant l’émission, elle
+est ignorée et les compteurs continuent de progresser. Le test
+`python3 -m unittest discover tools/ntpperf` vérifie le flux série avec
+Icarus, y compris un reset en pleine ligne.
+
 ```text
 D 7 00000002 00000001 00000001 00000000 00000000 00000000 00000000 00000000 00000001 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
 ```
@@ -93,6 +102,111 @@ Démarrez l'amont avant de programmer ou redémarrer la carte. Observez les
 salve initiale et la discipline, une requête `ntpdate -qu 192.0.2.10` doit
 recevoir une réponse avec stratum 2, LI 0 et RefID `192.0.2.1`.
 
+## Quatre sources françaises de stratum 1
+
+L'option `--fr-upstream` sélectionne le profil `BoardFrance` pour l'Arty du
+banc. La carte conserve `192.168.0.250/24` et la passerelle `192.168.0.1`.
+Les quatre adresses IPv4 sont câblées à la synthèse dans
+[`rtl/src/config.rs`](../rtl/src/config.rs). Le FPGA ne résout aucun nom DNS.
+
+| Serveur | IPv4 câblée | RefID reçu | Réseau |
+|---|---|---|---|
+| `ntp-0-hq.rdem-systems.com` | `82.65.124.136` | GNSS | AS12322 |
+| `ntp.maison.bitschine.fr` | `176.137.36.37` | GPS | AS5410 |
+| `time1.fwwhub.fr` | `109.190.177.203` | PPS | AS35540 |
+| `time.kuro-home.net` | `82.64.171.216` | GPS | AS12322 |
+
+Le 15 décembre 2026, les quatre serveurs du
+[relevé français](https://ntp.rdem-systems.com/serveur-ntp-france.php)
+ont répondu au PC du banc en stratum 1 avec LI 0. Une panne du réseau
+AS12322 peut affecter deux sources à la fois. Ce profil est destiné au
+prototype individuel. Revérifier les enregistrements DNS et les conditions
+d'accès avant réutilisation. Si une adresse change, il faut régénérer le
+bitstream.
+
+Le client échelonne les départs de 250 ms par source. Tant que le lien
+est indisponible, il autorise au plus sept tentatives rapprochées de
+résolution du prochain saut, toutes les deux secondes, puis revient à
+l’intervalle normal de 64 secondes. Une tentative comporte au plus huit
+recherches ARP ou ND. La première émission NTP ouvre la salve initiale
+de quatre requêtes espacées de deux secondes.
+
+Le premier saut d’horloge invalide les demandes en vol et remet les
+temporisateurs à l’heure. Les sources déjà interrogées attendent deux
+secondes plus leur décalage de départ avant la seconde salve de quatre
+requêtes. Celle-ci remplit la nouvelle fenêtre du filtre. Les sauts
+suivants ne relancent plus de salve. Un KoD `RATE` conserve le délai
+majoré, y compris au plafond. `DENY` et `RSTR` maintiennent la source
+désactivée. En régime normal, l’intervalle est de 64 secondes par source.
+
+Les échanges amont utilisent NTP sans authentification. L'option de clés
+ci-dessous active le service mixte pour les clients du FPGA.
+Voir le [format des clés](server-cmac.md).
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- out/fr4/rtl \
+  --with-client --native32 --split-clocks --fr-upstream \
+  --cmac-server-keys=/chemin/prive/client.keys
+vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/fr4/rtl out/vivado_fr4_load --load-test
+```
+
+Au démarrage, trois sources sur quatre doivent concorder. Après la première
+sélection, la majorité se calcule sur les sources encore éligibles.
+Une fois l'horloge synchronisée, `ntpdate -qu 192.168.0.250` doit indiquer
+stratum 2 et LI 0, avec l'IPv4 du serveur retenu comme RefID.
+Les simulations couvrent les quatre sources actives avec le serveur mixte,
+une source muette, une avance erronée de 30 secondes et un démarrage avec
+deux sources sur quatre. Elles utilisent des serveurs simulés derrière
+une passerelle MII. Un essai retarde les réponses ARP de sept secondes
+et vérifie que le serveur passe en stratum 2 en moins de 30 secondes
+simulées. Cette borne suppose des amonts disponibles et concordants.
+
+```sh
+cargo test --release -p ntp_fpga --test top_split32 cold_france
+```
+
+### Mesure du démarrage sur Arty A7-100T
+
+Le 15 décembre 2026, sur le même LAN et avec les mêmes quatre amonts,
+le temps d’acquisition mesuré par UART est passé de 455 à 24 secondes.
+La capture série à 1 Hz date le premier relevé qui signale chaque événement.
+L’origine des temps est estimée à partir des réponses NTP du compteur
+de démarrage. Chaque colonne décrit un démarrage avec trafic client
+précoce. Ces valeurs dépendent du lien et des réponses des amonts.
+
+| Événement | Avant (`9248664`) | Après |
+|---|---:|---:|
+| Premiers sondages amont observés par UART | 71 s | 9 s |
+| Saut appliqué à 100 MHz | 263 s | 15 s |
+| Synchronisation du serveur à 25 MHz | 455 s | 24 s |
+| Essais `xleave` après acquisition, clair et clés 1 et 1 024 sur les deux familles | 0/6 | 6/6 |
+
+Lors de l’essai corrigé, 21 requêtes ont obtenu une réponse avant le saut.
+Le premier paquet en stratum 2, LI 0 est arrivé à 23,1 secondes. Les 31
+premières mesures amont avaient été acceptées au relevé de synchronisation.
+Sur 315 secondes, les 47 sondages amont ont fourni 47 mesures. Le RefID
+est passé de `109.190.177.203` à `82.65.124.136` sans perte de synchronisation
+observée. Aucun défaut FCS ni manque de données MII en émission n’a été relevé.
+
+Les 1 024 clés ont chacune fourni une réponse de stratum 2 correctement
+authentifiée en IPv4 et en IPv6. Ce parcours séquentiel contrôle la table de
+clés. Les quatre tags altérés ont été rejetés. Une rafale de 16 demandes
+par famille a produit sept KoD `RATE` en IPv4 et huit en IPv6. La requête
+signée suivante a obtenu le stratum 2 après une seconde d’attente.
+
+Le compteur `xleave` a enregistré 50 succès sur 50 demandes valides, dont
+les six essais du tableau, 40 mesures et quatre contrôles après changement
+d’amont. Les 50 retours au mode classique correspondent aux 44 demandes
+avec cookie d’acquisition et aux six réutilisations de cookie consommé.
+
+| Durée médiane entre SFD RX et TX sur MII à 100 Mbit/s | Clair | AES-CMAC |
+|---|---:|---:|
+| IPv4, dix paires | 10,105 µs | 16,735 µs |
+| IPv6, dix paires | 11,805 µs | 18,430 µs |
+
+Ces durées mesurent le traitement sur la carte à faible charge. Voir les
+[marges après routage](timing.md) pour le même profil.
+
 ## Utiliser le serveur stratum 1 public d'ACOnet
 
 L'option `--aconet-upstream` compile un seul amont IPv4, `193.171.23.163`
@@ -135,9 +249,9 @@ Avec la correction, le chemin 100/50/25 MHz transporte l'époque avec
 l'heure locale. Après un saut, le filtre ouvre une nouvelle fenêtre et
 les sélections issues de l'ancienne époque ne disciplinent plus l'horloge.
 Le filtre actualise aussi la dispersion quand de nouveaux échantillons
-arrivent et que le meilleur délai reste le même. Avec un poll de 64 s, le
-remplissage de la fenêtre après le saut peut prendre plusieurs minutes.
-La suite normale vérifie ces deux régressions et le retour en stratum 2.
+arrivent et que le meilleur délai reste le même. La seconde salve évite
+d’attendre plusieurs minutes pour remplir la fenêtre après le premier
+saut. La suite normale vérifie ces régressions et le retour en stratum 2.
 
 ```sh
 cargo test --release -p ntp_fpga --test clock_filter
@@ -146,15 +260,15 @@ cargo test --release -p ntp_fpga --test top_split32 cold_aconet_upstream_through
 
 ## Banc de charge IPv4 à 16 384 clients
 
-Le bitstream `arty_ntp_load.bit` reprend le profil ACOnet à
-`192.168.0.250/24`, avec le limiteur et ses réponses `RATE`. Les
+Le bitstream `arty_ntp_load.bit` ci-dessous utilise les quatre sources françaises.
+L'Arty conserve `192.168.0.250/24`, le limiteur et ses réponses `RATE`. Les
 réponses IPv4 du serveur reprennent la MAC source de la requête comme
 MAC de destination. Les IP synthétiques peuvent donc être hors du
 sous-réseau de la carte. Le générateur reçoit les réponses directement
 sur son interface Ethernet.
 
 ```sh
-cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --aconet-upstream out/load16k_rtl
+cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --fr-upstream out/load16k_rtl
 vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/load16k_rtl out/vivado_load16k --load-test
 ```
 
@@ -182,8 +296,8 @@ Le limiteur utilise 4 096 cases de hachage. Plusieurs IP peuvent partager
 une case et recevoir des `RATE` même si chacune émet à un rythme modéré.
 Le profil conserve ce comportement pour le mesurer sur le banc.
 
-Le format UART du bitstream de charge ajoute les six compteurs suivants
-après les seize compteurs historiques. Le mot de discipline vient en dernier.
+Le bitstream de charge ajoute dix compteurs après les seize compteurs
+historiques. Les six premiers sont communs avec la version antérieure.
 
 | Champ | Mesure |
 |---|---|
@@ -193,6 +307,21 @@ après les seize compteurs historiques. Le mot de discipline vient en dernier.
 | 20 | Réponses NTP avec heure synchronisée (stratum 1 à 15) |
 | 21 | Réponses `RATE` |
 | 22 | Réponses NTP non synchronisées (stratum 16) |
+| 23 | Réponses entrelacées décidées avec un SFD TX confirmé |
+| 24 | Tentatives entrelacées revenues au mode classique |
+| 25 | Évictions d’une ancienne entrée par un autre échange confirmé |
+| 26 | Tentatives revenues au mode classique avec un cookie correspondant âgé d’au moins 2 048 s |
+
+Une tentative est une requête NTPv4 admise par le serveur avec des champs
+Origin et Receive non nuls, et un Receive différent du Transmit. Le compteur
+26 est inclus dans le 24. Les compteurs de décision du serveur peuvent
+précéder les compteurs d’émission MII.
+
+Le reste du relevé de charge contient 17 mots de mesures, puis le mot de
+discipline historique. À 115 200 bauds, les 400 octets par seconde occupent
+environ 35 ms de liaison série. Le profil de débogage sans `--load-test`
+garde son format initial. Le décodeur reconnaît aussi les anciens relevés
+de charge à 22 compteurs.
 
 Enregistrez le port série à 115200 bauds, 8N1, par exemple dans
 `uart.log`. Le premier relevé sert de référence pour calculer les
@@ -200,16 +329,109 @@ Enregistrez le port série à 115200 bauds, 8N1, par exemple dans
 
 ```sh
 python3 tools/ntpperf/uart_load.py uart.log > counters.csv
+python3 tools/ntpperf/uart_load.py --summary uart.log > jitter.csv
 NTP_LOAD_CLIENTS=16384 cargo test --release -p ntp_fpga --test top_split32 split_clock_preserves_distinct_off_subnet_ipv4_load_clients
+```
+
+### Mesurer le décalage et la gigue
+
+Les trois points de mesure capturent les transactions acceptées à 25 MHz.
+Les durées sont des entiers NTP 32.32 sur deux mots, poids fort en premier.
+Seuls les décalages sont signés. Les valeurs du CSV sont en nanosecondes.
+
+| Mots UART | Étape | Mesures après le mot de contrôle |
+|---|---|---|
+| 27–31 | `raw` | Décalage et délai aller-retour calculés par le client |
+| 32–38 | `filtered` | Décalage, délai et gigue du pair après le filtre |
+| 39–43 | `servo` | Décalage et gigue de la sélection remise au servo |
+| 44 | État | Mot de discipline historique |
+
+Le mot de contrôle de chaque étape contient le bit d’époque en bit 31,
+la validité en bit 30, le numéro du pair en bits 29–28 et un compteur
+sur 28 bits. Les colonnes `*_new` indiquent le nombre de transactions
+depuis la ligne précédente. Si cette valeur dépasse un, seule la dernière
+mesure est disponible. Les mesures invalides et celles qui n’ont pas changé
+de numéro de séquence sont laissées vides.
+
+Pour comparer deux paliers, enregistrer séparément une période calme et
+une période chargée, une fois le serveur synchronisé. Attendre plusieurs
+sondages amont par palier. Le résumé regroupe les observations par étape,
+pair et bit d’époque. Il donne la médiane signée et les percentiles 95 et 99
+de la valeur absolue. Un saut d’horloge change le bit d’époque. Découper
+la capture avant un deuxième saut pour ne pas regrouper deux périodes.
+Les trois étapes peuvent se mettre à jour à des instants différents.
+Les mesures du servo décrivent sa consigne. Il faut une référence externe
+pour mesurer l’erreur absolue de l’horloge physique.
+
+Le test suivant utilise Icarus Verilog si disponible pour vérifier les
+octets émis, les compteurs, les signes et les conversions du CSV.
+
+```sh
+python3 -m unittest discover tools/ntpperf -v
 ```
 
 Sur un palier, comparez le nombre de trames envoyées par le générateur
 aux débuts MII RX, puis aux fins RX et aux requêtes remises au serveur.
 Comparez les réponses NTP utiles, `RATE` et stratum 16 aux trames remises
 au TX et à celles capturées en retour. Les compteurs MII englobent les
-autres protocoles, y compris les échanges avec ACOnet. Pour attribuer une
+autres protocoles, y compris les échanges avec les serveurs amont. Pour attribuer une
 perte à un étage précis, relevez les compteurs avant le palier puis
 après le drainage des files et filtrez la capture sur les requêtes du banc.
+
+## Chrony local comme amont AES-CMAC
+
+L'option `--cmac-upstream` sélectionne le client 32 bits authentifié sur
+le cœur 100/50/25 MHz. La carte utilise `192.168.0.250` et interroge
+l'amont IPv4 indiqué par `GLAUCIDE_CMAC_PEER4` (huit chiffres
+hexadécimaux en ordre réseau, `c0a80020` pour `192.168.0.32`).
+Pour ajouter un amont IPv6 qui partage la clé du profil, renseigner
+`GLAUCIDE_CMAC_PEER6` avec 32 chiffres hexadécimaux en ordre réseau.
+Le client émet une requête de 68 octets. En réception, il vérifie
+l'en-tête de 48 octets et les extensions éventuelles avec l'identifiant
+de clé de 4 octets et le tag de 16 octets qui terminent le datagramme.
+Une mesure ou un KoD exige une authentification valide.
+
+Générez une clé AES-128 propre au banc et stockez-la dans un fichier
+privé. Le RTL généré et le bitstream contiennent cette clé.
+
+```sh
+umask 077
+openssl rand -hex 16 > /chemin/prive/glaucide-cmac.hex
+export GLAUCIDE_CMAC_KEY="$(cat /chemin/prive/glaucide-cmac.hex)"
+export GLAUCIDE_CMAC_ID=0000001e
+export GLAUCIDE_CMAC_PEER4=c0a80020
+cargo run --release -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks --cmac-upstream out/cmac_rtl
+unset GLAUCIDE_CMAC_KEY
+vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/cmac_rtl out/vivado_cmac
+```
+
+Le profil accepte aussi une configuration distincte pour chaque association.
+Les slots 0 et 1 correspondent à `GLAUCIDE_CMAC_PEER4` et
+`GLAUCIDE_CMAC_PEER6`. Les slots 2 et 3 sont ajoutés avec
+`GLAUCIDE_UPSTREAM_ADDR2` et `GLAUCIDE_UPSTREAM_ADDR3` (8 chiffres
+hexadécimaux pour IPv4, 32 pour IPv6). Pour chaque slot `n`, définir
+`GLAUCIDE_CMAC_ID_n` et `GLAUCIDE_CMAC_KEY_n` pour provisionner une
+clé indépendante. Un identifiant `00000000` et une clé nulle sélectionnent
+le mode classique. Les deux premiers slots héritent des paramètres
+historiques `GLAUCIDE_CMAC_ID` et `GLAUCIDE_CMAC_KEY` s’ils sont
+omis. Les slots supplémentaires démarrent en mode classique.
+
+Pour tester le client entrelacé, définir `GLAUCIDE_UPSTREAM_XLEAVE=1`
+avant la génération de ce même profil. Le client démarre en classique,
+puis propose l’entrelacement avec le cookie de la dernière réponse valide.
+Il accepte une réponse classique si l’amont a perdu ce cookie. Après deux
+tentatives entrelacées sans réponse exploitable, il repart en classique.
+En entrelacé, le calcul associe le T3 fourni par l’amont aux T1, T2 et T4
+de l’échange précédent. Le SFD TX confirmé reste la source de T1.
+[RFC 9769 §2](https://www.rfc-editor.org/rfc/rfc9769.html#section-2)
+
+Le fichier de clés Chrony contient une ligne `30 AES128 HEX:<clé>` avec
+la même clé et un identifiant décimal égal à celui compilé dans le FPGA.
+Sur un serveur de banc, la directive `local stratum 1` permet de vérifier
+le protocole avec l'horloge de l'hôte. Démarrez Chrony avec `-x` pour
+préserver le réglage de cette horloge. Après acquisition, la carte répond
+sur UDP 123 en stratum 2 et les compteurs UART permettent de suivre les
+réponses amont et les échantillons acceptés.
 
 Une seconde reproduction concerne l'attente avant le saut. Si le premier
 aller-retour est le plus court, la version actuelle conserve aussi sa
@@ -222,3 +444,62 @@ le saut est appliqué à 100 MHz. Il faut vider l'historique du filtre et
 écarter les mesures et sélections encore en file qui portent l'ancienne
 époque. Le servo doit conserver la correction déjà appliquée et reprendre
 sur les mesures acquises après le saut.
+
+
+## Diagnostic par association et export Prometheus
+
+Le profil `--load-test` émet désormais 59 mots hexadécimaux par ligne
+UART à 115 200 bauds, une fois par seconde. Le décodeur
+`tools/ntpperf/uart_load.py` accepte les captures historiques de 23 et 44
+mots ainsi que le nouveau format. Les six compteurs supplémentaires
+sont insérés après les compteurs xleave.
+
+| Compteur | Événement |
+|---|---|
+| `upstream_rx_reject` | Réponse rejetée au décodage (format, source, longueur ou intégrité du datagramme). |
+| `upstream_cmac_reject` | Échec de la comparaison du tag AES-CMAC après calcul. |
+| `upstream_candidate_reject` | Réponse incompatible avec le sondage ou les règles NTP (origine, mode, version, époque, horodatages). |
+| `upstream_stamp_reject` | Confirmation du SFD TX manquante après le délai d’attente. |
+| `upstream_late_reject` | Réponse reçue après la limite temporelle du sondage. |
+| `upstream_unusable` | Réponse corrélée avec une strate ou un LI inutilisable, dont les KoD. |
+
+Les neuf mots d’état supplémentaires sont placés après les trois
+enregistrements de mesure et avant les drapeaux de discipline.
+Chaque pair possède un mot contenant l’époque (bit 19), la validité
+(bit 18), le reach (bits 17–10), la strate (bits 9–2) et le LI (bits 1–0),
+puis un mot d’âge en secondes. L’âge est mesuré depuis la dernière
+transaction de mesure acceptée, avec une résolution d’une seconde.
+La valeur `ffffffff` indique l’absence de mesure. Le neuvième mot
+indique le pair sélectionné (bits 1–0), sa validité (bit 2) et son époque
+(bit 3). Le monitor invalide cet état au changement d’époque.
+
+Le collecteur HTTP peut être exécuté sur le PC relié à l’UART avec
+Python et pyserial. Le port série ne peut être ouvert que par un lecteur
+à la fois.
+
+```sh
+python tools/ntpperf/uart_exporter.py --port COM4 --listen 9812
+```
+
+Le collecteur expose `/metrics` sur 127.0.0.1:9812 par défaut. Pour
+le serveur Prometheus de lab1, utiliser `--bind` avec l’adresse
+du PC accessible depuis lab1. Exemple de configuration Prometheus :
+
+```yaml
+scrape_configs:
+  - job_name: glaucide
+    scrape_interval: 1s
+    static_configs:
+      - targets: ["192.168.0.32:9812"]
+```
+
+Les métriques `glaucide_peer_reach`, `glaucide_peer_age_seconds`,
+`glaucide_peer_valid`, `glaucide_selected_peer`, les compteurs de rejet,
+les compteurs MII et les dernières mesures d’offset, de délai et de jitter
+peuvent être corrélés avec les métriques Chrony. `glaucide_uart_up` tombe
+à zéro si aucune capture valide n’a été reçue depuis cinq secondes.
+
+Importer le tableau `tools/ntpperf/grafana-peer-diagnostics.json` dans
+Grafana et choisir la source Prometheus qui collecte le FPGA. Les panneaux
+présentent les quatre associations, la sélection, les rejets, le trafic,
+les erreurs MII/FCS, l’offset, le délai et la gigue.

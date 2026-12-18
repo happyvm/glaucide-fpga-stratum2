@@ -120,7 +120,10 @@ class Servo:
         self.st = NSET
         self.freq = 0  # signed trim LSB, |freq| <= MAXTRIM
         self.tr = 0  # clamp(freq + slew) of the last processed update
-        self.tl = 0  # now_s of the last accepted update (48 bits)
+        self.corrected_at = 0  # exact local time of the last correction (32.32)
+        self.last_t4 = None
+        self.last_epoch = None
+        self.wait_epoch = None
         self.pl = 0  # poll exponent of the last accepted update (0 after reset)
         self.fresh = True  # no mu yet: the next integral term is 0
         self.slw = False  # SPIK: slewing a persistent large offset
@@ -131,6 +134,10 @@ class Servo:
         self.last_kind = None
 
     # -- helpers shared with the RTL description
+
+    @property
+    def tl(self) -> int:
+        return self.corrected_at >> 16
 
     @staticmethod
     def poll_clamp(p: int) -> int:
@@ -151,16 +158,28 @@ class Servo:
 
     # -- the event
 
-    def update(self, valid: bool, offset: int, jitter: int, now: int, poll: int) -> dict:
+    def update(self, valid: bool, offset: int, jitter: int, now: int, poll: int,
+               *, t4=None, epoch=False, sample_epoch=None) -> dict:
         """One `Selected` event, popped while `time >> 32 == now`.
 
         Returns the outputs once the unit is idle again (time still `now`):
         trim, step, step_en (True when this event commanded a step), state,
-        synced, and `kind` (the decision: ignore/step/process).
+        synced, corrected_at and kind. Provide T4 and epoch for the board
+        profile. A delayed selection can have a different sample_epoch
+        from the current clock epoch. The arithmetic vectors omit T4.
         """
         offset, jitter, now = u64(offset), u64(jitter), u64(now)
         step_en = False
         kind = "ignore"
+        if t4 is not None:
+            if self.wait_epoch == epoch:
+                self.wait_epoch = None
+            valid = valid and (sample_epoch is None or sample_epoch == epoch)
+            if self.last_epoch == epoch:
+                valid = valid and 0 < s64(t4 - self.last_t4)
+            valid = valid and self.wait_epoch is None
+            if valid:
+                self.last_t4, self.last_epoch = t4, epoch
         if valid:
             sg = offset >> 63
             a = (-offset) & M64 if sg else offset
@@ -179,7 +198,9 @@ class Servo:
                     self.stp = (s64(offset) << 32) & M96
                     step_en = True
                     self.steps += 1
-                    self.tl = (now_s + (s64(offset) >> 16)) & M48
+                    self.corrected_at = u64(now + s64(offset))
+                    if t4 is not None:
+                        self.wait_epoch = not epoch
                     self.tr = self.freq
                     self.fresh = True
                     self.st, self.cnt, self.pl = FREQ, 0, pn
@@ -216,7 +237,7 @@ class Servo:
             if proc is not None:
                 kind = "process"
                 ki, ien = proc
-                self.tl, self.pl = now_s, pn
+                self.corrected_at, self.pl = now, pn
                 self.fresh = False
                 self._process(sg, a, m if ien else 0, pn, ki)
         self.last_kind = kind
@@ -227,6 +248,7 @@ class Servo:
             "step_en": step_en,
             "state": self.st,
             "synced": synced,
+            "corrected_at": self.corrected_at,
             "kind": kind,
         }
 

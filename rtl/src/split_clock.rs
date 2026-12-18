@@ -311,6 +311,16 @@ impl<const MASK_STEP: bool> Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>,
                 fire ? {step:v.step,applied:self.applied.get()+1u8},
                 clear ? step:U::<96>::from(0u8),
             });
+            // The prepared 100 MHz accumulator adds this registered word
+            // every cycle, including idle cycles between FIFO commands.
+            check!(
+                mux(
+                    Bit::from_bool(MASK_STEP),
+                    self.pulse.get() | Bit::from(self.step.get() == 0u8),
+                    Bit::One,
+                ),
+                "prepared steps are zero between pulses"
+            );
             out_trim.set(self.trim.get());
             out_step.set(self.step.get());
             out_pulse.set(self.pulse.get());

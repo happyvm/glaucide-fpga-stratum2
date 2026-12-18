@@ -36,6 +36,16 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(out.synced)
         self.assertEqual((out.stratum, out.leap, out.ref_id, out.ref_ts), (2, 0, REFS[1], NOW))
 
+    def test_leap_warning_window(self):
+        for boundary in (3644697600, 4044470400, 1963904, 2021563904, 2147794304):
+            for warning in (1, 2):
+                for seconds, expected in ((boundary - 86401, 0), (boundary - 86400, warning),
+                                          (boundary - 1, warning), (boundary, 0)):
+                    now = seconds << 32
+                    state = sync.pop(State(), sel(leap=warning, t4=now), now)
+                    out, _ = sync.outputs(state, now, True, 0xE8, REFS)
+                    self.assertEqual(out.leap, expected)
+
     def test_ref_ts_rounded_down_to_the_second(self):
         # F10: the published reference timestamp has no fraction.
         for frac in (0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678):
@@ -62,6 +72,24 @@ class SyncTest(unittest.TestCase):
         self.assertFalse(sync.outputs(st, edge + 1, True, 0xE8, REFS)[0].synced)
         self.assertFalse(sync.outputs(st, NOW, False, 0xE8, REFS)[0].synced)
 
+    def test_dispersion_refresh_is_not_a_correction(self):
+        st = sync.pop(State(), sel(), NOW)
+        first, st = sync.outputs(st, NOW, True, 0xE8, REFS)
+        st = sync.pop(st, sel(disp=1 << 25), corrected_at=NOW)
+        later, st = sync.outputs(st, NOW + (16 << 32), True, 0xE8, REFS)
+        self.assertGreater(later.root_disp, first.root_disp)
+        self.assertEqual(later.ref_ts, first.ref_ts)
+        self.assertFalse(sync.fresh(st, NOW + sync.SYNC_TIMEOUT_Q32 + 1))
+
+    def test_timeout_and_age_across_era(self):
+        start = (1 << 64) - (2 << 32)
+        st = sync.pop(State(), sel(t4=start), start)
+        edge = (start + sync.SYNC_TIMEOUT_Q32) & sync.M64
+        self.assertTrue(sync.fresh(st, edge))
+        self.assertFalse(sync.fresh(st, edge + 1))
+        self.assertEqual(sync.elapsed(8 << 32, start), 10 << 32)
+        self.assertEqual(sync.elapsed(start, 8 << 32), 0)
+
     def test_dispersion_growth_literals(self):
         # Literals reused by rtl/tests/sync_state.rs.
         s = sel(jitter=0x0000_0000_0020_0000, t4=NOW)
@@ -70,15 +98,27 @@ class SyncTest(unittest.TestCase):
         d0 = sync.root_disp_of(s, NOW, 0xE8)
         d1 = sync.root_disp_of(s, NOW + (100 << 32), 0xE8)
         d2 = sync.root_disp_of(s, NOW + (1000 << 32), 0xE8)
-        self.assertEqual((d0, d1, d2), (1686, 1785, 2670))
+        self.assertEqual((d0, d1, d2), (1966, 2064, 2949))
         self.assertGreater(d1, d0)
         del st
+
+    def test_minimum_is_local_and_ages_before_wire_rounding(self):
+        x = sel(root_disp=1000, disp=0, jitter=0)
+        self.assertEqual(sync.root_disp_of(x, NOW, 0xE8), 1328)
+        self.assertEqual(sync.root_disp_of(x, NOW + (100 << 32), 0xE8), 1426)
+
+    def test_combined_offset_is_a_magnitude_including_the_signed_minimum(self):
+        for theta in (1 << 25, -(1 << 25), (1 << 64) - (1 << 25)):
+            x = sel(offset=theta, disp=65535, jitter=1, root_disp=11)
+            self.assertEqual(sync.root_disp_of(x, NOW, 0xE0), 11 + 512 + 1)
+        for theta in (-(1 << 63), 1 << 63):
+            self.assertEqual(sync.root_disp_of(sel(offset=theta), NOW, 0xE8), 0xFFFFFFFF)
 
     def test_saturation(self):
         s = sel(root_disp=0xFFFFFFF0, disp=1 << 40)
         self.assertEqual(sync.root_disp_of(s, NOW, 0xE8), 0xFFFFFFFF)
         s = sel(root_delay=0xFFFFFFFF, delay=1 << 32)
-        self.assertEqual(sync.root_delay_of(s), 0xFFFFFFFF)
+        self.assertEqual(sync.root_delay_of(s), 0xFFFF)
 
     def test_held_values_when_unsynchronised(self):
         st = sync.pop(State(), sel(peer=1), NOW)

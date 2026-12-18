@@ -5,8 +5,16 @@ module arty_reset_tb;
   reg locked = 0, rx_on = 0, tx_on = 0;
   wire rst_sys, rst_net, rst_sync, rst_rx, rst_tx;
   always #5 clk_sys = !clk_sys;
-  always #10 clk_net = !clk_net;
-  always #20 clk_sync = !clk_sync;
+  // Exercise both coincident rising edges (the board MMCM) and staggered
+  // edges, where a combinational reset path is easier to detect.
+  initial begin
+    if ($test$plusargs("aligned")) #5 clk_net = 1;
+    forever #10 clk_net = !clk_net;
+  end
+  initial begin
+    if ($test$plusargs("aligned")) #5 clk_sync = 1;
+    forever #20 clk_sync = !clk_sync;
+  end
   always #19 if (rx_on) clk_rx = !clk_rx;
   always #21 if (tx_on) clk_tx = !clk_tx;
 
@@ -29,9 +37,36 @@ module arty_reset_tb;
   always @(rst_rx)   if ($time > 0 && $time != rx_edge)   $fatal(1, "asynchronous RX reset");
   always @(rst_tx)   if ($time > 0 && $time != tx_edge)   $fatal(1, "asynchronous TX reset");
 
+  // Four lock synchronizer edges, 160 counter edges, one hold register.
+  // Each leaf must release on its first rising edge *after* that point.
+  task check_release;
+    integer n;
+    begin
+      for (n = 1; n <= 165; n = n + 1) begin
+        @(posedge clk_sys);
+        #1 if ({rst_sys, rst_net, rst_sync} !== 3'b111)
+          $fatal(1, "early reset release at system edge %0d", n);
+      end
+      fork
+        begin
+          @(posedge clk_sys);
+          #1 if (rst_sys !== 1'b0) $fatal(1, "late system release");
+        end
+        begin
+          @(posedge clk_net);
+          #1 if (rst_net !== 1'b0) $fatal(1, "late network release");
+        end
+        begin
+          @(posedge clk_sync);
+          #1 if (rst_sync !== 1'b0) $fatal(1, "late discipline release");
+        end
+      join
+    end
+  endtask
+
   initial begin
     #117 locked = 1;
-    wait ({rst_sys, rst_net, rst_sync} === 3'b000);
+    check_release;
     if ({rst_rx, rst_tx} !== 2'b11) $fatal(1, "PHY reset escaped without a clock");
 
     rx_on = 1;
@@ -66,7 +101,34 @@ module arty_reset_tb;
     #1 if (rst_tx !== 1'b1) $fatal(1, "TX forgot the pending reset");
     repeat (2) @(posedge clk_tx);
     #1 if ({rst_rx, rst_tx} !== 2'b00) $fatal(1, "TX did not leave reset");
-    $display("PASS: synchronous reset leaves and a pending reset with stopped PHY clocks");
+
+    // Drop lock while every clock runs. Reassert on local edges, then
+    // interrupt the countdown just before it would release the leaves.
+    @(negedge clk_sys) locked = 0;
+    repeat (3) begin
+      @(posedge clk_sys);
+      #1 if ({rst_sys, rst_net, rst_sync} !== 3'b000)
+        $fatal(1, "lock loss bypassed the reset pipeline");
+    end
+    @(posedge clk_sys);
+    #1 if (rst_sys !== 1'b1) $fatal(1, "system missed lock loss");
+    repeat (8) @(posedge clk_sys);
+    #1 if ({rst_sys, rst_net, rst_sync, rst_rx, rst_tx} !== 5'b11111)
+      $fatal(1, "running domain missed lock loss");
+    @(negedge clk_sys) locked = 1;
+    repeat (161) @(posedge clk_sys);
+    @(negedge clk_sys) locked = 0;
+    repeat (6) begin
+      @(posedge clk_sys);
+      #1 if ({rst_sys, rst_net, rst_sync} !== 3'b111)
+        $fatal(1, "interrupted countdown released a domain");
+    end
+    @(negedge clk_sys) locked = 1;
+    check_release;
+    repeat (5) @(posedge clk_tx);
+    #1 if ({rst_sys, rst_net, rst_sync, rst_rx, rst_tx} !== 5'b00000)
+      $fatal(1, "failed to recover after repeated lock loss");
+    $display("PASS: local reset timing, repeated lock loss and stopped PHY clocks");
     $finish;
   end
   initial begin

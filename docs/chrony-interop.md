@@ -376,7 +376,7 @@ chrony l'affiche (`Response time`) sans conséquence.
 - Le KoD `RATE` (`kod_enable` câblé à 0 dans `ArtyCore`, non modifiable sans toucher au top).
 - La carte avec client (`ArtyBoardWithClient`, horloge réellement disciplinée, `ref_ts` et dispersion vivants) : le
   pont utilise le top serveur seul, avec les champs de référence fixes de `FixedSync`.
-- NTS / authentification (non pris en charge par le design ; chrony compilé sans).
+- NTS et authentification symétrique sont hors de ce banc. Le [profil mixte AES-CMAC](server-cmac.md) utilise le serveur natif à horloges séparées.
 
 ## Perte de synchronisation en cours de route (`sync-loss`)
 

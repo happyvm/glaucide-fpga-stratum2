@@ -37,7 +37,7 @@
 // filter), the servo's step register and the clock's accumulator.
 use ntp_fpga::clock::{PipelinedDisciplinedClock as DisciplinedClock, INCR};
 use ntp_fpga::clocks::{ClkRx, ClkTx};
-use ntp_fpga::config::{eui64_link_local, BoardAconet, ConfigSet, Test};
+use ntp_fpga::config::{eui64_link_local, BoardAconet, BoardFrance, ConfigSet, Test};
 use ntp_fpga::phy_init;
 use ntp_fpga::refid::refid_ipv4;
 use ntp_fpga::stream::FrameByte;
@@ -82,8 +82,12 @@ impl ConfigSet for CliCfg {
 /// [`CliCfg`] with the IPv4 upstream only (the synchronisation test: one
 /// peer, no request queued behind another).
 #[derive(Default)]
-struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }>;
-impl<const POLL_LOG2: u8> ConfigSet for CliCfg4<POLL_LOG2> {
+struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0, const RANDOM: bool = false, const DUPLICATE: bool = false, const SEED: u64 = { CliCfg::ENTROPY_SEED }, const XLEAVE: bool = false>;
+impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32, const RANDOM: bool, const DUPLICATE: bool, const SEED: u64, const XLEAVE: bool> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID, RANDOM, DUPLICATE, SEED, XLEAVE> {
+    const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
+    const UPSTREAM_XLEAVE: bool = XLEAVE;
+    const CMAC_KEY: u128 = KEY;
+    const CMAC_KEY_ID: u32 = ID;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
     const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
     const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;
@@ -93,7 +97,7 @@ impl<const POLL_LOG2: u8> ConfigSet for CliCfg4<POLL_LOG2> {
     const GUA_ENABLED: bool = CliCfg::GUA_ENABLED;
     const UPSTREAM: [(bool, u128, bool); 4] = [
         (false, UP4 as u128, true),
-        (false, 0, false),
+        (false, UP4 as u128, DUPLICATE),
         (false, 0, false),
         (false, 0, false),
     ];
@@ -102,13 +106,14 @@ impl<const POLL_LOG2: u8> ConfigSet for CliCfg4<POLL_LOG2> {
     const RATE_LIMIT_PER_S: u16 = CliCfg::RATE_LIMIT_PER_S;
     const KOD_ENABLE: bool = false;
     const RATE_SECRET: u64 = CliCfg::RATE_SECRET;
-    const ENTROPY_SEED: u64 = 0x6E74_705F_7365_6564;
+    const ENTROPY_SEED: u64 = SEED;
 }
 
 /// [`CliCfg`] with the IPv6 upstream only (slot 1).
 #[derive(Default)]
-struct CliCfg6;
-impl ConfigSet for CliCfg6 {
+struct CliCfg6<const RANDOM: bool = false, const REMOTE: u128 = UP6>;
+impl<const RANDOM: bool, const REMOTE: u128> ConfigSet for CliCfg6<RANDOM, REMOTE> {
+    const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
     const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
     const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;
@@ -118,7 +123,7 @@ impl ConfigSet for CliCfg6 {
     const GUA_ENABLED: bool = CliCfg::GUA_ENABLED;
     const UPSTREAM: [(bool, u128, bool); 4] = [
         (false, 0, false),
-        (true, UP6, true),
+        (true, REMOTE, true),
         (false, 0, false),
         (false, 0, false),
     ];
@@ -485,7 +490,7 @@ fn kind(f: &[u8]) -> Kind {
             u16::from_be_bytes([f[34], f[35]]),
             u16::from_be_bytes([f[36], f[37]]),
         );
-        if p[0] & 7 == 3 && sp == 123 && dp == 123 {
+        if p[0] & 7 == 3 && (sp == 123 || sp >= 49152) && dp == 123 {
             return Kind::Req(false, be64(&p[40..48]));
         }
         if p[0] & 7 == 4 {
@@ -501,7 +506,7 @@ fn kind(f: &[u8]) -> Kind {
             u16::from_be_bytes([f[54], f[55]]),
             u16::from_be_bytes([f[56], f[57]]),
         );
-        if p[0] & 7 == 3 && sp == 123 && dp == 123 {
+        if p[0] & 7 == 3 && (sp == 123 || sp >= 49152) && dp == 123 {
             return Kind::Req(true, be64(&p[40..48]));
         }
         if p[0] & 7 == 4 {
@@ -544,6 +549,11 @@ fn diff_ns(a: u64, b: u64) -> f64 {
 struct TimeLog(Vec<(u64, u128, u128)>);
 
 impl TimeLog {
+    fn confirmed_t1(&self, t1: u64) -> u64 {
+        // The TX store subtracts its capture bias in physical units.
+        self.unwarp(t1, 0u64.wrapping_sub(ntp_fpga::tx_words32::TX_STAMP_BIAS))
+    }
+
     /// The real-time equivalent of a transmit timestamp `ts = (time >> 32) +
     /// k` computed in some cycle: the cycle is found by its warped time, the
     /// timestamp recomputed from its real accumulator.
@@ -569,19 +579,26 @@ struct TxFrame {
     sfd_tick: u64,
 }
 
-/// Registers of the design read by the tests.
+include!("peer_word.rs");
+
+/// Registers and per-peer memory words read by the tests.
 struct Probes {
     acc: Reg<U<96>>,
     warp: Option<Reg<U<96>>>,
     m_fl: txhdl::comp::Mem<U<11>, 4, ntp_fpga::clocks::ClkNet50>,
+    awaiting_tx: Reg<U<4>, ntp_fpga::clocks::ClkNet50>,
+    m_org: txhdl::comp::Mem<U<64>, 4, ntp_fpga::clocks::ClkNet50>,
     m_t1: txhdl::comp::Mem<U<64>, 4, ntp_fpga::clocks::ClkNet50>,
-    rid0: Reg<U<32>, ntp_fpga::clocks::ClkSync25>,
-    rid1: Reg<U<32>, ntp_fpga::clocks::ClkSync25>,
+    rid0: PeerWord<U<32>, ntp_fpga::clocks::ClkSync25>,
+    rid1: PeerWord<U<32>, ntp_fpga::clocks::ClkSync25>,
     str0: Reg<U<8>, ntp_fpga::clocks::ClkSync25>,
     off0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
-    dly0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
-    t40: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
-    t41: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
+    dly0: PeerWord<U<64>, ntp_fpga::clocks::ClkSync25>,
+    dly1: PeerWord<U<64>, ntp_fpga::clocks::ClkSync25>,
+    dsp0: PeerWord<U<64>, ntp_fpga::clocks::ClkSync25>,
+    jit0: Reg<U<64>, ntp_fpga::clocks::ClkSync25>,
+    t40: PeerWord<U<64>, ntp_fpga::clocks::ClkSync25>,
+    t41: PeerWord<U<64>, ntp_fpga::clocks::ClkSync25>,
     servo_stp: Reg<U<96>, ntp_fpga::clocks::ClkSync25>,
     servo_st: Reg<U<3>, ntp_fpga::clocks::ClkSync25>,
     ua_st: Reg<U<1>, ntp_fpga::clocks::ClkNet50>,
@@ -619,14 +636,19 @@ fn probes<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(c: &CoreW<R, T, C, K>)
         acc,
         warp,
         m_fl: c.client.m_fl.clone(),
+        m_org: c.client.m_org.clone(),
+        awaiting_tx: c.client.awaiting_tx.clone(),
         m_t1: c.client.m_t1.clone(),
-        rid0: c.sync.engine.selection.rid0.clone(),
-        rid1: c.sync.engine.selection.rid1.clone(),
+        rid0: PeerWord(c.sync.engine.selection.rid.clone(), 0),
+        rid1: PeerWord(c.sync.engine.selection.rid.clone(), 1),
         str0: c.sync.engine.selection.str0.clone(),
         off0: c.sync.engine.selection.off0.clone(),
-        dly0: c.sync.engine.selection.dly0.clone(),
-        t40: c.sync.engine.selection.t40.clone(),
-        t41: c.sync.engine.selection.t41.clone(),
+        dly0: PeerWord(c.sync.engine.selection.dly.clone(), 0),
+        dly1: PeerWord(c.sync.engine.selection.dly.clone(), 1),
+        dsp0: PeerWord(c.sync.engine.selection.dsp.clone(), 0),
+        jit0: c.sync.engine.selection.jit0.clone(),
+        t40: PeerWord(c.sync.engine.selection.t4.clone(), 0),
+        t41: PeerWord(c.sync.engine.selection.t4.clone(), 1),
         servo_stp: c.sync.engine.servo.stp.clone(),
         servo_st: c.sync.engine.servo.st.clone(),
         ua_st: c.uarb4.st.clone(),
@@ -675,6 +697,13 @@ fn pins<C: ConfigSet + 'static, K: TestClock + 'static>() -> Pins<impl Future<Ou
 fn pins_with_clock<C: ConfigSet + 'static, K: TestClock + 'static>(
     init: impl FnOnce(&mut K),
 ) -> Pins<impl Future<Output = ()>> {
+    pins_configured::<C, K>(init, |_| {})
+}
+
+fn pins_configured<C: ConfigSet + 'static, K: TestClock + 'static>(
+    init: impl FnOnce(&mut K),
+    configure: impl FnOnce(&mut TopW<C, K>),
+) -> Pins<impl Future<Output = ()>> {
     while now() % 8 != 0 {
         txhdl::comp::settle();
     }
@@ -688,6 +717,7 @@ fn pins_with_clock<C: ConfigSet + 'static, K: TestClock + 'static>(
     let mut o = || outs.next().unwrap();
     let top: &'static mut TopW<C, K> = Box::leak(Box::default());
     init(&mut top.core.clock);
+    configure(top);
     let p = probes(&top.core);
     mdio_o_.set(Bit::One);
     er_o.set(Bit::Zero);
@@ -830,10 +860,12 @@ fn answer_request<F: Future<Output = ()>>(
     let sfd = 2 * (b.n + b.queue.len() as u64 + gap as u64 + 15);
     let t3 = b.up_time(sfd, delta).wrapping_add(proc / 2);
     let p = build_reply(stratum, ref_id, org.unwrap_or(t1), t2, t3);
+    let udp = if v6 { 54 } else { 34 };
+    let local_port = u16::from_be_bytes([f.bytes[udp], f.bytes[udp + 1]]);
     let fr = if v6 {
-        udp6_frame(MAC, UP6_MAC, UP6, LL, 123, 123, &p)
+        udp6_frame(MAC, UP6_MAC, UP6, LL, 123, local_port, &p)
     } else {
-        udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, 123, &p)
+        udp4_frame(MAC, UP4_MAC, UP4, IP4, 123, local_port, &p)
     };
     let s = b.send(&fr, gap);
     assert_eq!(s, sfd);
@@ -848,7 +880,7 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64) -> (u64, u64) {
     let off = ((a + b) >> 1) as u64;
     let d1 = t4.wrapping_sub(t1) as i64 as i128;
     let d2 = t3.wrapping_sub(t2) as i64 as i128;
-    let d = (d1 - d2).max(0) as u64;
+    let d = (d1 - d2).max(1i128 << (32 + Test::PRECISION_LOG2)) as u64;
     (off, d)
 }
 
@@ -856,9 +888,7 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64) -> (u64, u64) {
 /// client requests are out. Returns them (IPv4, IPv6) and the resolution
 /// frames seen.
 ///
-/// The NS is answered only once the IPv4 request is out, so that the two
-/// requests do not leave back to back (the second one would wait for the
-/// first on the wire and carry that wait in its T1).
+/// Send the NA only after the IPv4 poll, for a repeatable idle-link baseline.
 fn startup<F: Future<Output = ()>>(b: &mut Pins<F>) -> (TxFrame, TxFrame, Vec<TxFrame>) {
     let (mut r4, mut r6, mut res) = (None::<TxFrame>, None, vec![]);
     let mut ns_seen = false;
@@ -888,6 +918,9 @@ fn startup<F: Future<Output = ()>>(b: &mut Pins<F>) -> (TxFrame, TxFrame, Vec<Tx
             k => panic!("unexpected frame {k:?}: {}", hex(&f.bytes)),
         }
     }
+    // Resolve the final frame and cross from 100 MHz to the network.
+    assert!(b.run(100).is_empty());
+    assert_eq!(b.p.awaiting_tx.get().raw(), 0);
     (r4.unwrap(), r6.unwrap(), res)
 }
 
@@ -897,7 +930,7 @@ fn startup<F: Future<Output = ()>>(b: &mut Pins<F>) -> (TxFrame, TxFrame, Vec<Tx
 /// 123 -> 123, valid IPv4 header and UDP checksums, destination MAC learnt
 /// from the ARP reply / NA, source = our link-local address for the
 /// link-local upstream), Transmit Timestamp = the Origin nonce (the
-/// seconds of the T1 the client stored, a random fraction: F3), T1
+/// predicted seconds and a random fraction: F3), T1
 /// consistent with the SFD on `txd`.
 #[test]
 fn startup_resolves_and_sends_requests() {
@@ -949,18 +982,11 @@ fn startup_resolves_and_sends_requests() {
             &want,
             if v6 { "IPv6 request" } else { "IPv4 request" },
         );
-        // F3: the Transmit Timestamp sent is the Origin nonce (T1's seconds,
-        // a random fraction from the entropy unit); T1 is kept in `m_t1`.
         let t1 = b.p.m_t1.read(slot).raw() as u64;
-        assert_eq!(sent >> 32, t1 >> 32, "nonce seconds = stored T1 seconds");
+        assert_eq!(sent, b.p.m_org.read(slot).raw() as u64);
         assert_ne!(sent, t1, "the nonce is not the clock reading");
         assert!(b.p.out(slot), "request outstanding");
-        let k = if v6 {
-            CLIENT_TX_LATENCY_V6
-        } else {
-            CLIENT_TX_LATENCY_V4
-        };
-        let e = diff_ns(b.times.unwarp(t1, k), ntp_at(f.sfd_tick));
+        let e = diff_ns(b.times.confirmed_t1(t1), ntp_at(f.sfd_tick));
         println!("slot {slot}: T1 - tx SFD = {e:+.1} ns (real time, MII at the clk_sys rate)");
         assert!(e.abs() < 2000.0, "T1 implausible ({e} ns)");
     }
@@ -1226,10 +1252,20 @@ fn iburst_steps_the_clock_and_server_becomes_stratum_3() {
 
 #[test]
 fn server_advertises_loss_and_recovery_after_upstream_outage() {
+    check_outage_on_wire(false);
+}
+
+#[test]
+fn rfc5905_s7_3_ipv6_replies_keep_the_last_correction_until_upstream_recovery() {
+    check_outage_on_wire(true);
+}
+
+fn check_outage_on_wire(ipv6: bool) {
     const ACCELERATION: u64 = 100_000;
     const OFFSET: u64 = 100 << 32;
     const PROBE_INTERVAL: usize = 8_000;
-    let (query, _) = exchanges("ntp4_basic.hex").remove(0);
+    let vector = if ipv6 { "ntp6_basic.hex" } else { "ntp4_basic.hex" };
+    let (query, _) = exchanges(vector).remove(0);
     // Poll every 16 simulated seconds after iburst.
     let mut board = pins::<CliCfg4<4>, WarpClock<ACCELERATION>>();
     // Establish sync, withhold all upstream replies until the server
@@ -1239,6 +1275,8 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
     let mut answer_upstream = true;
     let mut phase_start = 0;
     let mut answered = 0;
+    let mut before_outage = None;
+    let mut held_replies = 0;
     for cycle in 0..1_350_000 {
         if cycle % PROBE_INTERVAL == 0 {
             board.send(&query, 12);
@@ -1268,11 +1306,28 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
                 answered += 1;
             }
             Kind::Req(false, _) => {}
-            Kind::Reply(false, stratum, li, rid) => {
+            Kind::Reply(v6, stratum, li, rid) => {
+                assert_eq!(v6, ipv6);
                 assert!(matches!((stratum, li), (2, 0) | (16, 3)));
+                // RFC 5905 §7.3. Inspect the emitted packet after the
+                // clock-domain crossings, including the first LI=3 reply.
+                let offset = if ipv6 { 62 } else { 42 };
+                let stamp = be64(&frame.bytes[offset + 16..offset + 24]);
+                assert_eq!(stamp as u32, 0, "F10: leaked a fractional second");
+                if !answer_upstream {
+                    assert_eq!(Some(stamp), before_outage, "stale update at cycle {cycle}");
+                    held_replies += 1;
+                }
                 if (stratum, li) == target {
                     if stratum == 2 {
                         assert_eq!(rid, refid_ipv4(UP4));
+                        assert_ne!(stamp, 0);
+                        if let Some(old) = before_outage {
+                            assert!(held_replies > 1, "missing intermediate holdover probes");
+                            assert!((stamp.wrapping_sub(old) as i64) > 0, "no fresh correction");
+                        } else {
+                            before_outage = Some(stamp);
+                        }
                     }
                     println!(
                         "After {} cycles: stratum {stratum}, LI {li}",
@@ -1295,12 +1350,51 @@ fn server_advertises_loss_and_recovery_after_upstream_outage() {
 
 #[test]
 fn cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step() {
+    cold_gateway::<BoardAconet>(&[0xc1ab_17a3], &[], None, 0);
+}
+
+#[test]
+fn cold_france_four_sources_sync_the_mixed_server() {
+    type Mixed = ntp_fpga::config::ServerCmac<BoardFrance>;
+    cold_gateway::<Mixed>(&french_peers(), &[], None, 0);
+}
+
+#[test]
+fn cold_france_uses_three_sources_when_the_first_is_silent() {
+    cold_gateway::<BoardFrance>(&french_peers(), &[0], None, 0);
+}
+
+#[test]
+fn cold_france_rejects_a_source_thirty_seconds_fast() {
+    cold_gateway::<BoardFrance>(&french_peers(), &[], Some(0), 0);
+}
+
+#[test]
+fn cold_france_never_steps_on_two_sources_alone() {
+    cold_gateway::<BoardFrance>(&french_peers(), &[2, 3], None, 0);
+}
+
+#[test]
+fn cold_france_recovers_quickly_when_the_phy_needs_seven_seconds() {
+    type Mixed = ntp_fpga::config::ServerCmac<BoardFrance>;
+    cold_gateway::<Mixed>(&french_peers(), &[], None, 7);
+}
+
+fn french_peers() -> [u32; 4] {
+    BoardFrance::UPSTREAM.map(|(_, ip, _)| ip as u32)
+}
+
+/// Cold start on the complete split-clock MII model. The remote endpoints
+/// are synthetic, so no test traffic ever reaches the public servers.
+fn cold_gateway<C: ConfigSet + 'static>(
+    peers: &[u32], silent: &[usize], fast: Option<usize>, link_delay_s: u64,
+) {
+    const CYCLES_PER_S: u64 = 100_000_000 / 50_000;
     const GATEWAY_MAC: u64 = 0x0200_0000_00fe;
-    const UPSTREAM: u32 = u32::from_be_bytes([193, 171, 23, 163]);
     const AFTER_STEP: u32 = 4_006_330_756;
     let gateway = u32::from_be_bytes([192, 168, 0, 1]);
     let local_ip = u32::from_be_bytes([192, 168, 0, 250]);
-    let local_mac = BoardAconet::LOCAL_MAC;
+    let local_mac = C::LOCAL_MAC;
     let gateway_reply = eth(
         local_mac,
         GATEWAY_MAC,
@@ -1316,59 +1410,79 @@ fn cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step() {
         123,
         &build_request(POLL, PREC, 100 << 32),
     );
-    let mut board = pins_with_clock::<BoardAconet, WarpClock<50_000>>(|_| {});
-    let mut replies = 0;
-    let mut post_step_replies = 0;
+    let majority = peers.len() / 2 + 1;
+    let enough = peers.len() - silent.len() >= majority;
+    let mut board = pins_with_clock::<C, WarpClock<50_000>>(|_| {});
+    let mut polls = [0u64; 4];
+    let mut post_step = [0u64; 4];
     let mut saw_gateway = false;
-    let mut next_probe = 0;
+    let mut unsynced = false;
+    let mut next_probe = 15 * CYCLES_PER_S;
     let offset = ((AFTER_STEP as u64) << 32).wrapping_sub((CLOCK_START >> 32) as u64);
-    for cycle in 0..850_000 {
+    // Bound end-to-end acquisition, including the second set of samples
+    // after the step. One ordinary 64 s poll would already miss this.
+    for cycle in 0..30 * CYCLES_PER_S {
         let frame = board.cycle();
         board.times.0.clear();
-        if post_step_replies >= 4 && cycle >= next_probe && board.queue.is_empty() {
+        if !enough {
+            assert_eq!(board.p.servo_stp.get().raw(), 0, "insufficient start-up majority");
+        }
+        let ready = post_step.iter().filter(|&&count| count >= 4).count() >= majority;
+        if (!enough || ready) && cycle >= next_probe && board.queue.is_empty() {
             board.send(&probe, 12);
-            next_probe = cycle + 10_000;
+            // The final sample still has to cross the filter and servo.
+            // Observe once per simulated second until the 30 s deadline.
+            next_probe = cycle + CYCLES_PER_S;
         }
         let Some(frame) = frame else { continue };
         match kind(&frame.bytes) {
             Kind::ArpReq(ip) => {
                 assert_eq!(ip, gateway, "resolve the next hop, not the public address");
+                if cycle < link_delay_s * CYCLES_PER_S { continue; }
                 board.send(&gateway_reply, 12);
                 saw_gateway = true;
             }
             Kind::Req(false, origin) => {
                 assert!(saw_gateway);
+                assert_eq!(frame.bytes.len(), 42 + 48 + 4, "plain NTP upstream");
                 assert_eq!(&frame.bytes[..6], &mac6(GATEWAY_MAC));
                 assert_eq!(be32(&frame.bytes[26..30]), local_ip);
-                assert_eq!(be32(&frame.bytes[30..34]), UPSTREAM);
+                let ip = be32(&frame.bytes[30..34]);
+                let slot = peers.iter().position(|&addr| addr == ip).expect("configured upstream");
+                polls[slot] += 1;
+                if silent.contains(&slot) { continue; }
                 let origin_seconds = (origin >> 32) as u32;
                 if origin_seconds >= AFTER_STEP - 1 {
-                    post_step_replies += 1;
+                    post_step[slot] += 1;
                 }
-                let processing = replies * ((1u64 << 32) / 1000);
-                let rx = board
-                    .up_time(frame.sfd_tick, offset)
-                    .wrapping_sub(processing / 2);
+                let processing = (polls[slot] - 1) * ((1u64 << 32) / 1000);
+                let delta = if fast == Some(slot) { offset.wrapping_add(30 << 32) } else { offset };
+                let rx = board.up_time(frame.sfd_tick, delta).wrapping_sub(processing / 2);
                 let sfd = 2 * (board.n + board.queue.len() as u64 + 12 + 15);
-                let tx = board.up_time(sfd, offset).wrapping_add(processing / 2);
-                let payload = build_reply(1, u32::from_be_bytes(*b"MRS\0"), origin, rx, tx);
-                let reply = udp4_frame(local_mac, GATEWAY_MAC, UPSTREAM, local_ip, 123, 123, &payload);
+                let tx = board.up_time(sfd, delta).wrapping_add(processing / 2);
+                let payload = build_reply(1, u32::from_be_bytes(*b"GPS\0"), origin, rx, tx);
+                let local_port = u16::from_be_bytes([frame.bytes[34], frame.bytes[35]]);
+                let reply = udp4_frame(local_mac, GATEWAY_MAC, ip, local_ip, 123, local_port, &payload);
                 assert_eq!(board.send(&reply, 12), sfd);
-                replies += 1;
             }
             Kind::Reply(false, 2, 0, ref_id) => {
-                assert_eq!(ref_id, UPSTREAM);
-                assert!(post_step_replies >= 4);
-                assert!(replies > post_step_replies);
-                let seconds = be32(&frame.bytes[42 + 40..42 + 44]);
-                assert!((AFTER_STEP..AFTER_STEP + 600).contains(&seconds));
+                assert!(enough);
+                let slot = peers.iter().position(|&ip| ip == ref_id).expect("system peer");
+                assert!(!silent.contains(&slot) && fast != Some(slot));
+                assert!(polls[..peers.len()].iter().all(|&n| n >= 4));
+                assert!(ready && polls[slot] > post_step[slot]);
+                let t3 = be64(&frame.bytes[42 + 40..42 + 48]);
+                assert!((AFTER_STEP..AFTER_STEP + 600).contains(&((t3 >> 32) as u32)));
+                let error_ns = diff_ns(t3, board.up_time(frame.sfd_tick, offset));
+                assert!(error_ns.abs() < 1e9, "wrong upstream time after the step: {error_ns} ns");
                 return;
             }
-            Kind::Reply(false, 16, 3, _) => {}
+            Kind::Reply(false, 16, 3, _) => unsynced = true,
             other => panic!("unexpected frame {other:?}"),
         }
     }
-    panic!("did not reach stratum 2 after {replies} upstream replies ({post_step_replies} after step)");
+    assert!(polls[..peers.len()].iter().all(|&n| n >= 4), "missing initial polls: {polls:?}");
+    assert!(!enough && unsynced, "no stratum 2 after {polls:?} polls ({post_step:?} after step)");
 }
 
 // ------------------------------------------------------------ clocks bench
@@ -1487,6 +1601,25 @@ impl<T: Clock> Unit<Rx<FrameByte, T>, (Out<Bit, T>, Out<Bit, T>)> for MiiTxModel
 fn clocks<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
     pre: &[(Vec<u8>, usize)],
     max_ticks: u64,
+    react: impl FnMut(&[u8], u64, &TimeLog, &Probes) -> (Vec<(Vec<u8>, usize)>, bool),
+) -> Vec<u64> {
+    clocks_with_keys::<R, T, C, K>(pre, max_ticks, &[], react)
+}
+
+fn clocks_with_keys<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
+    pre: &[(Vec<u8>, usize)],
+    max_ticks: u64,
+    keys: &[U<128>],
+    react: impl FnMut(&[u8], u64, &TimeLog, &Probes) -> (Vec<(Vec<u8>, usize)>, bool),
+) -> Vec<u64> {
+    clocks_with_keys_and_clock::<R, T, C, K>(pre, max_ticks, keys, TestClock::start, react)
+}
+
+fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
+    pre: &[(Vec<u8>, usize)],
+    max_ticks: u64,
+    keys: &[U<128>],
+    init: impl FnOnce(&mut K),
     mut react: impl FnMut(&[u8], u64, &TimeLog, &Probes) -> (Vec<(Vec<u8>, usize)>, bool),
 ) -> Vec<u64> {
     while now() % 8 != 0 {
@@ -1509,7 +1642,13 @@ fn clocks<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
     };
     let mut txm = MiiTxModel { log: log.clone() };
     let mut core = CoreW::<R, T, C, K>::default();
-    core.clock.start();
+    if !keys.is_empty() {
+        let raw: Vec<_> = keys.iter().map(|k| k.raw()).collect();
+        let k1: Vec<_> = ntp_fpga::ntp_cmac::server_subkeys(&raw).into_iter().map(U::from).collect();
+        core.server.cmac_keys = txhdl::comp::Mem::with(keys);
+        core.server.cmac_subkeys = txhdl::comp::Mem::with(&k1);
+    }
+    init(&mut core.clock);
     let p = probes(&core);
     let mut times = TimeLog::default();
     let t0 = now();
@@ -1541,6 +1680,24 @@ fn clocks<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
             if n > seen {
                 let (f, t) = log.borrow()[seen].clone();
                 seen = n;
+                // The last nibble precedes the underrun guard and the
+                // completion CDC. Wait for this poll only. SFD and ingress
+                // still advance at their original physical clock rates.
+                if let Kind::Req(v6, nonce) = kind(&f) {
+                    let slot = C::UPSTREAM.iter().enumerate()
+                        .find(|(i, (family, _, enabled))| *enabled && *family == v6
+                            && p.m_org.read(*i).raw() as u64 == nonce)
+                        .map(|(i, _)| i).expect("outgoing nonce has a peer");
+                    let limit = now() + 512;
+                    while p.awaiting_tx.get().bit(slot).to_bool() {
+                        assert!(now() < limit, "missing TX completion for slot {slot}");
+                        if (now() - t0) % 2 == 0 {
+                            let (acc, w) = p.time();
+                            times.0.push((now() - t0, acc, w));
+                        }
+                        sim.step();
+                    }
+                }
                 let (more, stop) = react(&f, t - t0, &times, &p);
                 if stop {
                     // End on a clk_sys edge: the next run starts there.
@@ -1600,18 +1757,13 @@ fn t1_through_core<C: ConfigSet, R: Clock, T: Clock>() -> f64 {
             Kind::ArpReq(ip) if ip == UP4 => more.push((arp_reply(UP4, UP4_MAC), 12)),
             Kind::Ns(t) if t == UP6 => more.push((na(UP6, UP6_MAC), 12)),
             Kind::Req(v6, sent) => {
-                let (k, want) = if v6 {
-                    (CLIENT_TX_LATENCY_V6, want_req6(sent))
-                } else {
-                    (CLIENT_TX_LATENCY_V4, want_req4(sent))
-                };
+                let want = if v6 { want_req6(sent) } else { want_req4(sent) };
                 assert_eq!(f, &want[..], "request bytes");
                 // The clock reading T1 (CliCfg4: slot 0, CliCfg6: slot 1);
                 // the Transmit Timestamp sent is the Origin nonce (F3).
                 let t1 = p.m_t1.read(if v6 { 1usize } else { 0 }).raw() as u64;
-                assert_eq!(sent >> 32, t1 >> 32, "nonce seconds = T1 seconds");
                 assert!(idle, "the request found the transmit path idle");
-                let x = diff_ns(times.unwarp(t1, k), ntp_at(sfd));
+                let x = diff_ns(times.confirmed_t1(t1), ntp_at(sfd));
                 let fam = if v6 { "IPv6" } else { "IPv4" };
                 println!("{}/{} {fam}: T1 - tx SFD = {x:+.1} ns", R::NAME, T::NAME);
                 e = Some(x);
@@ -1629,9 +1781,7 @@ fn t1_through_core<C: ConfigSet, R: Clock, T: Clock>() -> f64 {
 /// samples five of these phases, -10..+10 ns).
 const T3_WINDOW: (f64, f64) = (-25.5, 10.5);
 
-/// The client's T1 at 25 MHz MII, eight transmit phases, both families: in
-/// the server's T3 window, so the route's K constants apply unchanged to the
-/// client's path (same number of channel stages).
+/// The confirmed T1 across all eight MII phases and both address families.
 #[test]
 fn client_t1_error_at_mii_granularity() {
     let mut all = vec![];

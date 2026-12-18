@@ -58,11 +58,12 @@
 //! examines), and `cs`, the slot of the event in progress (reply or request
 //! path). In every cycle the slot wires and the per-slot state are read,
 //! and written, at `ix` = `sp` in `SCAN`, `cs` in every other state.
-//! Per-slot state lives in four 4-word distributed RAMs read
+//! Per-slot state lives in five 4-word distributed RAMs read
 //! asynchronously at `ix`: `m_t1` (T1, the clock reading of the outstanding
-//! request), `m_org` (the 32-bit fraction of the Origin nonce sent), `m_tm`
-//! (`last`: tick of the last poll start, or of the arming (see
-//! Scheduler), bits 95..64; `tsent`: NTP second at which T1 was sampled,
+//! request), `m_org` (the 32-bit fraction of the Origin nonce sent),
+//! `m_last_t3` (last accepted server transmit time, zero if none), `m_tm`
+//! (`last`: tick of the transmission, falling back to the poll start or
+//! arming if unsent, bits 95..64; `tsent`: NTP second at which T1 was sampled,
 //! 63..32; `rt`: tick of the last failed lookup, 31..0, a tick being 2^-6
 //! s, i.e. `time` bits 58..89) and `m_fl` (flags: bit 0 `out` = a request
 //! is outstanding, bit 1 `pend` = a poll started and waits for its MAC, bit
@@ -120,14 +121,11 @@
 //!    quarter second per slot; to the tick granularity: the start is
 //!    between `i * 2^-2 - 2^-6` and `i * 2^-2` seconds after the arming),
 //!    then at `+ 2`, `+ 4`, `+ 6` s ([`IBURST_COUNT`] = 4, **iburst**), then
-//!    every `2^poll` s, each measured from the previous poll start of the
-//!    same slot (not from the request), once that poll is finished (`out` =
-//!    0 and `pend` = 0), so the per-slot phase offsets persist in the
-//!    regular schedule. Two slots are therefore never due at the same
-//!    instant (their polls differ by at least `2^-2 - 2^-6` s, much more
-//!    than a frame time of the transmit path, ~9 us at 100 Mbit/s), which
-//!    keeps T1 (predicted for an IDLE transmit path, like the server's T3)
-//!    accurate: no request is ever sent right behind another. The Python
+//!    every `2^poll` s. RFC 5905 §§13.1–13.2 measure each interval from
+//!    the previous transmission of that slot. At byte 40 the T1 sampling
+//!    tick replaces the provisional poll start, so resolution and TX
+//!    stalls can shift a slot's phase. With confirmed TX the word-wide
+//!    client uses the SFD timestamp once available. The Python
 //!    model is `client.schedule(poll_log2, n, slot)`. A poll due while the
 //!    previous one of the same slot is still open waits for it (deadline or
 //!    reply) and starts at the next examination (a delay, which also moves
@@ -180,7 +178,7 @@
 //!   `local_ll`; then `PAY`. The request goes out before any payload byte.
 //! * `PAY`: the 48 bytes on `pay4` / `pay6`, one per cycle when the channel
 //!   has room, `last` on byte 47, `err` = 0: byte 0 = 0x23 (LI 0, VN 4,
-//!   mode 3), byte 2 = `poll_log2` (raw, sampled when byte 2 is sent), byte
+//!   mode 3), byte 2 = the configured `poll_log2` or the higher local RATE exponent, byte
 //!   3 = `precision` (sampled when byte 3 is sent), bytes 40..47 = the
 //!   **Origin nonce** (below) big endian, every other byte 0 (Python
 //!   `build_request`).
@@ -204,7 +202,8 @@
 //! queries our server (`docs/security.md`, F3): sent as is, it lets an
 //! off-path attacker forge upstream replies. So the Transmit Timestamp of
 //! the request (bytes 40..47) is a **nonce**: `N = {T1[63:32], T1[31:0] ^
-//! rnd[31:0]}` with `rnd` sampled in cycle S (`entropy.rs`). In S
+//! rnd[31:0]}` with `rnd` sampled in cycle S (`entropy.rs`). If all 64
+//! bits cancel, send and remember 1 instead (RFC 5905 §6). In S
 //! `m_org[cs]` := `N[31:0]`; T1 itself goes to `m_t1` as before and is
 //! the only value the arithmetic uses. A reply is matched against `N`
 //! (`CHK`).
@@ -216,7 +215,7 @@
 //!   entropy but send a timestamp up to 2^k s off, which RFC 5905 does not
 //!   forbid but which data-minimisation leaves to a fully random field
 //!   (chrony): kept for future work.
-//! * The **32 fraction bits** are uniform when `rnd` is (XOR with T1's own
+//! * Outside second zero, the **32 fraction bits** are uniform when `rnd` is (XOR with T1's own
 //!   fraction keeps them uniform): ntpd only randomises the bits below its
 //!   precision; here all 32 are. Entropy budget: 32 bits per request, fresh
 //!   for every request (the generator advances every cycle). An off-path
@@ -243,11 +242,13 @@
 //!   (Origin), 32..39 (Receive, T2), 40..47 (Transmit, T3); later bytes are
 //!   ignored. When `last` is taken: dropped (back to `SCAN`, nothing sent)
 //!   if `err`, fewer than 48 bytes or not `hit`; else `CHK`.
-//! * `CHK` (slot `cs`): the reply is **authentic** iff `out` = 1, mode = 4,
+//! * `CHK` (slot `cs`): the reply requires `out` = 1, T4 before expiry, mode = 4,
 //!   VN = 3 or 4, and Origin == `{m_t1[cs][63:32], m_org[cs]}`, the nonce
 //!   sent (anti-spoofing; the comparison is registered, `oke`, in the last
 //!   `RX` cycle: Origin is complete from byte 31 on and the RAMs are not
-//!   written during `RX`). Not authentic: dropped, the request stays
+//!   written during `RX`). For a time sample, T2 and T3 must also be
+//!   nonzero and T3 must differ from the last sample for this slot.
+//!   Failed checks: dropped, the request stays
 //!   outstanding (a bogus reply never causes a miss nor closes the
 //!   request). Authentic: `out` := 0 (so a second reply to the same
 //!   request is dropped as not outstanding), and if stratum = 0 (KoD,
@@ -296,8 +297,9 @@
 //!   - T2` (64-bit wrapping).
 //! * `C2`: `offset = (sext66(a) + sext66(b)) >> 1` (arithmetic: the 66-bit
 //!   sum's bits 64..1, rounding toward minus infinity; always fits);
-//!   `delay = sext66(d1) - sext66(d2)`, 0 when negative (bit 65), else its
-//!   low 64 bits (always fits); `iv = d1` if `d1[63] = 0` else 0; `prod =
+//!   `delay = sext66(d1) - sext66(d2)`, temporarily clamped to 0 when
+//!   negative (bit 65). SMP floors it at the local precision (§8).
+//!   `iv = d1` if `d1[63] = 0` else 0; `prod =
 //!   iv * PHI_Q32` (96 bits, < 2^80), registered as its two 32 x 16 partial
 //!   products `plo` = `iv[31:0] * PHI_Q32` and `phi` = `iv[63:32] * PHI_Q32`
 //!   (task T5.3: two DSP slices deep instead of four), so that
@@ -314,13 +316,11 @@
 //! # Deviations from RFC 5905 (v1 decisions)
 //!
 //! No poll adaptation from the reply's poll (a RATE KoD only raises the
-//! slot's own interval, without ever lowering it again), no duplicate test
-//! on T3 (the single
-//! outstanding Origin makes a replay useless), no check of T2/T3 being
-//! nonzero, a fixed 1-2 s reply deadline instead of "until the next poll",
+//! slot's own interval, without ever lowering it again), a fixed 1-2 s
+//! reply deadline instead of "until the next poll",
 //! and the reply is taken only from source port 123.
 use crate::arp::ArpEntry;
-use crate::ntp_types::{Sample, PEERS, PHI_Q32};
+use crate::ntp_types::{reply_expired, valid_server_times, wire_timestamp, Sample, PEERS, PHI_Q32};
 use crate::stream::{FrameByte, Meta};
 use crate::udp4_tx::UdpTxReq;
 use crate::udp6_tx::Udp6TxReq;
@@ -439,6 +439,7 @@ pub struct NtpClient {
     pub pos: Reg<U<6>>,
     /// Bytes 0..15, byte 0 in bits 127..120 once complete.
     pub hdr: Reg<U<128>>,
+    pub reference_time: Reg<U<64>>,
     pub org: Reg<U<64>>,
     /// `org` == the nonce of slot `ix`, registered every cycle (task F3:
     /// the 64-bit compare ends at a register; in `CHK` it holds the
@@ -495,6 +496,8 @@ pub struct NtpClient {
     /// Timestamp of the request is `{m_t1[63:32], m_org}` (F3).
     #[distributed]
     pub m_org: Mem<U<32>, 4, DefaultClock>,
+    #[distributed]
+    pub m_last_t3: Mem<U<64>, 4, DefaultClock>,
     /// `{last[95:64] (tick), tsent[63:32] (second), rt[31:0] (tick)}`.
     #[distributed]
     pub m_tm: Mem<U<96>, 4, DefaultClock>,
@@ -746,7 +749,8 @@ impl
             let ival_m = mux(in_burst, U::<17>::from(0x1_FFFFu32), pt_s);
             let pcl = poll_clamp(poll_log2.get());
             let kxw = kx_s.zext::<8>();
-            let ecur = mux(kxw > pcl, kxw, pcl);
+            let backed_off = kxw > pcl;
+            let ecur = mux(backed_off, kxw, pcl);
             // `pt` of slot i from its own `kx`.
             let pe0 = mux(
                 self.kx0.get().zext::<8>() > pcl,
@@ -768,7 +772,7 @@ impl
                 self.kx3.get().zext::<8>(),
                 pcl,
             );
-            // Ticks since `last` (the arming or the previous poll start).
+            // Ticks since transmission (or arming / unsent poll start).
             let since = now_t - m_last;
             // First poll: `ix * 16` ticks (ix * 2^-2 s) after the arming.
             let stagger = ix.zext::<32>() << 4u32;
@@ -870,13 +874,17 @@ impl
             let r_org = self.org.get();
             let org_eq = Bit::from(r_org.slice::<32, 32>() == t1s.slice::<32, 32>())
                 & Bit::from(r_org.slice::<0, 32>() == orgs);
-            let auth = f_out
-                & Bit::from(r_mode == 4)
-                & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
-                & self.oke.get();
+            let t2 = self.t2.get();
+            let t3 = self.t3.get();
             let unusable = Bit::from(r_st == U::<8>::from(0u8))
                 | Bit::from(r_st >= U::<8>::from(16u8))
                 | Bit::from(r_li == 3);
+            let late = reply_expired(self.rxts.get(), m_tsent, U::<32>::from(DEADLINE_S));
+            let auth = f_out & !late
+                & Bit::from(r_mode == 4)
+                & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
+                & self.oke.get()
+                & (unusable | valid_server_times(t2, t3, self.reference_time.get(), self.m_last_t3.read(ix)));
             // Kiss-o'-Death (F9): RATE backs off, DENY / RSTR kill the slot.
             let r_rid = hdr.slice::<0, 32>();
             let kod = Bit::from(r_st == U::<8>::from(0u8));
@@ -892,8 +900,6 @@ impl
             let bo = w_rate & Bit::from(ecur < U::<8>::from(KOD_POLL_MAX));
             let enew = (ecur + U::<8>::from(1u8)).slice::<0, 4>();
             let rxts = self.rxts.get();
-            let t2 = self.t2.get();
-            let t3 = self.t3.get();
             let c_a = t2 - t1s;
             let c_b = t3 - rxts;
             let c_d1 = rxts - t1s;
@@ -918,14 +924,15 @@ impl
             let lo_up = ((self.plo.get().zext::<49>() + U::<49>::from(0xFFFF_FFFFu32)) >> 32u32)
                 .zext::<64>();
             let phi = self.phi.get().zext::<64>() + lo_up;
-            let disp = (prec_pow(r_prec) + prec_pow(precision.get())) + phi;
+            let rho = prec_pow(precision.get());
+            let disp = (prec_pow(r_prec) + rho) + phi;
             let send_s = is_smp & samples.ready();
             if send_s.to_bool() {
                 samples.send(Sample {
                     epoch: Bit::Zero,
                     peer: cs,
                     offset: ra,
-                    delay: rb,
+                    delay: mux(rb < rho, rho, rb),
                     disp,
                     t4: rxts,
                     stratum: r_st,
@@ -1001,7 +1008,7 @@ impl
             // The Transmit Timestamp sent (Origin nonce, F3): T1's seconds,
             // T1's fraction XOR 32 random bits sampled in cycle S.
             let nonce_lo = t1p.slice::<0, 32>() ^ rnd.get().slice::<0, 32>();
-            let nonce = t1p.slice::<32, 32>().concat::<32, 64>(nonce_lo);
+            let nonce = wire_timestamp(t1p.slice::<32, 32>().concat::<32, 64>(nonce_lo));
             let at40 = Bit::from(k == 40);
             let ts_b = mux(at40, t1p.slice::<56, 8>(), t1r.slice::<56, 8>());
             let pb = mux(
@@ -1012,7 +1019,7 @@ impl
                     U::<8>::from(REQ_B0),
                     mux(
                         Bit::from(k == 2),
-                        poll_log2.get(),
+                        mux(backed_off, kxw, poll_log2.get()),
                         mux(Bit::from(k == 3), precision.get(), U::<8>::from(0u8)),
                     ),
                 ),
@@ -1088,7 +1095,7 @@ impl
             let tm_fire = (now_t.zext::<96>() << 64u32) | tm.slice::<0, 64>().zext::<96>();
             let tm_fail = (tm.slice::<32, 64>().zext::<96>() << 32u32) | now_t.zext::<96>();
             let tm_t40 =
-                (m_last.zext::<96>() << 64u32) | (now_s.zext::<96>() << 32u32) | m_rt.zext::<96>();
+                (now_t.zext::<96>() << 64u32) | (now_s.zext::<96>() << 32u32) | m_rt.zext::<96>();
             let tm_wd = mux(w_arm | w_fire, tm_fire, mux(fail, tm_fail, tm_t40));
 
             // ------------------------------------------- next state
@@ -1197,6 +1204,8 @@ impl
                 scan_decide & !sc_act ? sp: ix + U::<2>::from(1u8),
                 take_b & Bit::from(pos < 48) ? pos: pos + U::<6>::from(1u8),
                 take_b & Bit::from(pos < 16) ? hdr: (hdr << 8u32) | data.zext::<128>(),
+                take_b & Bit::from(pos >= 16) & Bit::from(pos < 24) ?
+                    reference_time: (self.reference_time.get() << 8u32) | d64,
                 take_b & Bit::from(pos >= 24) & Bit::from(pos < 32) ? org: (self.org.get() << 8u32) | d64,
                 take_b & Bit::from(pos >= 32) & Bit::from(pos < 40) ? t2: (t2 << 8u32) | d64,
                 take_b & Bit::from(pos >= 40) & Bit::from(pos < 48) ? t3: (t3 << 8u32) | d64,
@@ -1235,7 +1244,8 @@ impl
                 fl_we ? m_fl.at(ix): fl_wd,
                 tm_we ? m_tm.at(ix): tm_wd,
                 w_t40 ? m_t1.at(ix): t1p,
-                w_t40 ? m_org.at(ix): nonce_lo,
+                w_t40 ? m_org.at(ix): nonce.slice::<0, 32>(),
+                send_s | w_dis ? m_last_t3.at(ix): mux(send_s, t3, U::<64>::from(0u8)),
                 // Per-slot KoD state: cleared when the slot is disabled.
                 w_dis & ix0 ? { kx0: U::<4>::from(0u8), dd0: Bit::Zero },
                 w_dis & ix1 ? { kx1: U::<4>::from(0u8), dd1: Bit::Zero },

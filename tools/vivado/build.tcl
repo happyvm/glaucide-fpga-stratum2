@@ -43,6 +43,7 @@ read_xdc [file join $script_dir top_timing.xdc]
 
 # ---- Synthesis -------------------------------------------------------------
 synth_design -top $top -part $part
+source [file join $script_dir reset_distribution.tcl]
 write_checkpoint -force [file join $build_dir post_synth.dcp]
 report_utilization -file [file join $rpt utilization_synth.rpt]
 report_timing_summary -file [file join $rpt timing_synth.rpt]

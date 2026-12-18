@@ -115,12 +115,82 @@ set top [replace_one $top {  arty_top_core_sync_engine_filter filter(
 set load_wiring {}
 set load_events {}
 set event_count 16
+set status_words 1
+set load_status {}
+set server_debug {}
 if {$load_test} {
-    set event_count 22
+    set event_count 32
+    set status_words 27
+    set load_status {debug_samples, debug_peers, }
     set load_events {,
-      debug_load_events}
+      debug_load_events,
+      debug_xleave,
+      debug_client_rejects}
+    set server_debug {    .debug_xleave(debug_xleave),
+}
+    set top [replace_one $top {module arty_top_core_server(
+} {module arty_top_core_server(
+  output [3:0] debug_xleave,
+}]
+    set top [replace_one $top {  reg [3:0] xl_events = 4'h0;
+} {  reg [3:0] xl_events = 4'h0;
+  assign debug_xleave = xl_events;
+}]
+    set top [replace_one $top {  wire [30:0] debug_discipline;
+} {  wire [30:0] debug_discipline;
+  wire [543:0] debug_samples;
+  wire [287:0] debug_peers;
+}]
+    foreach block {sync sync_engine} {
+        set top [replace_one $top "module arty_top_core_${block}(\n" \
+            "module arty_top_core_${block}(\n  output \[543:0\] debug_samples,\n  output \[287:0\] debug_peers,\n"]
+    }
+    foreach inst {{arty_top_core_sync sync} {arty_top_core_sync_engine engine}} {
+        set top [replace_one $top "  ${inst}(\n" "  ${inst}(\n    .debug_samples(debug_samples),\n    .debug_peers(debug_peers),\n"]
+    }
+    foreach field {{input [364:0] samples_data} {wire [437:0] st_rx_data} {wire [493:0] sv_rx_data}} {
+        if {[string first $field $top] < 0} { error "missing debug signal $field" }
+    }
+    set top [replace_one $top {  arty_top_core_sync_engine_filter filter(
+} {  arty_debug_samples samples_monitor (
+    .clk(clk_sync), .rst(rst_sync),
+    .sample_fire(samples_valid & samples_ready), .sample_data(samples_data),
+    .stat_fire(st_rx_valid & st_rx_ready), .stat_data(st_rx_data),
+    .servo_fire(sv_rx_valid & sv_rx_ready), .servo_data(sv_rx_data),
+    .snapshot(debug_samples)
+  );
+  arty_debug_peers peer_monitor (
+    .clk(clk_sync), .rst(rst_sync), .epoch(time_rw[0]),
+    .sample_fire(samples_valid & samples_ready), .sample_data(samples_data),
+    .stat_fire(st_rx_valid & st_rx_ready), .stat_data(st_rx_data),
+    .select_fire(sel_rx_valid & sel_rx_ready), .select_data(sel_rx_data),
+    .snapshot(debug_peers)
+  );
+  arty_top_core_sync_engine_filter filter(
+}]
+    set top [replace_one $top {module arty_top_core_client(
+} {module arty_top_core_client(
+  output [5:0] debug_client_rejects,
+}]
+    set top [replace_one $top {  arty_top_core_client client(
+} {  arty_top_core_client client(
+    .debug_client_rejects(debug_client_rejects),
+}]
+    set top [replace_one $top {  wire authenticated;
+} {  wire authenticated;
+  assign debug_client_rejects = {
+    rx_done & ~rx_ok,
+    is_verify_done & ~authenticated,
+    is_chk & ~wait_tx & ~candidate,
+    is_chk & ~wait_tx & candidate & ~ready_t1,
+    is_chk & candidate & ready_t1 & late,
+    is_chk & auth & unusable
+  };
+}]
     set load_wiring {
   wire [5:0] debug_load_events;
+  wire [3:0] debug_xleave;
+  wire [5:0] debug_client_rejects;
   arty_debug_load load_monitor (
     .clk_net(clk_net), .rst_net(rst_net),
     .clk_rx(clk_rx), .rst_rx(rst_rx), .rx_sfd(rx_sfd),
@@ -131,16 +201,16 @@ if {$load_test} {
 }
 }
 set top [replace_one $top {  arty_top_core_server server(
-} [string map [list @WIRING@ $load_wiring @EVENTS@ $event_count @LOAD@ $load_events] {
+} [string map [list @WIRING@ $load_wiring @EVENTS@ $event_count @LOAD@ $load_events @STATUS@ $load_status @WORDS@ $status_words @SERVER@ $server_debug] {
   // FrameWord32 is packed {data[31:0], keep[3:0], last, err}.
   wire debug_rx_end = rxf_rx_valid & rxf_rx_ready & rxf_rx_data[1];
   wire debug_fcs_error = fcf_rx_valid & fcf_rx_ready & fcf_rx_data[1] & fcf_rx_data[0];
   @WIRING@
-  arty_debug_uart #(.EVENTS(@EVENTS@)) debug_uart (
+  arty_debug_uart #(.EVENTS(@EVENTS@), .STATUS_WORDS(@WORDS@)) debug_uart (
     .clk(clk_net),
     .rst(rst_net),
     .phy(debug_phy),
-    .status({debug_step_applied, debug_discipline}),
+    .status({@STATUS@debug_step_applied, debug_discipline}),
     .events({
       debug_rx_end,
       debug_fcs_error,
@@ -162,7 +232,7 @@ set top [replace_one $top {  arty_top_core_server server(
     .tx(debug_uart_tx)
   );
   arty_top_core_server server(
-}]]
+@SERVER@}]]
 set board [read_text [file join $src arty_top_board.v]]
 set board [replace_one $board {  input  wire       eth_crs
 );} {  input  wire       eth_crs,
@@ -179,11 +249,14 @@ write_text [file join $generated arty_top_board.v] $board
 
 set sources [list [file join $generated arty_top.v] [file join $src arty_reset.v] \
     [file join $generated arty_top_board.v] [file join $root rtl hdl arty_debug_uart.v]]
-if {$load_test} { lappend sources [file join $root rtl hdl arty_debug_load.v] }
+if {$load_test} {
+    lappend sources [file join $root rtl hdl arty_debug_load.v] [file join $root rtl hdl arty_debug_samples.v] [file join $root rtl hdl arty_debug_peers.v]
+}
 read_verilog $sources
 read_constraints $root $script_dir
 read_xdc [file join $script_dir bringup_debug.xdc]
 synth_design -top arty_top_board -part xc7a100tcsg324-1 -flatten_hierarchy rebuilt
+source [file join $script_dir reset_distribution.tcl]
 write_checkpoint -force [file join $outdir post_synth.dcp]
 
 set clocks [get_clocks {clkout0_sys clkout1_25 clkout2_net}]
@@ -199,6 +272,8 @@ report_timing_summary -delay_type min_max -report_unconstrained \
     -file [file join $reports timing_hold50.rpt]
 report_route_status -file [file join $reports route_status.rpt]
 report_utilization -file [file join $reports utilization.rpt]
+report_utilization -hierarchical -hierarchical_depth 8 -hierarchical_min_primitive_count 40 \
+    -file [file join $reports utilization_hier.rpt]
 report_cdc -summary -file [file join $reports cdc_summary.rpt]
 report_drc -ruledeck bitstream_checks -file [file join $reports bitstream_checks.rpt]
 set setup [worst_slack max]

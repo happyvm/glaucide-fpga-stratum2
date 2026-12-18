@@ -1,5 +1,19 @@
 # Outils de preuve formelle
 
+## Vérifier le saut d’horloge à 100 MHz
+
+Sur le Verilog produit par le profil client à horloges séparées, vérifier
+que le récepteur fournit une correction nulle entre deux impulsions.
+Le script isole le module `arty_top_core_command_receive`. Yosys prouve
+l’assertion par induction, puis doit trouver un contre-exemple en quatre
+cycles dans une copie où la remise à zéro est désactivée. Cette seconde
+étape détecte aussi une assertion devenue toujours vraie pendant la
+génération du Verilog.
+
+```sh
+python3 tools/formal/check_prepared_step.py out/fr4/rtl/arty_top.v
+```
+
 ## Vérificateur de contrats garantie/hypothèse (`contracts.py`)
 
 Vérifie la méthode « garantie/hypothèse » de `docs/formal.md` par le texte des

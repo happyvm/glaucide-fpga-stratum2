@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Exact early saturation for the selection root-distance arithmetic.
-//! All terms are unsigned/nonnegative. Since the final result is capped at
+//! All terms after the half-delay floor are nonnegative. Since the final result is capped at
 //! 2^33-1, clipping each positive contribution at that cap cannot change it.
 //! High operand bits signal saturation directly; only low-bit additions are
 //! needed. The half-delay term keeps one extra bit before its division by2.
@@ -24,15 +24,10 @@ pub fn add_sat(a: U<33>, b: U<33>) -> U<33> {
 }
 #[lower]
 pub fn half_sat(root_delay: U<32>, delay: U<64>, min_disp: U<34>) -> U<33> {
-    let high = Bit::from((root_delay >> 18u32) != 0u8) | Bit::from((delay >> 34u32) != 0u8);
-    let sum =
-        (root_delay.slice::<0, 18>().zext::<35>() << 16u32) + delay.slice::<0, 34>().zext::<35>();
-    let wide = mux(sum < min_disp.zext::<35>(), min_disp.zext::<35>(), sum) >> 1u32;
-    mux(
-        high | wide.bit(33),
-        U::<33>::from(MAX),
-        wide.slice::<0, 33>(),
-    )
+    let sum = (root_delay.sext::<66>() << 16u32) + delay.zext::<66>();
+    let floor = min_disp.zext::<66>();
+    let half = mux(sum.bit(65) | Bit::from(sum < floor), floor, sum) >> 1u32;
+    clip(half.zext::<67>())
 }
 #[lower]
 pub fn disp_sat(root_disp: U<32>, disp: U<64>) -> U<33> {
@@ -112,8 +107,8 @@ impl
             let f = min_disp.get();
             let g = rho.get();
             let p = phi.get();
-            let sum = (a.zext::<67>() << 16u32) + b.zext::<67>();
-            let half = mux(sum < f.zext::<67>(), f.zext::<67>(), sum) >> 1u32;
+            let sum = (a.sext::<67>() << 16u32) + b.zext::<67>();
+            let half = mux(sum.bit(66) | Bit::from(sum < f.zext::<67>()), f.zext::<67>(), sum) >> 1u32;
             let plain = half
                 + (((c.zext::<67>() << 16u32) + d.zext::<67>())
                     + (e.zext::<67>() + g.zext::<67>()));

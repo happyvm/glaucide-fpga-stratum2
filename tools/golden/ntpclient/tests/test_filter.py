@@ -25,6 +25,16 @@ def feed(flt, samples):
 
 
 class ModelTests(unittest.TestCase):
+    def test_loop_invalidates_the_old_estimate_and_the_new_sample(self):
+        for rid in (0xc0000201, 0x39ab9b37, 0xb70a6091):
+            f = ClockFilter(local_ids=(0xc0000201, 0x39ab9b37), peer_ids=(1, 0xb70a6091, 2, 3))
+            self.assertTrue(f.sample(smp(peer=1, dly=2))["valid"])
+            invalid = f.sample(smp(peer=1, t4=T0 + 1, ref_id=rid, dly=1))
+            self.assertEqual((invalid["valid"], invalid["reach"], invalid["t4"]), (0, 0, 0))
+            self.assertEqual(f.miss(1)["valid"], 0)
+            primary = smp(peer=1, t4=T0 + 2, ref_id=rid, stratum=1)
+            self.assertEqual(f.sample(primary), ClockFilter().sample(primary))
+
     def test_single_sample(self):
         f = ClockFilter()
         st = f.sample(smp(2, off=-5 * MS, dly=7 * MS, disp=1 << 20, t4=T0, stratum=2,

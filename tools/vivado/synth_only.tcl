@@ -19,6 +19,7 @@ read_constraints $root $script_dir
 set args [list -top $opt(top) -part $opt(part) -directive $opt(synth_directive) -flatten_hierarchy $opt(flatten)]
 if {$opt(retiming)} { lappend args -retiming }
 synth_design {*}$args
+source [file join $script_dir reset_distribution.tcl]
 write_checkpoint -force [file join $outdir post_synth.dcp]
 rpt synth_reports {
     report_utilization -file [file join $rptdir utilization.rpt]

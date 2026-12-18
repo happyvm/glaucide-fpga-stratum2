@@ -1,5 +1,183 @@
 # Suivi des preuves formelles
 
+## Sélection, servo et redémarrage du filtre
+
+Le [banc Yosys de la sélection](../tools/formal/selected_stages.sh)
+extrait les modules du Verilog à horloges séparées. Il vérifie par
+induction que le registre de 494 bits se comporte comme une file à une
+place. Les écritures, lectures et resets sont libres, y compris pendant
+un blocage prolongé ou un remplacement du mot pendant sa lecture.
+Une variante qui écrase le registre pendant un blocage échoue.
+
+La réduction de profondeur repose sur les propriétés suivantes des
+producteurs et lecteurs actuels à 25 MHz.
+
+- Un résultat accepté ou un reset ramène la sélection au repos au cycle
+  suivant. Elle y reste sans nouvelle statistique. Une fois la statistique
+  présentée, aucun résultat ne peut être émis des cycles 0 à 166 inclus.
+  Deux émissions sont donc espacées d’au moins 168 cycles.
+- Le servo accepte toute donnée présentée au repos. Il revient au repos
+  au plus tard 61 cycles après la lecture, même si le poll est hors plage.
+  L’autre lecteur, `SyncState`, accepte toute donnée valide.
+
+Ces vérifications portent sur les séquenceurs réels avec des décisions
+arithmétiques rendues libres. Les compteurs et transitions d’état sont
+conservés. Un reset vide les files et redémarre les deux séquenceurs.
+La [comparaison Icarus](../tools/mixed/check_selected.sh) vérifie cycle
+par cycle le chemin complet, du filtre aux sorties de discipline, avec
+une et deux places. Elle inclut une interruption par reset à chacun
+des deux étages. Une file à une place peut bloquer son producteur plus
+tôt qu’une file à deux places si un futur lecteur ralentit.
+
+Le [banc du filtre](../tools/formal/filter_restart.sh) vérifie sur une
+transition que le reset efface les quatre bits de validité et que le
+premier événement d’un amont remplace son historique de joignabilité
+et invalide son ancien résultat. La RAM initiale, les entrées et la
+décision de détection de boucle sont libres. Si le premier événement
+est une absence de réponse, les métadonnées et la génération publiée
+repassent à zéro. Neutraliser la détection du premier événement produit
+un contre-exemple. Le [test Rust](../rtl/tests/clock_filter.rs) compare
+le redémarrage à chaud au démarrage à froid sur les quatre amonts.
+
+## Métadonnées IPv6 et NTP
+
+Le [banc Yosys](../tools/formal/arty_metadata.py) vérifie les 22 paires
+d’encodage et de décodage extraites du Verilog généré. Il construit les
+mots admis dans l’ordre des champs d’origine, indépendamment des règles
+du générateur. Les adresses locales viennent du module de configuration.
+Les adresses distantes, les ports variables, les horodatages et les
+données à citer dans les erreurs ICMPv6 restent libres. La preuve accepte
+toutes les longueurs sur 16 bits avant validation UDP et toutes les valeurs
+sur 11 bits pour le corps reçu après validation.
+
+Pour chaque canal, le mot décodé doit égaler le mot émis quand la sortie
+est valide et zéro quand elle est vide. En remplaçant le bit 185 de
+`n6m_tx_data` par le bit 184 sur une copie du profil français, Yosys
+trouve un contre-exemple. Cette preuve suppose les contraintes des
+producteurs. La simulation vérifie ces contraintes à chaque écriture
+acceptée avec `CHECK_METADATA`. La preuve séquentielle du stockage et
+des blocages est décrite ci-dessous.
+
+## Canaux Arty à deux entrées
+
+Le [banc Yosys](../tools/formal/arty_channel.sh) extrait le canal du
+Verilog de la carte et relève les largeurs de toutes ses instances.
+Pour chacune, il compare par induction le canal optimisé à la
+[référence TxHDL](../rtl/hdl/tests/txhdl_channel_ref.v) que le générateur
+vérifie avant substitution. Les entrées `rst`, `tx_valid`, `rx_ready`
+et `tx_data` sont libres à chaque cycle. La preuve vérifie ensemble
+les conditions suivantes.
+
+- Les deux canaux présentent les mêmes signaux `tx_ready` et `rx_valid`.
+- Les données de sortie sont identiques, y compris à vide et après reset.
+- Lorsque la file est pleine, le premier mot est valide et le deuxième
+  mot est identique dans les deux réalisations. Cet invariant permet
+  de couvrir un blocage de durée arbitraire.
+
+Sur le profil français avec serveur CMAC, les 37 largeurs de 1 à 529 bits
+des files à deux places passent avec Yosys 0.71+243. La largeur de 494 bits
+relève désormais de la preuve des files à une place ci-dessus.
+Sur une copie modifiée pour oublier le second
+mot lors d’une lecture à file pleine, Yosys trouve un contre-exemple dès
+la largeur de 1 bit.
+
+Le [banc MII](../tools/mixed/check_arty_channels.py) compare le cycle
+et la valeur de chaque demi-octet transmis par les quatre réalisations.
+Le scénario mixte exige une écriture dans chacune des 22 files. Il
+vérifie six réponses NTP avec et sans AES-CMAC en IPv4 et IPv6, dont
+deux sur l’adresse locale au lien. Il vérifie aussi la découverte des
+voisins, deux échos et la citation d’un datagramme UDP avec fragment
+atomique. Une adresse voisine et deux longueurs incohérentes ne doivent
+déclencher aucune réponse.
+
+Après cette séquence, le banc avance le temps vu par le client pour
+déclencher ses interrogations sans simuler les pauses entre amonts.
+Les horloges MII continuent de tourner. Le profil de test interroge un
+amont IPv4 et un IPv6 depuis le port 123 et reçoit deux réponses périmées.
+Le profil français utilise des ports éphémères. Les commandes sont dans
+le [guide utilisateur](user-guide.md).
+
+## Checksum IPv4 et cookie TX, 18 décembre 2026
+
+Les deux preuves suivantes passent avec Yosys 0.71+243. Le second
+test utilise le Verilog du profil natif 32 bits à horloges séparées.
+
+```sh
+cargo build --release -p ntp_fpga --bin formal_gen
+target/release/formal_gen csum16_equiv > out/csum16_equiv.v
+yosys -p 'read_verilog -formal out/csum16_equiv.v; prep -top csum16_equiv; async2sync; chformal -lower; sat -seq 2 -set rst 0 -prove-asserts -verify -show-inputs'
+bash tools/formal/tx_cookie.sh out/opt-ip-cookie/rtl/arty_top.v
+```
+
+- **Checksum de réception.** Les deux entrées libres de 16 bits forment
+  les 32 bits de l’accumulateur. Le verdict par comparaison est équivalent
+  à deux replis des retenues suivis de la comparaison à `0xffff`, y
+  compris pour `0x00000000` et `0xffffffff`. Cette propriété couvre
+  l’arithmétique. Les tests de trames vérifient les mots qui entrent dans
+  la somme et la sélection du résultat avec et sans options IPv4.
+- **Cookie TX.** Le [banc d’induction](../tools/formal/tx_cookie.sh)
+  compare les trois champs de 16, 32 et 16 bits à un registre à décalage
+  qui ne change que sur les mots acceptés. À chaque position, la preuve
+  porte sur les champs déjà reçus, puis sur les 64 bits publiés lors de
+  la validation d’une trame NTP. Les quatre pointeurs sont libres afin
+  de couvrir les blocages et le retour à zéro des deux files. Le banc
+  vérifie aussi l’équivalence entre le test des bits de tour et la
+  soustraction des pointeurs. La traversée d’horloge et l’ordre des
+  confirmations sur le fil sont testés en simulation.
+
+Deux modifications volontaires sur des copies du Verilog ont donné
+un contre-exemple chacune. La première change la constante du cas
+`0xffffffff`. La seconde capture le mauvais demi-mot au début du cookie.
+
+## Dispersion et sondage du client, 18 décembre 2026
+
+Le [banc Yosys](../tools/formal/filter_client.sh) isole deux calculs du
+Verilog à horloges séparées. La commande suivante vérifie les deux
+propriétés avec le solveur SAT de Yosys.
+
+```sh
+bash tools/formal/filter_client.sh out/opt-diagnostics/rtl/arty_top.v
+```
+
+- Le filtre code la dispersion d’entrée sur 37 bits. Le banc relie cette
+  valeur à l’entrée du calcul de vieillissement, en contournant la mémoire.
+  Pour toute dispersion sur 64 bits et tout accumulateur d’âge sur 80 bits,
+  le résultat et l’éligibilité sont identiques à ceux d’une addition sur
+  65 bits avec saturation à 16 secondes. Le retrait du bit de dépassement
+  dans une copie de contrôle fait échouer la preuve.
+- Pour chaque amont, le masque de sondage régulier correspond au plus grand
+  des deux exposants du cycle précédent, celui du sondage borné à 4…17 et
+  celui du recul après un KoD `RATE`. Les quatre valeurs de recul, le
+  sondage et l’index de lecture sont libres. La preuve porte sur deux cycles
+  hors reset. L’inversion de deux entrées est détectée.
+
+Les deux vérifications réussissent sur le RTL `4140993`. La simulation
+couvre en complément l’adressage des huit échantillons par amont, les
+transitions du planificateur et les échanges réseau.
+
+## Sélection des quatre amonts, 18 décembre 2026
+
+La preuve ciblée [selection_metadata.sh](../tools/formal/selection_metadata.sh)
+réussit par induction temporelle dans Yosys. Elle compare, pour chaque
+amont mis à jour depuis le dernier reset, les 288 bits des six champs en
+mémoire aux valeurs reçues sur le port d’entrée. Elle vérifie l’adresse
+du candidat pendant le calcul, celle du gagnant à l’émission et les
+données correspondantes, y compris si la sortie attend. La substitution
+du délai racine au RefID à l’écriture dans une copie de contrôle produit
+un contre-exemple dès le deuxième cycle.
+
+```sh
+cargo build --release -p ntp_fpga --bin formal_gen
+bash tools/formal/selection_metadata.sh target/release/formal_gen
+```
+
+Cette preuve porte sur le stockage et la lecture. La recherche bornée
+sur les 35 assertions du bloc complet à 20 cycles a dépassé 160 secondes
+sans conclure. Les propriétés arithmétiques et la borne de 545 cycles
+restent couvertes en simulation pour cette révision.
+
+## Suivi par module
+
 Légende : **Auteur** = propriétés écrites par l'auteur du RTL (avant la décision « Partage des rôles », voir `docs/formal.md`) ; **Revu** = relues et complétées par l'orchestrateur à partir du catalogue/RFC ; ✅ prouvé (k-induction non bornée) ; 🔶 partiel (voir note).
 
 | Module | Propriétés | Revue | Preuve | Notes |

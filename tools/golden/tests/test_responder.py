@@ -1,5 +1,6 @@
 import random
 import unittest
+from dataclasses import replace
 
 from golden import arp, eth, icmp, icmpv6, ipv4, ipv6, ntp, udp, vectors as V
 from golden.responder import respond
@@ -78,10 +79,10 @@ class ResponderTest(unittest.TestCase):
         rx = V.rx_ping6(self.rng, 1, 1, 8)
         self.assertEqual(respond(V._flip_byte(rx, 14 + 40 + 5), CFG), [])
         self.assertEqual(respond(V.rx_ping6(self.rng, 1, 1, 8, dst=ipv6.addr("2001:db8::99")), CFG), [])
-        # hop limit 0
+        # A local destination still processes hop limit 0.
         ip = bytearray(parse_eth(rx).payload)
         ip[7] = 0
-        self.assertEqual(respond(eth.EthFrame(V.SRV_MAC, V.CLI_MAC, 0x86DD, bytes(ip)).build(), CFG), [])
+        self.assertEqual(len(respond(eth.EthFrame(V.SRV_MAC, V.CLI_MAC, 0x86DD, bytes(ip)).build(), CFG)), 1)
         # echo to the solicited-node multicast address is not answered
         sn = ipv6.solicited_node(V.SRV_GUA)
         body = icmpv6.Icmpv6Echo(128, 1, 1, b"").build(V.CLI_GUA, sn)
@@ -160,6 +161,18 @@ class ResponderTest(unittest.TestCase):
         self.assertEqual(r.ref_id, CFG.ref_id)
         self.assertEqual((r.root_delay, r.root_dispersion), (CFG.root_delay, CFG.root_dispersion))
         self.assertGreaterEqual(r.xmit_ts, r.recv_ts)
+
+    def test_ntp_local_era_wrap_preserves_origin_and_reference(self):
+        for v6, frame in [(False, V.rx_ntp4), (True, V.rx_ntp6)]:
+            req = ntp.NtpPacket(vn=4, mode=3, xmit_ts=0).build()
+            last = 2**64 - 1
+            for rx, tx, expected in [(0, 0, (1, 1)), (0, 42, (1, 42)),
+                                      (last, 0, (last, 1)), (0, last, (1, 1)),
+                                      (123, 122, (123, 123))]:
+                cfg = replace(CFG, ref_ts=0, recv_ts=rx, xmit_ts=tx)
+                _, _, r = self.reply_payload(respond(frame(req), cfg), v6)
+                self.assertEqual((r.ref_ts, r.orig_ts), (0, 0))
+                self.assertEqual((r.recv_ts, r.xmit_ts), expected)
 
     def test_ntp_source_port_rule_n1b(self):
         # N1b (F8): source ports 0, 7, 13, 17, 19, 37 get no answer; any other does.
@@ -255,10 +268,10 @@ class ResponderTest(unittest.TestCase):
         z = bytearray(good)
         z[14 + 40 + 6:14 + 40 + 8] = b"\x00\x00"
         self.assertEqual(respond(bytes(z), CFG), [])
-        # hop limit 0
+        # A local destination still processes hop limit 0.
         h = bytearray(good)
         h[14 + 7] = 0
-        self.assertEqual(respond(bytes(h), CFG), [])
+        self.assertEqual(len(respond(bytes(h), CFG)), 1)
         # extension header (hop-by-hop, then UDP) is not handled
         ip = ipv6.IPv6Packet.parse(parse_eth(good).payload)
         hbh = bytes([17, 0, 1, 4, 0, 0, 0, 0]) + ip.payload

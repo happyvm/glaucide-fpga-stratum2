@@ -26,7 +26,7 @@ const VERDICT: u8 = 6;
 const DROP: u8 = 7;
 
 #[derive(Trace, Default)]
-pub struct UdpRx32Core {
+pub struct UdpRx32Core<const NTP_EPHEMERAL: bool = false> {
     pub st: Reg<U<3>>,
     pub family: Reg<Bit>,
     pub src: Reg<U<128>>,
@@ -49,11 +49,11 @@ pub struct UdpRx32Core {
     pub m_sent: Reg<U<16>>,
 }
 #[lower]
-impl
+impl<const NTP_EPHEMERAL: bool>
     Unit<
         (Rx<Meta>, Rx<FrameWord32>, In<U<16>>, Rx<CsumOut>),
         (Tx<Meta>, Tx<FrameWord32>, Tx<FrameWord32>, Tx<U<16>>),
-    > for UdpRx32Core
+    > for UdpRx32Core<NTP_EPHEMERAL>
 {
     async fn run(
         &mut self,
@@ -109,7 +109,10 @@ impl
             );
             let ulen = w.data.slice::<16, 16>();
             let ck = w.data.slice::<0, 16>();
-            let port_ok = Bit::from(w.data.slice::<0, 16>() == listen.get());
+            let port_ok = Bit::from(w.data.slice::<0, 16>() == listen.get())
+                | (Bit::from_bool(NTP_EPHEMERAL)
+                    & Bit::from(w.data.slice::<14, 2>() == 3u8)
+                    & Bit::from(w.data.slice::<16, 16>() == 123u16));
             let header_ok = Bit::from(w.keep == 15u8)
                 & !last
                 & Bit::from(ulen == len)
@@ -211,12 +214,13 @@ impl
 
 /// Parser/forwarder and checksum engine communicate through word channels.
 #[derive(Trace, Default)]
-pub struct UdpRx32 {
-    pub core: UdpRx32Core,
+pub struct UdpRx32Of<const NTP_EPHEMERAL: bool> {
+    pub core: UdpRx32Core<NTP_EPHEMERAL>,
     pub checksum: Csum32,
 }
+pub type UdpRx32 = UdpRx32Of<false>;
 #[lower]
-impl Unit<(Rx<Meta>, Rx<FrameWord32>, In<U<16>>), (Tx<Meta>, Tx<FrameWord32>)> for UdpRx32 {
+impl<const NTP_EPHEMERAL: bool> Unit<(Rx<Meta>, Rx<FrameWord32>, In<U<16>>), (Tx<Meta>, Tx<FrameWord32>)> for UdpRx32Of<NTP_EPHEMERAL> {
     async fn run(
         &mut self,
         (meta, words, listen): (Rx<Meta>, Rx<FrameWord32>, In<U<16>>),

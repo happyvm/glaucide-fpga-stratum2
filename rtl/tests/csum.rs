@@ -138,6 +138,68 @@ fn rfc1071_section3_example() {
 }
 
 #[test]
+fn rfc1071_s2_partial_sums_compose_at_every_split_position() {
+    for data in [
+        vec![0; 31],
+        vec![0xff; 32],
+        lcg_bytes(96, 1071),
+        lcg_bytes(97, 5905),
+        lcg_bytes(1517, 8200),
+    ] {
+        let expected = reference(0, &data);
+        let mut streams = vec![(data.clone(), 0)];
+        for split in 1..data.len() {
+            streams.push((data[..split].to_vec(), 0));
+            streams.push((data[split..].to_vec(), 0));
+        }
+        let got = run(&streams, None, true);
+        assert_eq!((got[0].sum.raw() as u16, got[0].ok.to_bool()), expected);
+        for (split, halves) in (1..data.len()).zip(got[1..].chunks_exact(2)) {
+            let left = !(halves[0].sum.raw() as u16);
+            let right = !(halves[1].sum.raw() as u16);
+            // An odd split reverses the byte lanes of the right-hand sum.
+            let aligned = if split % 2 == 0 {
+                right
+            } else {
+                right.swap_bytes()
+            };
+            assert_eq!(
+                !ones_add(left, aligned),
+                expected.0,
+                "length {}, split {split}",
+                data.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn rfc1071_s2_byte_order_swaps_the_result_after_odd_tail_padding() {
+    let mut streams = Vec::new();
+    for length in [1, 2, 3, 7, 8, 63, 64, 127, 128, 1472, 1517, 1518] {
+        let data = lcg_bytes(length, 7822);
+        let mut swapped = data.clone();
+        if length % 2 != 0 {
+            swapped.push(0);
+        }
+        for word in swapped.chunks_exact_mut(2) {
+            word.swap(0, 1);
+        }
+        streams.push((data, 0));
+        streams.push((swapped, 0));
+    }
+    let got = run(&streams, None, true);
+    for (input, output) in streams.chunks_exact(2).zip(got.chunks_exact(2)) {
+        assert_eq!(output[0].sum.raw() as u16, reference(0, &input[0].0).0);
+        assert_eq!(
+            (output[0].sum.raw() as u16).swap_bytes(),
+            output[1].sum.raw() as u16
+        );
+        assert_eq!(output[0].ok, output[1].ok);
+    }
+}
+
+#[test]
 fn python_vectors() {
     // tools/golden/csum.py: internet_checksum of each string (seed 0).
     let cases: [(&[u8], u128); 7] = [

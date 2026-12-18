@@ -16,6 +16,7 @@ use crate::net50::eth_tx::EthHdr;
 use crate::net50::eth_tx32::EthTx32 as EthTx;
 use crate::net50::fcs32::FcsCheck32 as FcsCheck;
 use crate::net50::icmpv6::NdLearn;
+use crate::net50::icmp6_unreachable32::Icmp6Unreachable32;
 use crate::net50::ip_arb32::{IpArb432 as IpArb4, IpArb632 as IpArb6};
 use crate::net50::ipv4_rx::IpMeta;
 use crate::net50::ipv4_tx32::{IpTxReq, Ipv4Tx32 as Ipv4Tx};
@@ -28,7 +29,7 @@ use crate::net50::ntp_reply_route32::{
     NtpReplyRoute32 as NtpReplyRoute, TX_LATENCY_V4, TX_LATENCY_V6,
 };
 use crate::net50::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
-use crate::net50::ntp_server32::NtpServer32 as NtpServer;
+use crate::net50::ntp_server32::{NtpServer32Of, TxStampInput};
 use crate::net50::ip_rx32::IpDesc32;
 use crate::net50::rx_layers32::{
     Ipv4Datagrams32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, UdpDatagrams32,
@@ -36,12 +37,13 @@ use crate::net50::rx_layers32::{
 use crate::net50::tx_arb32::TxArb32 as TxArbOf;
 use crate::net50::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
 use crate::net50::udp6_tx32::{Udp6Tx32 as Udp6Tx, Udp6TxReq};
+use crate::net50::udp_rx32::UdpRx32Of;
 use crate::net50::udp_arb32::{MetaArb32 as MetaArb, UdpArb432 as UdpArb4, UdpArb632 as UdpArb6};
 use crate::ntp_types::Sample;
 use crate::split_clock::{ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed};
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
-use crate::top::Drain as FastDrain;
+use crate::tx_words32::TxCompletion;
 use crate::top::TopCore;
 use crate::top_client::ClockSource;
 use txhdl::comp::DefaultClock as Fast;
@@ -60,23 +62,25 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub time_network: TimeFeed<DefaultClock, 2>,
     pub time_sync: TimeFeed<Slow, 4>,
     pub epoch_time: EpochTime,
-    pub rx_path: RxNative32<R, Fast>,
+    /// Absorb mixed MTU bursts while the byte-wide ICMP engines catch up.
+    pub rx_path: RxNative32<R, Fast, 11, 2048, 12>,
     pub fcs: FcsCheck,
     pub eth_rx: EthRx,
     pub arp: Arp,
     pub ipv4_rx: Ipv4Rx,
     pub icmp4: IcmpEcho,
-    pub udp4_rx: UdpDatagrams32<false>,
+    pub udp4_rx: UdpDatagrams32<false, true>,
     pub ipv6_rx: Ipv6Rx,
     pub icmp6: Icmpv6,
-    pub udp6_rx: UdpDatagrams32<true>,
+    pub udp6_rx: UdpRx32Of<true>,
+    pub unreachable6: Icmp6Unreachable32<true>,
     pub demux4: NtpDemux,
     pub demux6: NtpDemux,
     pub cmerge: MetaArb,
-    pub client: NtpClient32Of<true>,
+    pub client: NtpClient32Of<true, C>,
     pub entropy: Entropy,
     pub nbr: NbrCache,
-    pub server: NtpServer,
+    pub server: NtpServer32Of<C, true>,
     pub route: NtpReplyRoute,
     pub lat: LatAdj,
     pub uarb4: UdpArb4,
@@ -89,13 +93,14 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub ipv6_tx: Ipv6Tx,
     pub tx_arb: TxArbOf,
     pub eth_tx: EthTx,
-    pub tx_path: TxNative32<Fast, T>,
+    pub tx_path: TxNative32<Fast, T, true>,
     pub cfg: Config<C>,
     pub clock: K,
     pub sync: SlowDiscipline<C>,
     pub idle_h3: Idle<EthHdr>,
     pub idle_p3: Idle<FrameWord32>,
-    pub drain_stamps: FastDrain<Ts>,
+    pub stamp_tx_cross: Cross<TxCompletion, Fast, DefaultClock>,
+    pub stamp_input: TxStampInput,
 }
 
 impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit32<R, T, C, K> {
@@ -119,6 +124,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit
             ipv6_rx: Default::default(),
             icmp6: Default::default(),
             udp6_rx: Default::default(),
+            unreachable6: Default::default(),
             demux4: Default::default(),
             demux6: Default::default(),
             cmerge: Default::default(),
@@ -144,7 +150,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit
             sync: Default::default(),
             idle_h3: Default::default(),
             idle_p3: Default::default(),
-            drain_stamps: Default::default(),
+            stamp_tx_cross: Default::default(),
+            stamp_input: Default::default(),
         }
     }
 }
@@ -260,6 +267,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (i6p_tx, i6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (u6m_tx, u6m_rx) = chan::<IpDesc32, DefaultClock>();
         let (u6p_tx, u6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (open6m_tx, open6m_rx) = chan::<Meta, DefaultClock>();
+        let (open6p_tx, open6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n4m_tx, n4m_rx) = chan::<Meta, DefaultClock>();
         let (n4p_tx, n4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n6m_tx, n6m_rx) = chan::<Meta, DefaultClock>();
@@ -297,6 +306,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (ut4p_tx, ut4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ie6r_tx, ie6r_rx) = chan::<Ip6TxReq, DefaultClock>();
         let (ie6p_tx, ie6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (ic6r_tx, ic6r_rx) = chan::<Ip6TxReq, DefaultClock>();
+        let (ic6p_tx, ic6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ut6r_tx, ut6r_rx) = chan::<Ip6TxReq, DefaultClock>();
         let (ut6p_tx, ut6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (a4r_tx, a4r_rx) = chan::<IpTxReq, DefaultClock>();
@@ -314,7 +325,12 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (eh_tx, eh_rx) = chan::<EthHdr, DefaultClock>();
         let (ep_tx, ep_rx) = chan::<FrameWord32, DefaultClock>();
         let (ef_tx, ef_rx) = chan::<FrameWord32, DefaultClock>();
-        let (st_tx, st_rx) = chan::<Ts, Fast>();
+        let (st_tx, st_rx) = chan::<TxCompletion, Fast>();
+        let (net_st_tx, net_st_rx) = chan::<TxCompletion, DefaultClock>();
+        let (tx_stamp_o, tx_stamp) = signal::<U<128>, DefaultClock>();
+        let client_stamp = tx_stamp.clone();
+        let (client_present_o, client_present) = signal::<Bit, DefaultClock>();
+        let (stamp_present_o, stamp_present) = signal::<U<12>, DefaultClock>();
 
         // Address resolution and client outputs.
         let (res_tx, res_rx) = chan::<U<32>, DefaultClock>();
@@ -459,7 +475,16 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 (ie6r_tx, ie6p_tx, ndl_tx),
                             ),
                             join2(
-                                self.udp6_rx.run((u6m_rx, u6p_rx), (n6m_tx, n6p_tx)),
+                                join2(
+                                    self.unreachable6.run(
+                                        (u6m_rx, u6p_rx, ie6r_rx, ie6p_rx),
+                                        (open6m_tx, open6p_tx, ic6r_tx, ic6p_tx),
+                                    ),
+                                    self.udp6_rx.run(
+                                        (open6m_rx, open6p_rx, tie(U::<16>::from(123u16))),
+                                        (n6m_tx, n6p_tx),
+                                    ),
+                                ),
                                 self.demux4
                                     .run((n4m_rx, n4p_rx), (s4m_tx, s4p_tx, c4m_tx, c4p_tx)),
                             ),
@@ -499,6 +524,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                         tie(Bit::from_bool(C::KOD_ENABLE)),
                                         tie(U::<64>::new(rl_mult(C::RATE_SECRET) as u128)),
                                         tie(U::<16>::from(RL_LEAK_Q16)),
+                                        tx_stamp,
+                                        stamp_present,
                                     ),
                                     (rm_tx, rp_tx),
                                 ),
@@ -548,6 +575,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                         cp_rx,
                                         lr_rx,
                                         ndr_rx,
+                                        client_stamp,
+                                        client_present,
                                     ),
                                     (
                                         lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx, cq6_tx,
@@ -576,8 +605,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx), (a4r_tx, a4p_tx)),
                         ),
                         join2(
-                            self.arb6
-                                .run((ie6r_rx, ie6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
+                            self.arb6.run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
                             join2(
                                 self.ipv4_tx
                                     .run((a4r_rx, a4p_rx, local_ip4_d), (h1_tx, p1_tx)),
@@ -603,7 +631,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             self.idle_h3.run((), h3_tx),
                             join2(
                                 self.idle_p3.run((), p3_tx),
-                                self.drain_stamps.run(st_rx, ()),
+                                join2(
+                                    self.stamp_tx_cross.run(st_rx, net_st_tx),
+                                    self.stamp_input.run(net_st_rx, (tx_stamp_o, stamp_present_o, client_present_o)),
+                                ),
                             ),
                         ),
                     ),

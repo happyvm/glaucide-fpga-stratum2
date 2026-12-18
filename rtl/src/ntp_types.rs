@@ -14,6 +14,7 @@
 //!   format **16.16** (`U<32>`), as on the wire (RFC 5905 §6).
 //! * Up to [`PEERS`] upstream servers, indexed `0..PEERS` (`U<2>`).
 use txhdl::types::{Bit, U};
+use txhdl::comp::mux;
 use txhdl::{Transaction as TransactionDerive, Value as ValueDerive};
 
 /// Number of upstream peers (matches `ConfigSet::UPSTREAM` in config.rs).
@@ -24,6 +25,64 @@ pub const PHI_Q32: u64 = 64_425;
 /// Stratum above which a source is unusable (RFC 5905 MAXSTRAT).
 pub const MAXSTRAT: u8 = 16;
 
+/// RFC 5905 §6 reserves zero for unknown time. Encode a locally generated
+/// timestamp at the exact era boundary one 32.32 tick later. Never apply
+/// this to an echoed Origin, an incoming packet or a historical TX stamp.
+#[txhdl::lower]
+pub(crate) fn wire_timestamp(ts: U<64>) -> U<64> {
+    mux(Bit::from(ts == 0u64), U::<64>::from(1u8), ts)
+}
+
+/// A short interval in NTP 32.32 format. Differences smaller than half an
+/// era survive rollover. A genuine backward step has zero elapsed time.
+#[txhdl::lower]
+pub fn elapsed(now: U<64>, since: U<64>) -> U<64> {
+    let delta = now - since;
+    mux(delta.bit(63), U::<64>::from(0u8), delta)
+}
+
+/// RFC 5905 §§6,8. Apply only to time samples, never KoD. Zero means
+/// unknown, so it can also mark an empty per-association T3 history.
+/// Compare previous T3 for equality only. The reference time may be
+/// unknown, or precede T3 across the era boundary (Appendix A.5.1.1).
+#[txhdl::lower]
+pub(crate) fn valid_server_times(t2: U<64>, t3: U<64>, reference: U<64>, last_t3: U<64>) -> Bit {
+    let reference_ok = Bit::from(reference == 0u64) | !(t3 - reference).bit(63);
+    Bit::from(t2 != 0u64) & Bit::from(t3 != 0u64) & Bit::from(t3 != last_t3) & reference_ok
+}
+
+/// Parse one word of an extension chain (RFC 7822 §3). Remaining counts
+/// body words after the header. Each field needs 16 bytes. The short flag
+/// marks a field below 28 bytes for callers checking an unsigned trailer.
+#[txhdl::lower]
+pub(crate) fn unsigned_extension_word(
+    remaining: U<14>, short: Bit, bad: Bit, data: U<32>, keep: U<4>,
+) -> U<16> {
+    let header = Bit::from(remaining == 0u8);
+    let words = data.slice::<2, 14>();
+    let invalid_header = Bit::from(data.slice::<0, 2>() != 0u8) | Bit::from(words < 4u8);
+    let left = mux(header, words - 1u8, remaining - 1u8);
+    let next_short = mux(header, Bit::from(words < 7u8), short);
+    let next_bad = bad | Bit::from(keep != 15u8) | (header & invalid_header);
+    left.zext::<16>() | (next_short.zext::<16>() << 14u32) | (next_bad.zext::<16>() << 15u32)
+}
+
+/// Check arrival time even when RX wins arbitration over the timeout scan.
+/// Use T4, never the end of parsing/CMAC verification. A small negative
+/// measurement is not a delay of nearly one era.
+#[txhdl::lower]
+pub(crate) fn reply_expired(t4: U<64>, sent_s: U<32>, deadline: U<32>) -> Bit {
+    let age = t4.slice::<32, 32>() - sent_s;
+    !age.bit(31) & Bit::from(age >= deadline)
+}
+
+/// Static Reference IDs, least significant word first (slot 0).
+#[txhdl::lower]
+pub(crate) fn peer_id(ids: U<128>, peer: U<2>) -> U<32> {
+    let pair = mux(peer.bit(1), ids.slice::<64, 64>(), ids.slice::<0, 64>());
+    mux(peer.bit(0), pair.slice::<32, 32>(), pair.slice::<0, 32>())
+}
+
 /// One measurement against one peer: the result of one request/reply
 /// exchange (RFC 5905 §8: T1 origin, T2 receive, T3 transmit, T4 arrival).
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
@@ -33,7 +92,7 @@ pub struct Sample {
     pub peer: U<2>,
     /// theta = ((T2 - T1) + (T3 - T4)) / 2, signed 32.32.
     pub offset: U<64>,
-    /// delta = (T4 - T1) - (T3 - T2), unsigned 32.32.
+    /// delta = max(local precision, (T4 - T1) - (T3 - T2)), unsigned 32.32.
     pub delay: U<64>,
     /// Dispersion of the sample: the peer's precision plus our own precision
     /// plus PHI times the measurement interval (computed by the client).
@@ -89,7 +148,7 @@ pub struct Selected {
     pub jitter: U<64>,
     /// Root distance of the system peer (32.32).
     pub root_dist: U<64>,
-    /// Of the system peer: stratum, leap, ref id, root delay/dispersion
+    /// System peer stratum and reference data, plus the surviving peers' leap vote.
     /// (16.16), delay (32.32) and filter dispersion (32.32), and the time
     /// (our clock) of its last sample.
     pub stratum: U<8>,

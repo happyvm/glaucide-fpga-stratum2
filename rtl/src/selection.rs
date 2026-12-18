@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Clock selection, clustering and combining (task T4.4), RFC 5905 §11.2
 //! and Appendix A.5.5, for the `PEERS` = 4 upstream servers (`ntp_types`). Domain
-//! `DefaultClock` (`clk_sys`, 100 MHz).
+//! `DefaultClock` (25 MHz in the split-clock sync engine, 100 MHz standalone).
 //!
 //! The specification is the Python model
 //! `tools/golden/ntpclient/selection.py` (`Selection.process`): this unit is
@@ -15,6 +15,7 @@
 //! | `stats` | `Rx<PeerStat>` | one per update of a peer, from the clock filter (T4.3) |
 //! | `now` | `In<U<64>>` | our NTP time, 32.32 (ageing of the samples) |
 //! | `n_en` | `In<U<3>>` | number of enabled upstream slots (a configuration constant, `top.rs` `n_enabled`); start-up majority, step 3b |
+//! | `peer_ids` | `In<U<128>>` | configured upstream RefIDs, slot 0 in the low word |
 //! | `selected` | `Tx<Selected>` | one per `PeerStat` taken, to the servo (T4.5) and the sync state (T4.6) |
 //!
 //! # Timing and flow
@@ -29,14 +30,14 @@
 //!   majority of step 3b counts as `n` = 0), with no other input:
 //!   [`event_cycles`] gives the cycle (counted from T = 0) in which
 //!   `selected` is offered, at most [`MAX_EVENT_CYCLES`] = 545 cycles
-//!   (5.45 µs at 100 MHz).
+//!   (21.8 µs at 25 MHz or 5.45 µs at 100 MHz).
 //! * `selected` is offered from that cycle until taken (the channel's
 //!   `ready`); exactly one `Selected` per `PeerStat` taken, in order. The
 //!   next `PeerStat` is taken at the earliest in the cycle after the
 //!   `Selected` is sent (no overlap: a stalled consumer stalls `stats`).
-//! * After reset the 4 peers are empty (all zero: `valid` = 0, ineligible),
-//!   there is no previous system peer, and `ever` = 0 (no valid selection
-//!   yet, step 3b).
+//! * Reset invalidates all four peers and clears the previous system peer
+//!   and `ever` (step 3b). A fresh update overwrites the full metadata row
+//!   before the peer can be selected again. No RAM reset is required.
 //!
 //! # Arithmetic (all exact integers; Q32 = 2^-32 s)
 //!
@@ -44,7 +45,7 @@
 //! For each stored peer `i` (in the event, with `now_r`):
 //!
 //! 1. **Root distance** (A.5.5.2 `root_dist`), at most 67 bits wide inside:
-//!    * `age = now_r − t4` if `now_r ≥ t4` (unsigned) else 0, then
+//!    * `age = now_r − t4` if the modular difference is nonnegative, else 0, then
 //!      `age = min(age, 2^50 − 1)` ([`AGE_MAX`], 2^18 s);
 //!    * `phi = ((age >> 16) × PHI_Q32) >> 16` (two floors; PHI_Q32 = 64425,
 //!      15 ppm, from `ntp_types`);
@@ -135,9 +136,8 @@
 //!
 //! # Deviations from RFC 5905 (decisions, see the report of T4.4)
 //!
-//! * The MAXDIST test is `rd < MAXDIST` (no `PHI·2^poll` allowance) and there
-//!   is no loop test on the reference ID (`fit`); no NSANE/MINCLOCK counts
-//!   except the start-up majority of step 3b.
+//! * The MAXDIST test is `rd < MAXDIST` (no `PHI·2^poll` allowance); no
+//!   NSANE/MINCLOCK counts except the start-up majority of step 3b.
 //! * Clustering runs the §11.2.2 test with the RMS selection jitter; the
 //!   A.5.5.1 pseudocode bugs (`qmax = q`, survivors gathered from all tuples)
 //!   are not reproduced.
@@ -171,11 +171,10 @@
 //!
 //! # Integration
 //!
-//! Inputs and output on registered channels (stream.rs, netlist note). To be
-//! added to `rtl/src/bin/gen_all.rs` / `tools/gen_verilog.sh` (`selection`)
-//! by the orchestrator (not done here: files outside this task).
-use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
-use super::ntp_types::{PeerStat, Selected, PHI_Q32};
+//! Inputs and output use registered channels. The split-clock Verilog
+//! replay bench is `rtl/hdl/tests/selection_tb.sv`.
+use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use super::ntp_types::{peer_id, PeerStat, Selected, PHI_Q32};
 use super::root_distance::{add_phi_sat, add_sat, clip, disp_sat, half_sat, jitter_sat};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
@@ -242,10 +241,6 @@ fn pick33(i: U<2>, a: U<33>, b: U<33>, c: U<33>, d: U<33>) -> U<33> {
     mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
 }
 #[lower]
-fn pick32(i: U<2>, a: U<32>, b: U<32>, c: U<32>, d: U<32>) -> U<32> {
-    mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
-}
-#[lower]
 fn pick8(i: U<2>, a: U<8>, b: U<8>, c: U<8>, d: U<8>) -> U<8> {
     mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
 }
@@ -285,22 +280,19 @@ pub struct Selection {
     pub off1: Reg<U<64>>,
     pub off2: Reg<U<64>>,
     pub off3: Reg<U<64>>,
-    pub dly0: Reg<U<64>>,
-    pub dly1: Reg<U<64>>,
-    pub dly2: Reg<U<64>>,
-    pub dly3: Reg<U<64>>,
-    pub dsp0: Reg<U<64>>,
-    pub dsp1: Reg<U<64>>,
-    pub dsp2: Reg<U<64>>,
-    pub dsp3: Reg<U<64>>,
+    // One asynchronous read per field. DIST and OUT never overlap, so
+    // both use the same address port. Reset clears ok0..3, making stale
+    // RAM rows ineligible until a fresh PeerStat writes all six fields.
+    #[distributed]
+    pub dly: Mem<U<64>, 4, DefaultClock>,
+    #[distributed]
+    pub dsp: Mem<U<64>, 4, DefaultClock>,
     pub jit0: Reg<U<64>>,
     pub jit1: Reg<U<64>>,
     pub jit2: Reg<U<64>>,
     pub jit3: Reg<U<64>>,
-    pub t40: Reg<U<64>>,
-    pub t41: Reg<U<64>>,
-    pub t42: Reg<U<64>>,
-    pub t43: Reg<U<64>>,
+    #[distributed]
+    pub t4: Mem<U<64>, 4, DefaultClock>,
     pub str0: Reg<U<8>>,
     pub str1: Reg<U<8>>,
     pub str2: Reg<U<8>>,
@@ -309,18 +301,12 @@ pub struct Selection {
     pub lp1: Reg<U<2>>,
     pub lp2: Reg<U<2>>,
     pub lp3: Reg<U<2>>,
-    pub rid0: Reg<U<32>>,
-    pub rid1: Reg<U<32>>,
-    pub rid2: Reg<U<32>>,
-    pub rid3: Reg<U<32>>,
-    pub rdl0: Reg<U<32>>,
-    pub rdl1: Reg<U<32>>,
-    pub rdl2: Reg<U<32>>,
-    pub rdl3: Reg<U<32>>,
-    pub rds0: Reg<U<32>>,
-    pub rds1: Reg<U<32>>,
-    pub rds2: Reg<U<32>>,
-    pub rds3: Reg<U<32>>,
+    #[distributed]
+    pub rid: Mem<U<32>, 4, DefaultClock>,
+    #[distributed]
+    pub rdl: Mem<U<32>, 4, DefaultClock>,
+    #[distributed]
+    pub rds: Mem<U<32>, 4, DefaultClock>,
     // ---- per event ----
     /// Root distance, min(rd, 2^33 - 1), and eligibility.
     pub rd0: Reg<U<33>>,
@@ -338,6 +324,7 @@ pub struct Selection {
     /// the first stage captures at0, second at1, rdx at2, and use remains at3.
     pub rhalf0: Reg<U<33>>,
     pub rdisp0: Reg<U<33>>,
+    pub dependent: Reg<Bit>,
     pub rjit0: Reg<U<33>>,
     pub rhalf1: Reg<U<33>>,
     pub rsum1: Reg<U<33>>,
@@ -429,6 +416,9 @@ pub struct Selection {
     pub bs: Reg<U<8>>,
     pub brd: Reg<U<33>>,
     pub sp: Reg<U<2>>,
+    pub leap_insert_votes: Reg<U<3>>,
+    pub leap_delete_votes: Reg<U<3>>,
+    pub leap_vote: Reg<U<2>>,
     pub prev_v: Reg<Bit>,
     pub prev_p: Reg<U<2>>,
     // ---- combine ----
@@ -462,10 +452,10 @@ pub struct Selection {
 }
 
 #[lower]
-impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
+impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Selection {
     async fn run(
         &mut self,
-        (stats, now, n_en): (Rx<PeerStat>, In<U<64>>, In<U<3>>),
+        (stats, now, n_en, peer_ids): (Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>),
         selected: Tx<Selected>,
     ) {
         loop {
@@ -562,44 +552,16 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
 
             // ------------------------------------------------ root distance of peer ia
             let now_r = self.now_r.get();
-            let t4i = pick64(
-                ia,
-                self.t40.get(),
-                self.t41.get(),
-                self.t42.get(),
-                self.t43.get(),
-            );
-            let age0 = mux(now_r >= t4i, now_r - t4i, U::<64>::from(0u8));
+            // sp stays fixed throughout OUT, including downstream stalls.
+            let meta_peer = mux(s_out, sp, ia);
+            let t4i = self.t4.read(meta_peer);
+            let age0 = crate::ntp_types::elapsed(now_r, t4i);
             let agec = mux(age0 > AGE_MAX, U::<64>::from(AGE_MAX), age0);
             let age16 = (agec >> 16u32).slice::<0, 34>();
-            let rdl = pick32(
-                ia,
-                self.rdl0.get(),
-                self.rdl1.get(),
-                self.rdl2.get(),
-                self.rdl3.get(),
-            );
-            let rds = pick32(
-                ia,
-                self.rds0.get(),
-                self.rds1.get(),
-                self.rds2.get(),
-                self.rds3.get(),
-            );
-            let dly = pick64(
-                ia,
-                self.dly0.get(),
-                self.dly1.get(),
-                self.dly2.get(),
-                self.dly3.get(),
-            );
-            let dsp = pick64(
-                ia,
-                self.dsp0.get(),
-                self.dsp1.get(),
-                self.dsp2.get(),
-                self.dsp3.get(),
-            );
+            let rdl = self.rdl.read(meta_peer);
+            let rds = self.rds.read(meta_peer);
+            let dly = self.dly.read(meta_peer);
+            let dsp = self.dsp.read(meta_peer);
             let jit = jit_a;
             let oki = pickb(
                 ia,
@@ -608,8 +570,8 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 self.ok2.get() & Bit::from(self.epoch2.get() == self.epoch.get()),
                 self.ok3.get() & Bit::from(self.epoch3.get() == self.epoch.get()),
             );
-            let dsum = (rdl.zext::<67>() << 16u32) + dly.zext::<67>();
-            let half = mux(dsum < MINDISP_Q32, U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
+            let dsum = (rdl.sext::<67>() << 16u32) + dly.zext::<67>();
+            let half = mux(dsum.bit(66) | Bit::from(dsum < MINDISP_Q32), U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
             let phi = mq >> 16u32;
             // Use the multiplier's existing four-phase schedule: these
             // inputs are stable throughout a peer's distance calculation.
@@ -628,8 +590,25 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             );
             // mq is68bits; >>16 leaves exactly52 significant phi bits.
             let rd_sat = add_phi_sat(self.rdx.get(), phi.slice::<0, 52>());
-            let el_new = oki & Bit::from(rd_sat < MAXDIST_Q32);
+            // RFC 5905 A.5.5.3. Static loops were cleared at filter
+            // intake. Recheck dependency on the current system peer for
+            // every candidate, even when a different peer was updated.
+            let str_i = pick8(
+                ia,
+                self.str0.get(),
+                self.str1.get(),
+                self.str2.get(),
+                self.str3.get(),
+            );
+            let ref_id = self.rid.read(meta_peer);
+            let follows_system = self.prev_v.get() & Bit::from(str_i >= 2u8)
+                & Bit::from(ref_id == peer_id(peer_ids.get(), o));
+            let el_new = oki & !self.dependent.get() & Bit::from(rd_sat < MAXDIST_Q32);
             let dist_w = s_dist & ph3;
+            check!(
+                !dist_w | !(self.dependent.get() ^ follows_system),
+                "dependency on the current peer is aligned with the candidate distance"
+            );
             check!(
                 !dist_w | Bit::from(self.rdx.get() == clip(rdx_reference)),
                 "root-distance pipeline is exact at the unchanged phase3 use"
@@ -789,13 +768,6 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
             let clu2_end = s_clu2 & ph3;
 
             // ------------------------------------------------ system peer
-            let str_i = pick8(
-                ia,
-                self.str0.get(),
-                self.str1.get(),
-                self.str2.get(),
-                self.str3.get(),
-            );
             let rd_i = rd_a;
             let sv_i = pickb(ia, sv0, sv1, sv2, sv3);
             let bv = self.bv.get();
@@ -805,6 +777,19 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 & sv_i
                 & (!bv | Bit::from(str_i < bs) | (Bit::from(str_i == bs) & Bit::from(rd_i < brd)));
             let sys_end = s_sys & Bit::from(ia == 3);
+            // Require a majority of configured sources, including at least
+            // two agreeing survivors after clustering.
+            let vote = pick2(ia, self.lp0.get(), self.lp1.get(), self.lp2.get(), self.lp3.get());
+            let vote_start = Bit::from(ia == 0u8);
+            let insert_votes = mux(vote_start, U::<3>::from(0u8), self.leap_insert_votes.get())
+                + (sv_i & Bit::from(vote == 1u8)).zext::<3>();
+            let delete_votes = mux(vote_start, U::<3>::from(0u8), self.leap_delete_votes.get())
+                + (sv_i & Bit::from(vote == 2u8)).zext::<3>();
+            let leap_quorum = mux(maj < 2u8, U::<3>::from(2u8), maj);
+            let leap_insert = Bit::from(insert_votes >= leap_quorum);
+            let leap_delete = Bit::from(delete_votes >= leap_quorum);
+            let agreed_leap = mux(leap_insert & !leap_delete, U::<2>::from(1u8),
+                mux(leap_delete & !leap_insert, U::<2>::from(2u8), U::<2>::from(0u8)));
             let str_o = pick8(
                 o,
                 self.str0.get(),
@@ -945,83 +930,13 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                         ),
                         U::<8>::from(0u8),
                     ),
-                    leap: mux(
-                        ok,
-                        pick2(
-                            sp,
-                            self.lp0.get(),
-                            self.lp1.get(),
-                            self.lp2.get(),
-                            self.lp3.get(),
-                        ),
-                        U::<2>::from(0u8),
-                    ),
-                    ref_id: mux(
-                        ok,
-                        pick32(
-                            sp,
-                            self.rid0.get(),
-                            self.rid1.get(),
-                            self.rid2.get(),
-                            self.rid3.get(),
-                        ),
-                        U::<32>::from(0u8),
-                    ),
-                    root_delay: mux(
-                        ok,
-                        pick32(
-                            sp,
-                            self.rdl0.get(),
-                            self.rdl1.get(),
-                            self.rdl2.get(),
-                            self.rdl3.get(),
-                        ),
-                        U::<32>::from(0u8),
-                    ),
-                    root_disp: mux(
-                        ok,
-                        pick32(
-                            sp,
-                            self.rds0.get(),
-                            self.rds1.get(),
-                            self.rds2.get(),
-                            self.rds3.get(),
-                        ),
-                        U::<32>::from(0u8),
-                    ),
-                    delay: mux(
-                        ok,
-                        pick64(
-                            sp,
-                            self.dly0.get(),
-                            self.dly1.get(),
-                            self.dly2.get(),
-                            self.dly3.get(),
-                        ),
-                        U::<64>::from(0u8),
-                    ),
-                    disp: mux(
-                        ok,
-                        pick64(
-                            sp,
-                            self.dsp0.get(),
-                            self.dsp1.get(),
-                            self.dsp2.get(),
-                            self.dsp3.get(),
-                        ),
-                        U::<64>::from(0u8),
-                    ),
-                    t4: mux(
-                        ok,
-                        pick64(
-                            sp,
-                            self.t40.get(),
-                            self.t41.get(),
-                            self.t42.get(),
-                            self.t43.get(),
-                        ),
-                        U::<64>::from(0u8),
-                    ),
+                    leap: mux(ok, self.leap_vote.get(), U::<2>::from(0u8)),
+                    ref_id: mux(ok, ref_id, U::<32>::from(0u8)),
+                    root_delay: mux(ok, rdl, U::<32>::from(0u8)),
+                    root_disp: mux(ok, rds, U::<32>::from(0u8)),
+                    delay: mux(ok, dly, U::<64>::from(0u8)),
+                    disp: mux(ok, dsp, U::<64>::from(0u8)),
+                    t4: mux(ok, t4i, U::<64>::from(0u8)),
                 });
             }
 
@@ -1186,6 +1101,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 rdx: rdx_n,
                 rhalf0: half_small,
                 rdisp0: disp_small,
+                dependent: follows_system,
                 rjit0: jit_small,
                 rhalf1: self.rhalf0.get(),
                 rsum1: rsum_n,
@@ -1202,10 +1118,16 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 // Take.
                 take ? { st: U::<5>::from(DIST), now_r: now.get(), ia: U::<2>::from(0u8), ph: U::<2>::from(0u8), epoch: ps.epoch },
                 take & Bit::from(ps.epoch != self.epoch.get()) ? { ever: Bit::Zero, prev_v: Bit::Zero, ok: Bit::Zero },
-                tk0 ? { epoch0: ps.epoch, ok0: ps_ok, off0: ps.offset, dly0: ps.delay, dsp0: ps.disp, jit0: ps.jitter, t40: ps.t4, str0: ps.stratum, lp0: ps.leap, rid0: ps.ref_id, rdl0: ps.root_delay, rds0: ps.root_disp },
-                tk1 ? { epoch1: ps.epoch, ok1: ps_ok, off1: ps.offset, dly1: ps.delay, dsp1: ps.disp, jit1: ps.jitter, t41: ps.t4, str1: ps.stratum, lp1: ps.leap, rid1: ps.ref_id, rdl1: ps.root_delay, rds1: ps.root_disp },
-                tk2 ? { epoch2: ps.epoch, ok2: ps_ok, off2: ps.offset, dly2: ps.delay, dsp2: ps.disp, jit2: ps.jitter, t42: ps.t4, str2: ps.stratum, lp2: ps.leap, rid2: ps.ref_id, rdl2: ps.root_delay, rds2: ps.root_disp },
-                tk3 ? { epoch3: ps.epoch, ok3: ps_ok, off3: ps.offset, dly3: ps.delay, dsp3: ps.disp, jit3: ps.jitter, t43: ps.t4, str3: ps.stratum, lp3: ps.leap, rid3: ps.ref_id, rdl3: ps.root_delay, rds3: ps.root_disp },
+                take ? dly.at(pk): ps.delay,
+                take ? dsp.at(pk): ps.disp,
+                take ? t4.at(pk): ps.t4,
+                take ? rid.at(pk): ps.ref_id,
+                take ? rdl.at(pk): ps.root_delay,
+                take ? rds.at(pk): ps.root_disp,
+                tk0 ? { epoch0: ps.epoch, ok0: ps_ok, off0: ps.offset, jit0: ps.jitter, str0: ps.stratum, lp0: ps.leap },
+                tk1 ? { epoch1: ps.epoch, ok1: ps_ok, off1: ps.offset, jit1: ps.jitter, str1: ps.stratum, lp1: ps.leap },
+                tk2 ? { epoch2: ps.epoch, ok2: ps_ok, off2: ps.offset, jit2: ps.jitter, str2: ps.stratum, lp2: ps.leap },
+                tk3 ? { epoch3: ps.epoch, ok3: ps_ok, off3: ps.offset, jit3: ps.jitter, str3: ps.stratum, lp3: ps.leap },
                 // Distances.
                 d0 ? { rd0: rd_sat, el0: el_new },
                 d1 ? { rd1: rd_sat, el1: el_new },
@@ -1315,8 +1237,12 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>), Tx<Selected>> for Selection {
                 clu2_end ? st: U::<5>::from(SYS),
                 // System peer.
                 better ? { bv: Bit::One, bi: ia, bs: str_i, brd: rd_i },
-                s_sys ? ia: ia + 1,
-                sys_end ? st: U::<5>::from(SYS2),
+                s_sys ? {
+                    ia: ia + 1,
+                    leap_insert_votes: insert_votes,
+                    leap_delete_votes: delete_votes,
+                },
+                sys_end ? { st: U::<5>::from(SYS2), leap_vote: agreed_leap },
                 s_sys2 ? {
                     sp: sp_new,
                     prev_v: Bit::One,

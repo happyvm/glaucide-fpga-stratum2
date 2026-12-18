@@ -153,6 +153,12 @@ def _udp(f, src_ip: bytes, dst_ip: bytes, payload: bytes, cfg: Config, v6: bool)
     if req.vn not in (3, 4):
         return []
     sync = cfg.synchronised
+    # Local zero is the first tick of an era (RFC 5905 §6 uses all
+    # zeroes for unknown time). Compare the encoded times modulo an era
+    # so a prediction before RX is clamped, including across wrap.
+    t2, t3 = cfg.recv_ts or 1, cfg.xmit_ts or 1
+    if (t3 - t2) % (1 << 64) >= (1 << 63):
+        t3 = t2
     rep = ntp.NtpPacket(
         # N4 (RFC 5905 section 7.3 "li"): LI 3 (alarm) iff not synchronised, else 0.
         li=ntp.LI_NONE if sync else ntp.LI_UNSYNC,
@@ -171,8 +177,8 @@ def _udp(f, src_ip: bytes, dst_ip: bytes, payload: bytes, cfg: Config, v6: bool)
         ref_ts=cfg.ref_ts,
         # N9 (RFC 5905 section 8): origin = client's transmit timestamp, copied verbatim.
         orig_ts=req.xmit_ts,
-        recv_ts=cfg.recv_ts,   # T2
-        xmit_ts=cfg.xmit_ts,   # T3
+        recv_ts=t2,
+        xmit_ts=t3,
         # N10: exactly 48 bytes, no extensions echoed (also bounds the amplification factor).
     )
     # U3: ports swapped, checksum recomputed (v6 always, v4 always non-zero).
@@ -194,9 +200,6 @@ def _ipv6(f: eth.EthFrame, cfg: Config) -> List[bytes]:
     p = ipv6.IPv6Packet.parse(f.payload)
     # G2 (RFC 8200 section 4): extension headers are not handled; only UDP/ICMPv6 directly.
     if p.next_header in ipv6.EXTENSION_HEADERS or p.next_header not in (ipv6.NH_UDP, ipv6.NH_ICMPV6):
-        return []
-    # G3 (RFC 8200 section 3): hop limit 0 is dropped (NDP needs exactly 255, checked later).
-    if p.hop_limit == 0:
         return []
     # G4 (RFC 4291 section 2.7): a multicast source address is illegal.
     if p.src[0] == 0xFF:

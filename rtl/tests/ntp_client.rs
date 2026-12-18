@@ -6,8 +6,9 @@
 //! resolve / retry cap, deadline misses, spoofed / duplicate / `err` replies,
 //! two slots in flight, a disabled slot, era wrap, and the Verilog lowering.
 use ntp_fpga::arp::ArpEntry;
+use ntp_fpga::config::{Board, BoardFrance, ConfigSet};
 use ntp_fpga::ntp_client::{NtpClient, DEADLINE_S, RES_TRIES};
-use ntp_fpga::ntp_client32::NtpClient32;
+use ntp_fpga::ntp_client32::NtpClient32Of;
 use ntp_fpga::ntp_types::{Sample, PHI_Q32};
 use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
@@ -15,7 +16,7 @@ use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Reg, Running, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -67,6 +68,7 @@ struct Reply {
     v6: bool,
     src: u128,
     sport: u16,
+    dport: u16,
     rx_ts: u64,
     pay: Vec<u8>,
     err: bool,
@@ -87,6 +89,9 @@ struct Bench<F: Future<Output = ()>> {
     lat4: Out<U<64>>,
     lat6: Out<U<64>>,
     time: Out<U<96>>,
+    tx_stamp: Out<U<128>>,
+    stamp_present: Out<Bit>,
+    stamp_wait: Option<Reg<U<5>>>,
     /// The entropy word (`rnd`); 0 unless a test sets it.
     rnd: Out<U<64>>,
     /// The client's `rx_stamp` output.
@@ -147,6 +152,16 @@ fn bench() -> Bench<impl Future<Output = ()>> {
 }
 
 fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
+    bench_profile::<WIDE, false>()
+}
+
+fn bench_profile<const WIDE: bool, const TAGGED: bool>() -> Bench<impl Future<Output = ()>> {
+    bench_config::<WIDE, TAGGED, Board>()
+}
+
+fn bench_config<const WIDE: bool, const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output = ()>> {
+    let (tx_stamp, tx_stamp_i) = signal::<U<128>, DefaultClock>();
+    let (stamp_present, stamp_present_i) = signal::<Bit, DefaultClock>();
     let mut up = vec![];
     let mut up_in = vec![];
     for _ in 0..4 {
@@ -190,8 +205,10 @@ fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
     let (a1, v1, e1) = it.next().unwrap();
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
+    let native = WIDE.then(NtpClient32Of::<TAGGED, C>::default);
+    let stamp_wait = native.as_ref().map(|client| client.stamp_wait.clone());
     let sim = Running::new(async move {
-        if WIDE {
+        if let Some(mut client) = native {
             // Share the byte-level scoreboard while the DUT receives and
             // emits native words, including the final keep and err bits.
             let (rep_word_t, rep_word_r) = chan::<FrameWord32, DefaultClock>();
@@ -200,13 +217,13 @@ fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
             let mut input = Pack32::<DefaultClock>::default();
             let mut output4 = Unpack32::<DefaultClock>::default();
             let mut output6 = Unpack32::<DefaultClock>::default();
-            let mut client = NtpClient32::default();
             join2(
                 client.run(
                     (
                         a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
                         ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
                         meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
+                        tx_stamp_i, stamp_present_i,
                     ),
                     (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
                 ),
@@ -245,6 +262,9 @@ fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
         lat4,
         lat6,
         time,
+        tx_stamp,
+        stamp_present,
+        stamp_wait,
         rnd,
         rx_stamp,
         meta_t,
@@ -444,7 +464,7 @@ impl<F: Future<Output = ()>> Bench<F> {
                         src: U::<128>::new(r.src),
                         dst: U::<128>::new(if r.v6 { GUA } else { LOCAL4 as u128 }),
                         sport: U::<16>::from(r.sport),
-                        dport: U::<16>::from(123u16),
+                        dport: U::<16>::from(r.dport),
                         len: U::<16>::from(r.pay.len() as u16),
                         eth_src: U::<48>::from(0x0200_0000_0099u64),
                         rx_ts: U::<64>::from(r.rx_ts),
@@ -501,6 +521,14 @@ impl<F: Future<Output = ()>> Bench<F> {
         panic!("{} requests expected, {} seen", n, self.reqs.len());
     }
 
+    fn confirm(&mut self, nonce: u64, stamp: u64) {
+        self.tx_stamp.set(U::new(((nonce as u128) << 64) | stamp as u128));
+        self.stamp_present.set(Bit::One);
+        self.cycle();
+        self.stamp_present.set(Bit::Zero);
+        self.cycle();
+    }
+
     fn reply(&mut self, r: Reply) {
         self.inq.push_back((false, r, 0));
     }
@@ -544,7 +572,7 @@ fn reply_bytes(
     v.extend_from_slice(&0x0000_0010u32.to_be_bytes());
     v.extend_from_slice(&0x0000_0020u32.to_be_bytes());
     v.extend_from_slice(&0x4750_5300u32.to_be_bytes());
-    v.extend_from_slice(&(T0 - 5 * SEC).to_be_bytes());
+    v.extend_from_slice(&0u64.to_be_bytes());
     v.extend_from_slice(&org.to_be_bytes());
     v.extend_from_slice(&t2.to_be_bytes());
     v.extend_from_slice(&t3.to_be_bytes());
@@ -561,6 +589,7 @@ fn good_reply(q: &ReqOut, src: u128, off: u64) -> Reply {
         v6: q.v6,
         src,
         sport: 123,
+        dport: q.sport,
         rx_ts: t1.wrapping_add(3 * ms),
         pay: reply_bytes(0, 4, 4, 1, 0xE9, t1, t2, t3),
         err: false,
@@ -588,7 +617,7 @@ fn arith(t1: u64, t2: u64, t3: u64, t4: u64, pp: u8, po: u8) -> (u64, u64, u64) 
             1 << (32 + p)
         }
     };
-    (off, dly, pf(pp) + pf(po) + phi)
+    (off, dly.max(pf(po)), pf(pp) + pf(po) + phi)
 }
 
 fn check_good(s: &Sample, q: &ReqOut, r: &Reply, peer: u8) {
@@ -617,7 +646,7 @@ fn check_sample(s: &Sample, q: &ReqOut, r: &Reply, peer: u8, local_precision: u8
 /// `client.py::nonce`: T1's seconds, T1's fraction XOR the low 32 bits of
 /// the entropy word.
 fn nonce(t1: u64, rnd: u64) -> u64 {
-    t1 ^ (rnd & 0xFFFF_FFFF)
+    (t1 ^ (rnd & 0xFFFF_FFFF)).max(1)
 }
 
 fn hex(s: &str) -> Vec<u8> {
@@ -652,6 +681,20 @@ fn vector_lines() -> Vec<String> {
 /// the expected Sample, the expected miss, or nothing.
 #[test]
 fn vectors_replay() {
+    replay_client_vectors::<false, false>();
+}
+
+#[test]
+fn native_vectors_replay() {
+    replay_client_vectors::<true, false>();
+}
+
+#[test]
+fn confirmed_tx_vectors_replay() {
+    replay_client_vectors::<true, true>();
+}
+
+fn replay_client_vectors<const WIDE: bool, const TAGGED: bool>() {
     let mut n_s = 0;
     let mut n_r = 0;
     for line in vector_lines() {
@@ -672,7 +715,7 @@ fn vectors_replay() {
         let err = num(f[9]) == 1;
         let t4 = num(f[10]) as u64;
         let pay = hex(f[11]);
-        let mut b = bench();
+        let mut b = bench_profile::<WIDE, TAGGED>();
         b.slot(slot, addr, v6, true);
         b.prec.set(U::<8>::from(our));
         b.rnd.set(U::<64>::from(rnd));
@@ -680,10 +723,16 @@ fn vectors_replay() {
         b.set_ntp(t1.wrapping_sub(slot as u64 * (SEC / 4)));
         b.wait_reqs(1);
         assert_eq!(b.reqs[0].t1(), nonce(t1, rnd), "{line}");
+        if TAGGED {
+            // The request carries the randomized nonce. The actual SFD
+            // timestamp supplied by the TX domain drives the arithmetic.
+            b.confirm(b.reqs[0].t1(), t1);
+        }
         b.feed(Reply {
             v6: fam,
             src,
             sport,
+            dport: 123,
             rx_ts: t4,
             pay,
             err,
@@ -933,6 +982,34 @@ fn poll_interval_clamped() {
     }
 }
 
+#[test]
+fn native_regular_poll_decodes_all_exponents_at_the_exact_tick() {
+    let tick = SEC / 64;
+    for poll in (3u8..=18).chain([0, 255]) {
+        let mut b = bench_profile::<true, true>();
+        let v6 = poll % 2 != 0;
+        b.poll.set(U::from(poll));
+        b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
+        b.until_reqs(1, 300);
+        for i in 0..4 {
+            let q = b.reqs[i].clone();
+            let actual = b.ntp();
+            b.confirm(q.t1(), actual);
+            b.feed(rfc_time_reply(&q, actual));
+            if i < 3 {
+                b.advance(2 * SEC, 1, 300);
+            }
+        }
+        assert_eq!(b.samples_got.len(), 4);
+        let interval = SEC << poll.clamp(4, 17);
+        b.advance(interval - tick, 1, 300);
+        assert_eq!(b.reqs.len(), 4, "early poll for {poll}");
+        b.advance(tick, 1, 300);
+        assert_eq!(b.reqs.len(), 5, "late poll for {poll}");
+        assert!(b.misses.is_empty());
+    }
+}
+
 // ------------------------------------------------------------ addressing
 
 fn first_request<const WIDE: bool>(
@@ -1071,6 +1148,35 @@ fn lookup_miss_resolve_hit() {
         assert_eq!(b.lookups.len(), 2);
         assert_eq!(b.reqs.len(), 1);
         assert_eq!(b.reqs[0].dst_mac, mac_of(peer));
+        assert!(b.misses.is_empty());
+    }
+}
+
+#[test]
+fn tagged_startup_bounds_resolution_and_counts_the_first_real_poll() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        let mut b = bench_profile::<true, true>();
+        b.all_found = false;
+        b.slot(0, peer, v6, true);
+        b.run(300);
+        // Missing neighbour at t = 0, 2, ..., 12 s. At t = 14 s we
+        // should be backing off even though no NTP packet has left.
+        b.advance(14 * SEC, 14 * 64, 50);
+        assert_eq!(b.resolves.len(), 7 * RES_TRIES as usize);
+        assert!(b.reqs.is_empty() && b.misses.is_empty());
+        b.all_found = true;
+        b.advance(61 * SEC, 1, 200);
+        assert!(b.reqs.is_empty());
+        b.advance(SEC, 1, 300);
+        for i in 0..4 {
+            assert_eq!(b.reqs.len(), i + 1);
+            let q = b.reqs[i].clone();
+            b.confirm(q.t1(), q.t1());
+            b.feed(good_reply(&q, peer, 0));
+            b.advance(2 * SEC, 1, 300);
+        }
+        assert_eq!(b.reqs.len(), 4);
+        assert_eq!(b.samples_got.len(), 4);
         assert!(b.misses.is_empty());
     }
 }
@@ -1265,6 +1371,59 @@ fn native_v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
     classify_leap_and_stratum::<true>();
 }
 
+#[test]
+fn confirmed_client_classifies_every_first_octet_before_applying_a_kiss() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for first in 0..=u8::MAX {
+            let mut b = bench_profile::<true, true>();
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            b.confirm(q.t1(), q.t1());
+            let mut deny = kod_reply(&q, peer, b"DENY");
+            deny.pay[0] = first;
+            b.feed(deny);
+            // VN=3 or 4 and mode=4. LI cannot turn any other packet
+            // into a valid kiss, even with the right address and nonce.
+            let accepted = matches!(first & 0x3f, 0x1c | 0x24);
+            assert_eq!(b.misses.len(), usize::from(accepted), "octet {first:#04x}");
+            assert!(b.samples_got.is_empty());
+            b.feed(good_reply(&q, peer, 0));
+            assert_eq!(b.samples_got.len(), usize::from(!accepted));
+            b.advance(2 * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), if accepted { 1 } else { 2 }, "octet {first:#04x}");
+        }
+    }
+}
+
+#[test]
+fn nonzero_stratum_never_applies_a_kiss_code_to_the_scheduler() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for code in [b"RATE", b"DENY", b"RSTR"] {
+            for (stratum, leap) in [(1, 0), (15, 2), (1, 3), (16, 3), (255, 0)] {
+                let mut b = bench_profile::<true, true>();
+                b.slot(0, peer, v6, true);
+                b.until_reqs(1, 300);
+                let q = b.reqs[0].clone();
+                b.confirm(q.t1(), q.t1());
+                let mut reply = good_reply(&q, peer, 0);
+                reply.pay[0] = (leap << 6) | 0x24;
+                reply.pay[1] = stratum;
+                reply.pay[12..16].copy_from_slice(code);
+                b.feed(reply.clone());
+                let usable = stratum < 16 && leap != 3;
+                assert_eq!(b.misses.len(), usize::from(!usable));
+                assert_eq!(b.samples_got.len(), usize::from(usable));
+                if usable {
+                    check_good(&b.samples_got[0].0, &q, &reply, 0);
+                }
+                b.advance(2 * SEC, 1, 300);
+                assert_eq!(b.reqs.len(), 2, "{code:?} at stratum {stratum}, LI={leap}");
+            }
+        }
+    }
+}
+
 fn check_precision_and_root_fields<const WIDE: bool>() {
     for peer_precision in 0..=u8::MAX {
         let (mut b, poll, peer) = one_request_with_width::<WIDE>(peer_precision % 2 != 0);
@@ -1306,6 +1465,11 @@ fn check_extension_tails<const WIDE: bool>() {
             b.feed(corrupt);
             assert!(b.misses.is_empty() && b.samples_got.is_empty());
             b.feed(good.clone());
+            if WIDE && extra != 0 {
+                assert!(b.misses.is_empty() && b.samples_got.is_empty());
+                good.pay.truncate(48);
+                b.feed(good.clone());
+            }
             assert_eq!(b.samples_got.len(), 1);
             check_good(&b.samples_got[0].0, &poll, &good, 0);
             assert!(b.misses.is_empty());
@@ -1325,18 +1489,19 @@ fn native_extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
 
 fn check_fractional_offset_and_delay<const WIDE: bool>() {
     // a = T2-T1, b = T3-T4. Expected offset=floor((a+b)/2),
-    // delay=max(0,a-b). All values are units of 2^-32 seconds.
+    // At precision -32, delay=max(1,a-b) in units of 2^-32 seconds.
     let cases: [(i64, i64, i64, u64); 6] = [
-        (-4, 1, -2, 0),
+        (-4, 1, -2, 1),
         (4, -1, 1, 5),
-        (-4, -1, -3, 0),
+        (-4, -1, -3, 1),
         (-1, -4, -3, 3),
-        (3, 3, 3, 0),
-        (0, 0, 0, 0),
+        (3, 3, 3, 1),
+        (0, 0, 0, 1),
     ];
     for start in [T0, u64::MAX - 4] {
         for (a, b, offset, delay) in cases {
             let mut bench = bench_with_width::<WIDE>();
+            bench.prec.set(U::from(0xe0u8));
             bench.set_ntp(start);
             bench.slot(0, PEER6, true, true);
             bench.until_reqs(1, 300);
@@ -1358,12 +1523,12 @@ fn check_fractional_offset_and_delay<const WIDE: bool>() {
 }
 
 #[test]
-fn fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+fn fractional_offset_rounds_down_and_delay_clamps_to_precision() {
     check_fractional_offset_and_delay::<false>();
 }
 
 #[test]
-fn native_fractional_offset_rounds_down_and_negative_delay_clamps_to_zero() {
+fn native_fractional_offset_rounds_down_and_delay_clamps_to_precision() {
     check_fractional_offset_and_delay::<true>();
 }
 
@@ -1403,6 +1568,7 @@ fn reply_flood_does_not_starve() {
         v6: false,
         src: 0xC000_0277,
         sport: 123,
+        dport: 123,
         rx_ts: 0,
         pay: vec![0x24; 48],
         err: false,
@@ -1636,6 +1802,12 @@ fn rx_stamp_follows_the_replies() {
     b.feed(g.clone());
     assert_eq!(b.rx_stamp.get().raw() as u64, g.rx_ts);
 }
+
+include!("support/ntp_rfc_client.rs");
+include!("support/ntp_rfc_exchange.rs");
+include!("support/ntp_rfc_poll.rs");
+include!("support/ntp_rfc_fields.rs");
+include!("support/ntp_rfc_poll_matrix.rs");
 
 // ------------------------------------------------------------ F9: KoD
 
@@ -1912,6 +2084,11 @@ fn native_replies_check_all_tail_masks_across_the_ntp_era() {
             b.feed(corrupt);
             assert!(b.samples_got.is_empty() && b.misses.is_empty());
             b.feed(reply.clone());
+            if extra != 0 {
+                assert!(b.misses.is_empty() && b.samples_got.is_empty());
+                reply.pay.truncate(48);
+                b.feed(reply.clone());
+            }
             assert_eq!(b.samples_got.len(), 1);
             check_good(&b.samples_got[0].0, &q, &reply, 0);
         }
@@ -2146,6 +2323,188 @@ fn reconfigured_slot_rejects_replies_from_its_previous_upstream() {
     b.feed(reply.clone());
     assert_eq!(b.samples_got.len(), 1);
     check_good(&b.samples_got[0].0, &current, &reply, 0);
+}
+
+/// Keep the wire nonce for Origin, but use the measured T1 for all
+/// arithmetic, even if a queue crosses a seconds or era boundary.
+#[test]
+fn confirmed_t1_survives_rollover_and_out_of_order_completions() {
+    let peers = [
+        (PEER4 as u128, false),
+        (PEER6, true),
+        (PEER4_OFF as u128, false),
+        (PEER6_LL, true),
+    ];
+    for base in [T0, u64::MAX - SEC + 1] {
+        let mut b = bench_profile::<true, true>();
+        b.set_ntp(base);
+        b.rnd_seq = true;
+        for (i, (peer, v6)) in peers.into_iter().enumerate() {
+            b.slot(i, peer, v6, true);
+        }
+        b.wait_reqs(4);
+        let mut polls = vec![];
+        for (slot, (peer, _)) in peers.into_iter().enumerate() {
+            let q = b.reqs.iter().find(|q| q.dst_ip == peer).unwrap();
+            let stamp = base.wrapping_add(SEC + (slot as u64 + 1) * 1234);
+            assert_ne!(stamp >> 32, q.t1() >> 32);
+            let real = with_t1(q, stamp);
+            let mut r = good_reply(&real, peer, SEC / 64);
+            r.pay[24..32].copy_from_slice(&q.t1().to_be_bytes());
+            polls.push((q.t1(), real, r));
+        }
+        b.set_ntp(base.wrapping_add(SEC + SEC / 8));
+        for i in [3, 0, 2, 1] {
+            let (nonce, real, _) = &polls[i];
+            b.confirm(*nonce ^ (1 << 63), real.t1() + 1);
+            b.confirm(*nonce, real.t1());
+            b.confirm(*nonce, real.t1() + 2);
+        }
+        for (n, i) in [2, 1, 3, 0].into_iter().enumerate() {
+            let (_, real, r) = &polls[i];
+            b.feed(good_reply(real, r.src, 0)); // actual T1 is not the nonce
+            assert_eq!(b.samples_got.len(), n);
+            b.feed(r.clone());
+            assert_eq!(b.samples_got.len(), n + 1);
+            check_good(&b.samples_got[n].0, real, r, i as u8);
+        }
+        assert!(b.misses.is_empty());
+    }
+}
+
+#[test]
+fn client_waits_briefly_for_completion_and_never_uses_an_unconfirmed_t1() {
+    for late in [false, true] {
+        let mut b = bench_profile::<true, true>();
+        b.slot(0, PEER4 as u128, false, true);
+        b.until_reqs(1, 300);
+        let nonce = b.reqs[0].t1();
+        let actual = with_t1(&b.reqs[0], nonce + 98765);
+        let mut r = good_reply(&actual, PEER4 as u128, SEC / 16);
+        r.pay[24..32].copy_from_slice(&nonce.to_be_bytes());
+        b.reply(r.clone());
+        b.run(65);
+        assert!(b.samples_got.is_empty());
+        if late {
+            b.run(100);
+            b.set_ntp(T0 + DEADLINE_S as u64 * SEC);
+            b.run(300);
+            assert_eq!(b.misses.len(), 1);
+            assert_eq!(b.reqs.len(), 2);
+            let next = b.reqs[1].clone();
+            b.confirm(nonce, actual.t1());
+            b.feed(good_reply(&next, PEER4 as u128, 0));
+            b.run(100);
+            assert!(b.samples_got.is_empty());
+            b.confirm(next.t1(), next.t1() + 1);
+            b.feed(good_reply(&next, PEER4 as u128, 0));
+            assert_eq!(b.samples_got.len(), 1);
+        } else {
+            b.confirm(nonce, actual.t1());
+            b.run(100);
+            assert_eq!(b.samples_got.len(), 1);
+            check_good(&b.samples_got[0].0, &actual, &r, 0);
+        }
+    }
+}
+
+#[test]
+fn client_discards_a_pre_step_poll_even_if_the_stamp_arrives_late() {
+    let mut b = bench_profile::<true, true>();
+    b.slot(0, PEER4 as u128, false, true);
+    b.until_reqs(1, 300);
+    let q = b.reqs[0].clone();
+    b.now ^= 1; // generation carried in the low bit of the clock snapshot
+    b.confirm(q.t1(), q.t1() + 91);
+    b.feed(good_reply(&q, PEER4 as u128, 0));
+    assert!(b.samples_got.is_empty());
+}
+
+#[test]
+fn acquisition_step_retires_old_requests_and_restarts_the_burst_only_once() {
+    let peer = PEER4 as u128;
+    let mut b = bench_profile::<true, true>();
+    b.slot(0, peer, false, true);
+    b.until_reqs(1, 300);
+    let stale = b.reqs[0].clone();
+    b.set_ntp(4_006_358_000 * SEC);
+    b.now |= 1;
+    b.run(100);
+    b.confirm(stale.t1(), stale.t1() + 1);
+    b.feed(good_reply(&stale, peer, 0));
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+    for i in 1..=4 {
+        b.advance(2 * SEC - SEC / 64, 1, 100);
+        assert_eq!(b.reqs.len(), i, "poll before the two-second guard");
+        b.advance(SEC / 64, 1, 300);
+        assert_eq!(b.reqs.len(), i + 1);
+        let q = b.reqs[i].clone();
+        b.confirm(q.t1(), q.t1());
+        b.feed(good_reply(&q, peer, 0));
+        assert_eq!(b.samples_got.len(), i);
+    }
+    // Further changes of epoch cannot reopen the burst.
+    for _ in 0..2 {
+        b.now ^= 1;
+        b.run(100);
+    }
+    b.advance(63 * SEC, 1, 300);
+    assert_eq!(b.reqs.len(), 5);
+    b.advance(SEC, 1, 300);
+    assert_eq!(b.reqs.len(), 6);
+    assert!(b.misses.is_empty());
+}
+
+#[test]
+fn acquisition_step_preserves_rate_at_the_cap_and_disabled_peers() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for (code, poll, wait_s) in [
+            (b"RATE", 6u8, 128), (b"RATE", 10, 1024),
+            (b"DENY", 6, 2048), (b"RSTR", 6, 2048),
+        ] {
+            let mut b = bench_profile::<true, true>();
+            b.poll.set(U::from(poll));
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            b.confirm(q.t1(), q.t1());
+            b.feed(kod_reply(&q, peer, code));
+            assert_eq!(b.misses.len(), 1);
+            b.set_ntp(4_006_358_000 * SEC);
+            b.now |= 1;
+            b.run(300);
+            b.advance((wait_s - 1) * SEC, 1, 300);
+            assert_eq!(b.reqs.len(), 1);
+            b.advance(SEC, 1, 300);
+            assert_eq!(b.reqs.len(), if code == b"RATE" { 2 } else { 1 });
+        }
+    }
+}
+
+#[test]
+fn ambiguous_tx_nonce_cannot_supply_a_stamp_to_either_peer() {
+    let mut b = bench_profile::<true, true>();
+    b.slot(0, PEER4 as u128, false, true);
+    b.slot(1, PEER6, true, true);
+    b.until_reqs(1, 300);
+    b.run(80);
+    // Cancel the stagger of slot 1 in the fractional part of its nonce.
+    b.set_ntp(T0 + SEC / 4);
+    b.rnd.set(U::from(SEC / 4));
+    b.until_reqs(2, 300);
+    let nonce = b.reqs[0].t1();
+    assert_eq!(nonce, b.reqs[1].t1());
+    b.confirm(nonce, T0 + 1);
+    b.confirm(nonce, T0 + SEC / 4 + 1);
+    for i in 0..2 {
+        let q = b.reqs[i].clone();
+        b.feed(good_reply(&q, q.dst_ip, 0));
+    }
+    b.run(100);
+    assert!(b.samples_got.is_empty() && b.misses.is_empty());
+    b.set_ntp(T0 + DEADLINE_S as u64 * SEC);
+    b.run(300);
+    assert_eq!(b.misses.len(), 2);
 }
 
 // ------------------------------------------------------------ Verilog

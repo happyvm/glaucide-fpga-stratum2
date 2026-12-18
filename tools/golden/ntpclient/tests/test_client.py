@@ -21,6 +21,11 @@ def good(org=T1, t2=T1 + SEC // 100, t3=T1 + SEC // 100 + 1000, **kw):
 
 
 class RequestTest(unittest.TestCase):
+    def test_nonce_skips_only_the_unknown_timestamp(self):
+        for t1, rnd, wire in [(0, 0, 1), (123, 123, 1), (SEC + 123, 123, SEC)]:
+            packet = client.build_request(6, 0xE8, t1, rnd)
+            self.assertEqual(int.from_bytes(packet[40:], "big"), wire)
+
     def test_layout(self):
         r = client.build_request(6, 0xE8, 0x0123456789ABCDEF)
         self.assertEqual(len(r), 48)
@@ -68,7 +73,7 @@ class ArithTest(unittest.TestCase):
 
     def test_negative_delay_clamped(self):
         _, dly, _ = client.arith(0, 0, 5 * SEC, 1, 0xE8, 0xE8)
-        self.assertEqual(dly, 0)
+        self.assertEqual(dly, 1 << (32 - 24))
 
     def test_extreme_offsets(self):
         big = (1 << 63) - 2
@@ -102,6 +107,27 @@ class AcceptTest(unittest.TestCase):
     req4 = Request(A4, False, T1)
     req6 = Request(A6, True, T1)
 
+    def test_arrival_deadline_precedes_kiss_processing_across_era(self):
+        t1 = (1 << 64) - SEC // 4
+        req = Request(A6, True, t1)
+        deny = good(org=t1, stratum=0, ref_id=client.KOD_DENY, t2=0, t3=0)
+        self.assertEqual(make_sample(1, req, deny, SEC - 1), Reject(client.R_KOD_DENY, True))
+        for reply in [deny, good(org=t1)]:
+            self.assertEqual(make_sample(1, req, reply, SEC), Reject(client.R_IDLE))
+        self.assertIsInstance(make_sample(1, req, good(org=t1), t1 - 1), Sample)
+
+    def test_sfd_after_rollover_moves_deadline_but_keeps_origin(self):
+        sent = client.nonce((1 << 64) - SEC // 4, 0x13579BDF)
+        t1 = SEC // 4
+        req = Request(A4, False, t1, sent_nonce=sent)
+        t4 = 2 * SEC - 1
+        reply = good(org=sent, t2=t1 + 1, t3=t4 - 1)
+        sample = make_sample(0, req, reply, t4)
+        self.assertIsInstance(sample, Sample)
+        self.assertEqual(sample.offset, 0)
+        self.assertEqual(make_sample(0, req, good(org=t1), t4), Reject(client.R_ORIGIN))
+        self.assertEqual(make_sample(0, req, reply, t4 + 1), Reject(client.R_IDLE))
+
     def test_good(self):
         t4 = T1 + SEC // 50
         s = make_sample(2, self.req4, good(), t4)
@@ -133,6 +159,20 @@ class AcceptTest(unittest.TestCase):
         self.assertEqual(make_sample(0, self.req4, good()[:47], t4), Reject(client.R_SHORT))
         idle = Request(A4, False, T1, outstanding=False)
         self.assertEqual(make_sample(0, idle, good(), t4), Reject(client.R_IDLE))
+
+    def test_server_time_history(self):
+        t4 = T1 + SEC // 50
+        last = T1 - SEC
+        req = Request(A4, False, T1, last_t3=last)
+        for t2, t3 in [(0, last + 1), (last, 0), (0, 0)]:
+            self.assertEqual(make_sample(0, req, good(t2=t2, t3=t3), t4),
+                             Reject(client.R_UNKNOWN_TIME))
+        self.assertEqual(make_sample(0, req, good(t3=last), t4), Reject(client.R_DUPLICATE))
+        for t3 in [last - 1, last + 1]:
+            self.assertIsInstance(make_sample(0, req, good(t2=t3, t3=t3), t4), Sample)
+        for t3 in [last, 0]:
+            kiss = good(stratum=0, ref_id=client.KOD_RATE, t2=0, t3=t3)
+            self.assertEqual(make_sample(0, req, kiss, t4), Reject(client.R_KOD_RATE, True))
 
     def test_origin_is_the_nonce(self):
         """F3: with a random entropy word the reply must carry the nonce; the
@@ -198,6 +238,14 @@ class AddressTest(unittest.TestCase):
         self.assertTrue(all(b - a >= Fraction(1, 4) for a, b in zip(starts, starts[1:])))
         self.assertEqual(client.poll_interval(2), 16)
         self.assertEqual(client.poll_interval(30), 1 << 17)
+
+    def test_intervals_start_at_transmission(self):
+        d = Fraction(1, 4)
+        self.assertEqual(client.schedule(4, 5, 1, tx_delays=[d, 0, 0, 2 * d]),
+                         [2 * d, 2 + 2 * d, 4 + 2 * d, 7, 23])
+        self.assertEqual(client.schedule_kod(4, [client.R_KOD_RATE, client.R_KOD_DENY], 3,
+                                             tx_delays=[2 * d, d, d]),
+                         [(2 * d, True), (32 + 3 * d, True), (64 + 3 * d, False)])
 
     def test_kod_backoff(self):
         """F9: each RATE doubles the interval in use, up to 2^10 s, never below

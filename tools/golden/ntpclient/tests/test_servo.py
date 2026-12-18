@@ -39,6 +39,27 @@ def tail_stats(log, t_from):
 
 
 class FixedPoint(unittest.TestCase):
+    def test_backward_step_restarts_ordering_and_rejects_late_samples(self):
+        sv = S.Servo()
+        start = 10 * Q32
+        first = sv.update(True, -2 * Q32, 0, start, 4, t4=start)
+        self.assertEqual(first["corrected_at"], 8 * Q32)
+        for now, t4, tag, expected in [(9, 9, True, 9), (10, 12, False, 9), (11, 10, True, 11)]:
+            result = sv.update(True, 0, 0, now * Q32, 4, t4=t4 * Q32,
+                               epoch=True, sample_epoch=tag)
+            self.assertEqual(result["corrected_at"], expected * Q32)
+
+    def test_reference_time_after_step_and_era_wrap(self):
+        sv = S.Servo()
+        second = 1 << 32
+        t = S.M64
+        step = sv.update(True, second + 1, 0, t, 4, t4=t)
+        self.assertEqual(step["corrected_at"], second)
+        self.assertEqual(sv.update(True, 0, 0, 2 * second, 4, t4=0)["kind"], "ignore")
+        for t4, now, expected in [(t, 3, 3), (0, 4, 4), (0, 5, 4), (t, 6, 4), (1, 7, 7)]:
+            result = sv.update(True, 0, 0, now * second, 4, t4=t4, epoch=True)
+            self.assertEqual(result["corrected_at"], expected * second)
+
     def test_constants(self):
         self.assertEqual(S.MAXTRIM, 92_233_720)
         self.assertEqual(S.STEPT_Q, 549_755_814)

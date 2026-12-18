@@ -217,6 +217,68 @@ fn clock_commands_preserve_trim_and_step_pairing() {
 }
 
 #[test]
+fn utc_leap_crosses_25_to_100_mhz_and_updates_the_accumulator_once() {
+    use ntp_fpga::sync25::client_sync::LeapApply;
+    const BOUNDARY: u32 = 3_644_697_600;
+    let mask = (1u128 << 96) - 1;
+    for warning in [1u8, 2u8] {
+        let target = ((BOUNDARY - u32::from(warning == 2)) as u128) << 64;
+        let initial = target - 256 * INCR;
+        let mut clock = DisciplinedClockOf::<true, true>::default();
+        clock.acc = Reg::new(U::from(initial));
+        clock.g_valid = Reg::new(Bit::One);
+        clock.g_prev = Reg::new(U::from(initial - INCR));
+        clock.g_inc = Reg::new(U::from(INCR));
+        clock.g_any = Reg::new(Bit::One);
+
+        let mut feed = TimeFeed::<S, 4>::default();
+        let mut leap = LeapApply::<true>::default();
+        let mut send = CommandSend::default();
+        let mut cross = Cross::default();
+        let mut receive = CommandReceiver::<true>::default();
+        let (fast_o, fast) = signal::<U<96>, F>();
+        let time_probe = fast.clone();
+        let (stepped_o, stepped) = signal::<Bit, F>();
+        let (slow_o, slow) = signal::<U<96>, S>();
+        let (status_o, _) = signal::<U<8>, S>();
+        let (step_o, step) = signal::<U<96>, S>();
+        let (pulse_o, pulse) = signal::<Bit, S>();
+        let (commands, command_input) = chan::<ClockCommand, S>();
+        let (command_output, command_receive) = chan::<ClockCommand, F>();
+        let (trim_o, trim) = signal::<U<32>, F>();
+        let (fast_step_o, fast_step) = signal::<U<96>, F>();
+        let (fast_pulse_o, fast_pulse) = signal::<Bit, F>();
+        let mut sim = Running::new(join2(
+            join2(clock.run((trim, fast_step, fast_pulse), (fast_o, stepped_o)), feed.run(fast, slow_o)),
+            join2(
+                leap.run((slow, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
+                    tie(U::<96>::from(0u8)), tie(Bit::Zero)), (status_o, step_o, pulse_o)),
+                join2(send.run((tie(U::<32>::from(0u8)), step, pulse), commands),
+                    join2(cross.run(command_input, command_output),
+                        receive.run(command_receive, (trim_o, fast_step_o, fast_pulse_o)))),
+            ),
+        ));
+        let mut last_time = initial;
+        let mut events = 0;
+        for _ in 0..1500 {
+            sim.step();
+            let current = time_probe.get().raw();
+            if current == last_time { continue; }
+            if stepped.get().to_bool() {
+                let delta = if warning == 1 { (1u128 << 96) - (1u128 << 64) } else { 1u128 << 64 };
+                assert_eq!(current, (last_time + INCR + delta) & mask);
+                let error_ns = (last_time + INCR - target) * 1_000_000_000 >> 64;
+                assert!(error_ns < 1_000, "leap command delayed {error_ns} ns");
+                eprintln!("LI={warning}: accumulator leap applied {error_ns} ns after nominal boundary");
+                events += 1;
+            }
+            last_time = current;
+        }
+        assert_eq!(events, 1);
+    }
+}
+
+#[test]
 fn status_snapshots_never_mix_epochs() {
     let mut sender = StatusSend::default();
     let mut cdc = Cross::default();
@@ -268,4 +330,56 @@ fn status_snapshots_never_mix_epochs() {
         }
     }
     assert!(last > 225);
+}
+
+#[test]
+fn sync25_ages_dispersion_and_expires_across_era_without_a_step() {
+    use ntp_fpga::ntp_types::Selected;
+    use ntp_fpga::sync25::sync_state::{SyncStateOf, SYNC_TIMEOUT_Q32};
+    let (sel, input) = chan::<Selected, S>();
+    let (time, now_in) = signal::<U<96>, S>();
+    let (ok_o, ok) = signal::<Bit, S>();
+    let (str_o, stratum) = signal::<U<8>, S>();
+    let (rid, _) = signal::<U<32>, S>();
+    let (rts, _) = signal::<U<64>, S>();
+    let (delay, _) = signal::<U<32>, S>();
+    let (disp_o, disp) = signal::<U<32>, S>();
+    let (li_o, li) = signal::<U<2>, S>();
+    let mut state = SyncStateOf::<true>::default();
+    let start = 0xffff_fffe_0000_0000u64;
+    let mut sim = Running::new(state.run(
+        (
+            input, now_in, tie(Bit::One), tie(U::from(start)), tie(U::from(0xe8u8)),
+            tie(U::from(1u8)), tie(U::from(2u8)), tie(U::from(3u8)), tie(U::from(4u8)),
+        ),
+        (ok_o, str_o, rid, rts, delay, disp_o, li_o, signal::<U<32>, S>().0),
+    ));
+    let set_time = |t: u64| time.set(U::new((t as u128) << 32));
+    set_time(start);
+    while !sel.ready().to_bool() {
+        sim.step();
+    }
+    sel.send(Selected {
+        valid: Bit::One,
+        stratum: U::from(1u8),
+        t4: U::from(start),
+        ..Default::default()
+    });
+    let mut settle = || {
+        for _ in 0..96 {
+            sim.step();
+        }
+    };
+    settle();
+    let initial = disp.get().raw();
+    assert!(ok.get().to_bool());
+    set_time(start.wrapping_add(SYNC_TIMEOUT_Q32));
+    settle();
+    assert!(ok.get().to_bool());
+    assert_eq!(stratum.get().raw(), 2);
+    assert!(disp.get().raw() > initial);
+    set_time(start.wrapping_add(SYNC_TIMEOUT_Q32 + 1));
+    settle();
+    assert!(!ok.get().to_bool());
+    assert_eq!((stratum.get().raw(), li.get().raw()), (16, 3));
 }

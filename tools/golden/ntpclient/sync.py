@@ -6,9 +6,11 @@ the formulas and roundings are those of the module header of sync_state.rs
 delay / dispersion in 16.16.
 """
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 PHI_Q32 = 64425                 # 15 ppm in 2^-32 s per second (rtl/src/ntp_types.rs)
+MIN_INCREMENT_Q32 = ((1 << 32) + 199) // 200  # Figure 6, 5 ms rounded up
 SYNC_TIMEOUT_S = 1024
 SYNC_TIMEOUT_Q32 = SYNC_TIMEOUT_S << 32
 MAX_SRC_STRATUM = 14
@@ -27,11 +29,13 @@ class Selected:
     delay: int = 0
     disp: int = 0
     t4: int = 0
+    offset: int = 0            # signed 32.32, optionally packed into 64 bits
+    leap: int = 0
 
 
 @dataclass(frozen=True)
 class State:
-    """The last usable Selected (`S` of the module header) and its update time."""
+    """The last usable Selected and the servo's last correction time."""
     v: bool = False
     sel: Selected = Selected()
     upd: int = 0
@@ -80,26 +84,42 @@ def usable(sel: Selected) -> bool:
     return sel.valid and 1 <= sel.stratum <= MAX_SRC_STRATUM
 
 
-def pop(state: State, sel: Selected, now: int) -> State:
-    """A Selected is popped at time `now` (32.32)."""
+def pop(state: State, sel: Selected, corrected_at: int) -> State:
+    """Sample the servo's correction time separately from the peer statistics."""
     if not usable(sel):
         return replace(state, v=False)
-    return replace(state, v=True, sel=sel, upd=now)
+    return replace(state, v=True, sel=sel, upd=corrected_at)
+
+
+def elapsed(now: int, then: int) -> int:
+    delta = (now - then) & M64
+    return 0 if delta >> 63 else delta
 
 
 def fresh(state: State, now: int) -> bool:
-    return now < state.upd or now - state.upd <= SYNC_TIMEOUT_Q32
+    return elapsed(now, state.upd) <= SYNC_TIMEOUT_Q32
 
 
 def root_delay_of(sel: Selected) -> int:
-    return sat32(sel.root_delay + sat32(ceil16(sel.delay)))
+    signed = (sel.root_delay ^ 0x80000000) - 0x80000000
+    return min(signed + ceil16(sel.delay), 0x7FFFFFFF) & 0xFFFFFFFF
 
 
 def root_disp_of(sel: Selected, now: int, precision: int) -> int:
-    age = now - sel.t4 if now >= sel.t4 else 0
+    age = elapsed(now, sel.t4)
     j = max(sel.jitter, prec_floor(precision))
-    total = ((sel.disp + j) << 32) + PHI_Q32 * age   # units of 2^-64 s
+    # RFC 5905 Figure 25. Apply the local minimum before continuous
+    # ageing. Round only the final sum when forming the wire field.
+    theta = ((sel.offset + (1 << 63)) & M64) - (1 << 63)
+    increment = max(MIN_INCREMENT_Q32, sel.disp + j + abs(theta))
+    total = (increment << 32) + PHI_Q32 * age   # units of 2^-64 s
     return sat32(sel.root_disp + sat32(ceil48(total)))
+
+
+def leap_window(now: int) -> bool:
+    seconds = (now >> 32) & M32
+    date = datetime(2000, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=(seconds - 3155673600) & M32)
+    return (date + timedelta(days=1)).month != date.month
 
 
 def outputs(state: State, now: int, servo_synced: bool, precision: int, peer_refs) -> (Out, State):
@@ -107,10 +127,10 @@ def outputs(state: State, now: int, servo_synced: bool, precision: int, peer_ref
     ok = state.v and servo_synced and fresh(state, now)
     if ok:
         s = state.sel
-        held = replace(state, ref_id=peer_refs[s.peer], ref_ts=state.upd & ~M32 & M64,
+        held = replace(state, ref_id=peer_refs[s.peer], ref_ts=(state.upd & ~M32 & M64) or 1,
                        root_delay=root_delay_of(s),
                        root_disp=root_disp_of(s, now, precision))
         return Out(True, s.stratum + 1, held.ref_id, held.ref_ts, held.root_delay,
-                   held.root_disp, 0), held
+                   held.root_disp, s.leap if s.leap in (1, 2) and leap_window(now) else 0), held
     return Out(False, 16, state.ref_id, state.ref_ts, state.root_delay,
                state.root_disp, 3), state

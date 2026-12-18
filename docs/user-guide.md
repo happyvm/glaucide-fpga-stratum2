@@ -4,10 +4,11 @@ Ce guide va du clonage du dépôt aux fichiers Verilog prêts pour Vivado, puis 
 preuves et l'emplacement de chaque module. La mise en service sur la carte est dans
 [bringup.md](bringup.md), la configuration réseau dans [config-guide.md](config-guide.md).
 
-**Ce qui a été exécuté et ce qui ne l'a pas été.** Tout ce qui précède la synthèse (génération du Verilog,
-tests, preuves, estimation de ressources) a été exécuté dans l'environnement de développement. Vivado ne
-l'a jamais été, et la carte non plus : les étapes Vivado de ce guide sont écrites d'après
-`tools/vivado/build.tcl` et ne sont pas vérifiées.
+Les régressions Rust et les modèles Python s’exécutent en local. Pour le profil scindé déployé sur
+Arty A7-100T, le flux `tools/vivado/bringup_debug.tcl` valide les horloges à 100/50/25 MHz avec
+50 ps d’incertitude de hold avant d’écrire le bitstream. Voir [le timing](timing.md) et
+[le guide de débogage sur carte](bringup-debug.md). Les preuves formelles sont répertoriées
+dans [leur rapport](formal-report.md).
 
 ## 1. Prérequis
 
@@ -37,13 +38,57 @@ cargo run -p ntp_fpga --bin top_gen -- --with-client    # carte stratum 2      -
 | Fichier | Contenu |
 |---|---|
 | `arty_top.v` | arbre de modules généré (un module par unité, plus `arty_top_txhdl_chan`, le canal registré) |
-| `arty_top_board.v` | copie de `rtl/hdl/arty_top_board.v` : enveloppe de carte écrite à la main |
-| `files.f` | les deux fichiers ci-dessus, dans l'ordre de compilation |
+| `arty_top_board.v` | enveloppe de la carte, adaptée aux horloges choisies |
+| `arty_reset.v` | génération des resets de la carte |
+| `files.f` | les trois fichiers ci-dessus, dans l'ordre de compilation |
 
 Sortie observée : `ArtyBoard` donne 45 modules (7 642 lignes), `ArtyBoardWithClient` 52 modules (10 976 lignes).
 Un argument sans tiret remplace le dossier de sortie (`... --bin top_gen -- /chemin`) ; les deux variantes
 écrivent les mêmes noms de fichiers, donc **la seconde exécution écrase la première** : utilisez deux
 dossiers si vous voulez garder les deux.
+
+Avec `--with-client --native32 --split-clocks`, le générateur du projet
+utilise les [files Arty à deux places](../rtl/hdl/arty_channel.v),
+[réduit les métadonnées IPv6 et NTP](../rtl/src/bin/top_gen/metadata.rs)
+de 22 files et réserve [une place](../rtl/hdl/arty_selected_channel.v)
+par liaison `Selected` à 25 MHz. La simulation Rust conserve les files
+TxHDL et les mots complets. Choisir une seule option par génération.
+
+| Option | Files `Selected` | Métadonnées réseau | Autres files |
+|---|---|---|---|
+| Par défaut | Une place | Réduites | Arty |
+| `--full-selection-queues` | Deux places | Réduites | Arty |
+| `--full-metadata` | Deux places | Complètes | Arty |
+| `--stock-channels` | Deux places | Complètes | TxHDL |
+
+Depuis la racine du dépôt, exécuter les commandes suivantes pour comparer
+les quatre réalisations.
+
+```sh
+cargo build --release -p ntp_fpga --bin top_gen
+target/release/top_gen out/split --with-client --native32 --split-clocks
+target/release/top_gen out/dual --with-client --native32 --split-clocks --full-selection-queues
+target/release/top_gen out/full --with-client --native32 --split-clocks --full-metadata
+target/release/top_gen out/stock --with-client --native32 --split-clocks --stock-channels
+bash tools/formal/arty_channel.sh out/split/arty_top.v
+python3 tools/formal/arty_metadata.py out/split/arty_top.v
+bash tools/formal/selected_stages.sh out/split/arty_top.v
+bash tools/formal/filter_restart.sh out/split/arty_top.v
+bash tools/mixed/check_selected.sh out/split/arty_top.v
+python3 -m tools.mixed.check_arty_channels target/release/top_gen
+```
+
+Les preuves utilisent Yosys. Le test MII utilise Icarus Verilog, OpenSSL et
+des clés de test publiques. Il active `-DCHECK_METADATA` pour contrôler
+chaque écriture des files réduites et `-DCHECK_SELECTION` pour détecter
+un blocage entre la sélection et ses deux lecteurs. En cas de changement des tailles
+de paquets NTP émis, des adresses admises ou des ports, mettre à jour
+les règles et [leur preuve](formal-report.md#métadonnées-ipv6-et-ntp).
+Les profils sans `--split-clocks` conservent les canaux d’origine.
+Après une mise à jour de TxHDL, toute différence avec le module de
+référence arrête la génération optimisée. Utiliser `--stock-channels`
+pour inspecter la nouvelle définition et [revérifier l’équivalence](formal-report.md#canaux-arty-à-deux-entrées)
+avant d’actualiser la référence.
 
 La suite (Vivado) : `vivado -mode batch -source tools/vivado/build.tcl`, détaillée dans
 [bringup.md](bringup.md) et [../tools/vivado/README.md](../tools/vivado/README.md).

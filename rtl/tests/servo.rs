@@ -7,11 +7,14 @@
 use ntp_fpga::clock::{DisciplinedClock, INCR, MAXTRIM as CLK_MAXTRIM};
 use ntp_fpga::ntp_types::Selected;
 use ntp_fpga::servo::{
-    process_cycles, Servo, CQ, CS, FREQ, MAXTRIM, NSET, PANIC, SPIK, STEPT_Q, SYNC,
+    process_cycles, Servo, ServoOf, CQ, CS, FREQ, MAXTRIM, NSET, PANIC, SPIK, STEPT_Q, SYNC,
 };
 use std::future::Future;
 use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Running, Tx, Unit};
 use txhdl::types::{Bit, U};
+
+#[path = "support/ntp_rfc_discipline.rs"]
+mod rfc_discipline;
 
 const Q32: u64 = 1 << 32;
 const M96: u128 = (1u128 << 96) - 1;
@@ -77,10 +80,15 @@ struct Bench<F: Future<Output = ()>> {
     o_se: In<Bit>,
     o_state: In<U<3>>,
     o_synced: In<Bit>,
+    corrected_at: In<U<64>>,
     sim: Running<F>,
 }
 
 fn bench() -> Bench<impl Future<Output = ()>> {
+    bench_profile::<false, false>()
+}
+
+fn bench_profile<const TAGGED: bool, const DEDUP: bool>() -> Bench<impl Future<Output = ()>> {
     let (tx, rx) = chan::<Selected, DefaultClock>();
     let (poll, poll_i) = signal::<U<8>, DefaultClock>();
     let (time, time_i) = signal::<U<96>, DefaultClock>();
@@ -89,8 +97,9 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (e_o, o_se) = signal::<Bit, DefaultClock>();
     let (st_o, o_state) = signal::<U<3>, DefaultClock>();
     let (sy_o, o_synced) = signal::<Bit, DefaultClock>();
-    let u: &'static mut Servo = Box::leak(Box::default());
-    let sim = Running::new(u.run((rx, poll_i, time_i), (t_o, s_o, e_o, st_o, sy_o)));
+    let (correction_o, corrected_at) = signal::<U<64>, DefaultClock>();
+    let u: &'static mut ServoOf<TAGGED, DEDUP> = Box::leak(Box::default());
+    let sim = Running::new(u.run((rx, poll_i, time_i), (t_o, s_o, e_o, st_o, sy_o, correction_o)));
     poll.set(U::<8>::from(6u8));
     time.set(U::<96>::from(0u32));
     Bench {
@@ -102,6 +111,7 @@ fn bench() -> Bench<impl Future<Output = ()>> {
         o_se,
         o_state,
         o_synced,
+        corrected_at,
         sim,
     }
 }
@@ -305,6 +315,174 @@ fn step_pulse_is_one_cycle() {
 // ------------------------------------------------------------ behaviour
 
 #[test]
+fn rfc5905_s11_2_3_only_strictly_newer_t4_can_drive_the_clock_across_peers() {
+    // Alternate peers and cross the era boundary. A stale selection would
+    // trigger PANIC if it reached the clock discipline state machine.
+    for base in [1000 * Q32, u64::MAX - 2] {
+        let mut b = bench_profile::<true, true>();
+        b.cycle();
+        let first = Selected { t4: U::from(base), ..sel(true, 0, 0) };
+        b.event(first, base, 4, SETTLE);
+        for i in 0..4u64 {
+            let last = base.wrapping_add(i);
+            let now = base.wrapping_add((i + 1) * Q32);
+            for old in [last, last.wrapping_sub(1), last.wrapping_sub(Q32), last ^ (1 << 63)] {
+                let stale = Selected {
+                    peer: U::from((3 - i) as u8),
+                    t4: U::from(old),
+                    ..sel(true, 2000 * Q32, 0)
+                };
+                let ignored = b.event(stale, now, 4, SETTLE);
+                assert!(ignored.iter().all(|o| o.state == FREQ && !o.step_en && o.trim == 0),
+                    "stale T4 {old:#018x} after {last:#018x}");
+            }
+            let next = Selected {
+                peer: U::from(i as u8),
+                t4: U::from(last.wrapping_add(1)),
+                ..sel(true, 0, 0)
+            };
+            let obs = b.event(next, now, 4, SETTLE);
+            assert_eq!(obs.last().unwrap().state, if i == 3 { SYNC } else { FREQ });
+        }
+    }
+}
+
+#[test]
+fn repeated_estimates_do_not_acquire_lock_or_extend_holdover() {
+    let mut b = bench_profile::<true, true>();
+    b.cycle();
+    let now = 1000 * Q32;
+    let mut s = Selected {
+        peer: U::from(1u8),
+        t4: U::from(now),
+        ..sel(true, 0, 0)
+    };
+    // A discarded selection must not consume this peer/T4 pair.
+    let invalid = Selected { valid: Bit::Zero, ..s };
+    assert_eq!(b.event(invalid, now, 4, SETTLE).last().unwrap().state, NSET);
+    for refresh in 0..8u32 {
+        s.root_disp = U::from(refresh);
+        let obs = b.event(s, now + u64::from(refresh) * Q32, 4, SETTLE);
+        assert_eq!(obs.last().unwrap().state, FREQ);
+    }
+
+    // Four strictly newer estimates are needed across peer switches.
+    for (i, (peer, delta)) in [(2u8, 1), (2, 2), (2, 3), (3, 4)].into_iter().enumerate() {
+        s.peer = U::from(peer);
+        s.t4 = U::from(now + delta);
+        let obs = b.event(s, now + (i as u64 + 1) * 16 * Q32, 4, SETTLE);
+        assert_eq!(obs.last().unwrap().state, if i == 3 { SYNC } else { FREQ });
+    }
+    let last = now + 64 * Q32;
+    for age in [127, 128, 129] {
+        let obs = b.event(s, last + age * Q32, 4, SETTLE);
+        assert_eq!(obs.last().unwrap().synced, age < 128, "age {age}");
+    }
+    s.t4 = U::from(last + 130 * Q32);
+    assert!(b.event(s, last + 130 * Q32, 4, SETTLE).last().unwrap().synced);
+}
+
+#[test]
+fn rfc5905_s7_3_only_clock_corrections_advance_the_reference_time() {
+    let mut b = bench_profile::<true, true>();
+    b.cycle();
+    let start = 100 * Q32 + Q32 - 1;
+    let first = Selected { t4: U::from(start), ..sel(true, 0, 0) };
+    b.event(first, start, 4, SETTLE);
+    assert_eq!(b.corrected_at.get().raw(), start as u128);
+    for (i, event) in [
+        first,
+        Selected { valid: Bit::Zero, ..first },
+        Selected { t4: U::from(start + 1), ..sel(true, Q32, 0) }, // isolated spike
+        Selected { t4: U::from(start + 2), ..sel(true, 1001 * Q32, 0) }, // panic
+    ].into_iter().enumerate() {
+        b.event(event, start + (i as u64 + 1) * Q32, 4, SETTLE);
+        assert_eq!(b.corrected_at.get().raw(), start as u128, "event {i}");
+    }
+    let now = start + 5 * Q32;
+    b.event(Selected { t4: U::from(now), ..first }, now, 4, SETTLE);
+    assert_eq!(b.corrected_at.get().raw(), now as u128);
+}
+
+#[test]
+fn rfc5905_s7_3_step_includes_fractional_carry_before_rounding_the_second() {
+    for now in [Q32 - 1, u64::MAX] {
+        let mut b = bench_profile::<true, true>();
+        b.cycle();
+        let offset = Q32 + 1;
+        let obs = b.event(sel(true, offset, 0), now, 4, SETTLE);
+        assert_eq!(obs.iter().filter(|o| o.step_en).count(), 1);
+        assert_eq!(b.corrected_at.get().raw() as u64, now.wrapping_add(offset));
+    }
+}
+
+#[test]
+fn rfc5905_s11_2_3_backward_step_restarts_t4_ordering_only_in_the_new_epoch() {
+    // The local generation bit changes on a commanded step. Unlike a
+    // natural era rollover, this permits a numerically earlier first T4.
+    for now in [1000 * Q32, Q32] {
+        let mut b = bench_profile::<true, true>();
+        b.cycle();
+        let start = Selected { t4: U::from(now), ..sel(true, q32(-2.0), 0) };
+        let step = b.event(start, now, 4, SETTLE);
+        assert_eq!(step.iter().filter(|o| o.step_en).count(), 1);
+        let stepped = now.wrapping_sub(2 * Q32);
+        assert_eq!(b.corrected_at.get().raw() as u64, stepped);
+
+        let mut push = |time: u64, event: Selected, expected: u64| {
+            b.time.set(U::new(((time as u128) << 32) | 1));
+            assert!(b.tx.ready().to_bool());
+            b.tx.send(event);
+            for _ in 0..SETTLE {
+                let o = b.cycle();
+                assert!(!o.step_en && o.state == FREQ);
+            }
+            assert_eq!(b.corrected_at.get().raw() as u64, expected);
+        };
+        let t4 = stepped.wrapping_add(Q32 / 4);
+        let first = Selected { epoch: Bit::One, t4: U::from(t4), ..sel(true, 0, 0) };
+        push(t4, first, t4);
+        // A delayed old-generation estimate looks newer but cannot
+        // trigger a panic or prevent the next true update.
+        let old = Selected { t4: U::from(now + 1), ..sel(true, 2000 * Q32, 0) };
+        push(t4 + 1, old, t4);
+        push(t4 + 2, Selected { peer: U::from(2u8), ..first }, t4);
+        push(t4 + 3, Selected { t4: U::from(t4 + 1), ..first }, t4 + 3);
+    }
+}
+
+#[test]
+fn servo_waits_for_the_clock_step_and_rejects_delayed_old_estimates() {
+    let mut b = bench_profile::<true, true>();
+    b.cycle();
+    let now = 1000 * Q32;
+    let start = Selected { t4: U::from(now), ..sel(true, 2 * Q32, 0) };
+    let step = b.event(start, now, 4, SETTLE);
+    assert_eq!(step.iter().filter(|o| o.step_en).count(), 1);
+    let stale = Selected { t4: U::from(now + 1), ..sel(true, 2000 * Q32, 0) };
+    let new = Selected {
+        epoch: Bit::One,
+        t4: start.t4,
+        ..sel(true, q32(0.001), 0)
+    };
+    for pending in [stale, new] {
+        let obs = b.event(pending, now, 4, SETTLE);
+        assert!(obs.iter().all(|o| !o.step_en && o.state == FREQ && o.trim == 0));
+    }
+    b.time.set(U::new((((now + 2 * Q32) as u128) << 32) | 1));
+    // Same peer/T4 as the initial event, but now in the corrected epoch.
+    b.tx.send(new);
+    let resumed: Vec<_> = (0..SETTLE).map(|_| b.cycle()).collect();
+    assert!(resumed.iter().all(|o| !o.step_en && o.state == FREQ));
+    let held = *resumed.last().unwrap();
+    assert!(held.synced && signed32(held.trim) > 0);
+    b.tx.send(stale);
+    for _ in 0..SETTLE {
+        assert_eq!(b.cycle(), held, "stale estimate triggered a panic or changed the trim");
+    }
+}
+
+#[test]
 fn valid_zero_changes_nothing() {
     let mut b = bench();
     b.cycle();
@@ -419,6 +597,200 @@ fn spike_is_ignored_once() {
 }
 
 #[test]
+fn rfc5905_s11_3_locked_spike_gate_preserves_the_reference_until_a_fresh_update() {
+    // Board policy augments the discipline state machine with a strict
+    // max(1 ms, 3*jitter) gate. Exercise the transition between the two
+    // bounds and large jitter values that would overflow a narrow product.
+    const FLOOR: u64 = 4_294_967;
+    for jitter in [
+        0,
+        FLOOR / 3,
+        FLOOR / 3 + 1,
+        1 << 23,
+        (1 << 31) - 1,
+        1 << 31,
+        u64::MAX,
+    ] {
+        let gate = jitter.saturating_mul(3).max(FLOOR);
+        let edge = gate.min(STEPT_Q - 1);
+        for magnitude in [edge - 1, edge, edge + 1] {
+            for offset in [magnitude, magnitude.wrapping_neg()] {
+                let mut b = bench_profile::<true, true>();
+                b.cycle();
+                for i in 1..=5 {
+                    let t = i * 16 * Q32;
+                    b.event(
+                        Selected {
+                            t4: U::from(t),
+                            ..sel(true, 0, 0)
+                        },
+                        t,
+                        4,
+                        SETTLE,
+                    );
+                }
+                assert_eq!(b.cycle().state, SYNC);
+                let t = 96 * Q32;
+                let sample = Selected {
+                    t4: U::from(t),
+                    ..sel(true, offset, jitter)
+                };
+                let obs = b.event(sample, t, 4, SETTLE);
+                assert!(obs.iter().all(|o| !o.step_en));
+                let result = *obs.last().unwrap();
+                let rejected = magnitude > gate;
+                assert_eq!(result.state, if rejected { SPIK } else { SYNC });
+                assert_eq!(result.synced, !rejected);
+                assert_eq!(
+                    b.corrected_at.get().raw() as u64,
+                    if rejected { 80 * Q32 } else { t }
+                );
+                if rejected {
+                    assert_eq!(result.trim, 0);
+                    // Repeating the spike via a different peer must not
+                    // masquerade as confirmation in the SPIK state.
+                    let replay = Selected {
+                        peer: U::from(1u8),
+                        ..sample
+                    };
+                    assert!(b
+                        .event(replay, t + Q32, 4, SETTLE)
+                        .iter()
+                        .all(|&o| o == result));
+                    assert_eq!(b.corrected_at.get().raw() as u64, 80 * Q32);
+                    let next = t + 16 * Q32;
+                    let fresh = Selected {
+                        t4: U::from(next),
+                        ..sel(true, 0, jitter)
+                    };
+                    let recovered = b.event(fresh, next, 4, SETTLE);
+                    let last = recovered.last().unwrap();
+                    assert_eq!((last.state, last.synced, last.trim), (SYNC, true, 0));
+                    assert_eq!(b.corrected_at.get().raw() as u64, next);
+                } else {
+                    assert_eq!(signed32(result.trim).signum(), (offset as i64).signum());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s11_3_slew_and_holdover_expire_at_separate_poll_boundaries() {
+    // The local servo clamps its input to exponents 4..10. With no
+    // integral on the first update the trim must fall back to exactly
+    // zero after one poll. The lock indication lasts eight polls.
+    for poll in 0..=u8::MAX {
+        let period = Q32 << poll.clamp(4, 10);
+        let start = 0u64.wrapping_sub(period / 2);
+        let offset = if poll % 2 == 0 {
+            q32(0.001)
+        } else {
+            q32(-0.001)
+        };
+        let mut b = bench_profile::<true, true>();
+        b.cycle();
+        let sample = Selected {
+            t4: U::from(start),
+            ..sel(true, offset, 0)
+        };
+        let initial = b.event(sample, start, poll, SETTLE);
+        let trim = initial.last().unwrap().trim;
+        assert_ne!(trim, 0);
+        for (age, expected, synced) in [
+            (period - 1, trim, true),
+            (period, 0, true),
+            (8 * period - 1, 0, true),
+            (8 * period, 0, false),
+            (8 * period + 1, 0, false),
+        ] {
+            b.set_now(start.wrapping_add(age));
+            b.cycle();
+            let o = b.cycle();
+            assert_eq!(
+                (o.trim, o.synced, o.step_en),
+                (expected, synced, false),
+                "poll {poll}, age {age}"
+            );
+            assert_eq!(b.corrected_at.get().raw() as u64, start);
+        }
+        let next = start.wrapping_add(9 * period);
+        let fresh = Selected {
+            t4: U::from(next),
+            ..sel(true, 0, 0)
+        };
+        let resumed = b.event(fresh, next, poll, SETTLE);
+        assert!(resumed.last().unwrap().synced);
+        assert_eq!(b.corrected_at.get().raw() as u64, next);
+    }
+}
+
+#[test]
+fn rfc5905_s11_3_panic_threshold_after_lock_is_strict_for_both_signs() {
+    // The FPGA reports PANIC and withdraws sync instead of exiting.
+    // Exercise the state machine, including the Q32 tick on either side.
+    let threshold = 1000 * Q32;
+    for magnitude in [threshold - 1, threshold, threshold + 1] {
+        for offset in [magnitude, magnitude.wrapping_neg()] {
+            let mut b = bench_profile::<true, true>();
+            b.cycle();
+            for i in 1..=5 {
+                let t = i * 16 * Q32;
+                let s = Selected {
+                    t4: U::from(t),
+                    ..sel(true, 0, 0)
+                };
+                b.event(s, t, 4, SETTLE);
+            }
+            assert_eq!(b.cycle().state, SYNC);
+            let t = 96 * Q32;
+            let s = Selected {
+                t4: U::from(t),
+                ..sel(true, offset, 0)
+            };
+            let obs = b.event(s, t, 4, SETTLE);
+            assert!(obs.iter().all(|o| !o.step_en && o.trim == 0));
+            let last = obs.last().unwrap();
+            assert_eq!(last.state, if magnitude > threshold { PANIC } else { SPIK });
+            assert!(!last.synced);
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s11_3_watch_interval_survives_era_rollover() {
+    // WATCH = 900 s. After startup this board slews a persistent large
+    // offset instead of stepping. The elapsed-time counter uses Q16 units.
+    let start = 0u64.wrapping_sub(450 * Q32);
+    for sign in [-1i64, 1] {
+        let mut b = bench_profile::<true, true>();
+        b.cycle();
+        let first = Selected {
+            t4: U::from(start),
+            ..sel(true, 0, 0)
+        };
+        b.event(first, start, 4, SETTLE);
+        for age in [16 * Q32, 900 * Q32 - (1 << 16), 900 * Q32] {
+            let now = start.wrapping_add(age);
+            let offset = (sign * Q32 as i64) as u64;
+            let s = Selected {
+                t4: U::from(now),
+                ..sel(true, offset, 0)
+            };
+            let obs = b.event(s, now, 4, SETTLE);
+            assert!(obs.iter().all(|o| !o.step_en));
+            let last = obs.last().unwrap();
+            assert_eq!(last.state, SPIK);
+            if age < 900 * Q32 {
+                assert!(obs.iter().all(|o| o.trim == 0));
+            } else {
+                assert_eq!(signed32(last.trim), sign * i64::from(MAXTRIM));
+            }
+        }
+    }
+}
+
+#[test]
 fn stept_boundary() {
     // |offset| == STEPT is slewed, STEPT + 1 is stepped (at start-up).
     for (off, stepped) in [
@@ -446,13 +818,14 @@ fn drives_the_disciplined_clock() {
     let (se_o, se_i) = signal::<Bit, DefaultClock>();
     let (st_o, st_i) = signal::<U<3>, DefaultClock>();
     let (sy_o, _sy_i) = signal::<Bit, DefaultClock>();
+    let (corrected_o, _) = signal::<U<64>, DefaultClock>();
     let (stepped_o, stepped_i) = signal::<Bit, DefaultClock>();
     let s: &'static mut Servo = Box::leak(Box::default());
     let c: &'static mut DisciplinedClock = Box::leak(Box::default());
     // The servo's time input is the clock's output.
     let time_tap = time_i.clone();
     let mut sim = Running::new(join2(
-        s.run((rx, poll_i, time_i), (trim_o, step_o, se_o, st_o, sy_o)),
+        s.run((rx, poll_i, time_i), (trim_o, step_o, se_o, st_o, sy_o, corrected_o)),
         c.run(
             (trim_i.clone(), step_i.clone(), se_i.clone()),
             (time_o, stepped_o),

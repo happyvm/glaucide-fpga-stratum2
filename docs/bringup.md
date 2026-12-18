@@ -125,13 +125,32 @@ Ce sont les hypothèses du projet que Vivado n'a jamais confrontées à la réal
 La configuration chargée en SRAM est volatile : **après toute coupure d'alimentation, il faut reprogrammer**.
 `build.tcl` ne produit pas de fichier pour la mémoire flash ; la programmation permanente n'est pas traitée ici.
 
-### Vivado Hardware Manager (méthode de référence, NON VÉRIFIÉE)
+### Vivado Hardware Manager
 
 Branchez le micro-USB de l'Arty. Dans Vivado : *Open Hardware Manager*, *Open target*, *Auto Connect*, clic
 droit sur le composant `xc7a100t_0`, *Program Device*, choisissez `out/vivado/arty_ntp.bit`, *Program*. Sous
 Linux, le câble Digilent peut demander l'installation de règles `udev` fournies avec Vivado (à vérifier
 sur votre installation). En ligne de commande, la même opération passe par un script Tcl
-(`open_hw_manager`, `connect_hw_server`, `open_hw_target`, `program_hw_devices`) : non fourni, non testé.
+(`open_hw_manager`, `connect_hw_server`, `open_hw_target`, `program_hw_devices`). Sur le banc,
+la programmation JTAG en SRAM utilise le bitstream du profil routé et vérifie le composant
+`xc7a100t` avant chargement. Pour le profil scindé, voir [le guide de débogage](bringup-debug.md)
+et le [verdict de timing par image](timing.md).
+
+Pour une image d’essai du profil français avec serveur mixte et compteurs de charge,
+générer le Verilog avec un fichier local de clés de test au format Chrony, puis lancer
+le flux scindé.
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- out/board_rtl \
+  --with-client --native32 --split-clocks --fr-upstream \
+  --cmac-server-keys=/chemin/prive/test.keys
+vivado -mode batch -source tools/vivado/bringup_debug.tcl \
+  -tclargs out/board_rtl out/board_vivado --load-test
+```
+
+Le fichier à charger après validation est `out/board_vivado/arty_ntp_load.bit`.
+Le flux écrit le verdict dans `reports/timing_hold50.rpt`. Les fichiers Verilog
+générés et le bitstream contiennent les clés de ce profil et restent locaux.
 
 ### openFPGALoader (à vérifier)
 

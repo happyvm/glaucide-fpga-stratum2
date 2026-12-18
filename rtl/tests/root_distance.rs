@@ -4,7 +4,7 @@ use txhdl::types::U;
 
 fn verify(rdl: u32, dly: u64, rds: u32, dsp: u64, jit: u64, min_disp: u64, rho: u64, phi: u64) {
     let m = MAX as u128;
-    let half = (((rdl as u128) << 16) + dly as u128).max(min_disp as u128) >> 1;
+    let half = ((((rdl as i32 as i128) << 16) + dly as i128).max(min_disp as i128) >> 1) as u128;
     let disp = ((rds as u128) << 16) + dsp as u128;
     let jitter = jit as u128 + rho as u128;
     let h = half_sat(U::from(rdl), U::from(dly), U::from(min_disp));

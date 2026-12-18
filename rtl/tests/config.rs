@@ -14,7 +14,7 @@
 //! ```
 use ntp_fpga::config::{
     eui64_global, eui64_link_local, ip6_is_valid_gateway, mac_is_unicast, solicited_node_low24,
-    Board, Config, ConfigSet, Test,
+    Board, BoardFrance, Config, ConfigSet, ServerCmac, Test,
 };
 use txhdl::comp::{signal, DefaultClock, In, Running, Unit};
 use txhdl::types::{Bit, U};
@@ -344,6 +344,31 @@ fn sample(w: &Wires) -> Vec<u128> {
         w.rate_limit.get().raw(),
     ]);
     v
+}
+
+#[test]
+fn france_wires_enable_four_distinct_ipv4_peers_with_or_without_server_cmac() {
+    fn check<C: ConfigSet + 'static>() {
+        use ntp_fpga::top::{n_enabled, peer_ref};
+        let (w, mut sim) = bench::<C>();
+        sim.cycle();
+        assert_eq!(n_enabled::<C>(), 4);
+        assert_eq!(w.local_ip4.get().raw(), 0xc0a8_00fa);
+        assert_eq!(w.gateway.get().raw(), 0xc0a8_0001);
+        assert_eq!(w.netmask.get().raw(), 0xffff_ff00);
+        assert_eq!(w.poll_log2.get().raw(), 6);
+        assert_eq!(C::CMAC_KEY_ID, 0);
+        let peers = ["82.65.124.136", "176.137.36.37", "109.190.177.203", "82.64.171.216"];
+        for (i, ip) in peers.into_iter().enumerate() {
+            let addr = u32::from(ip.parse::<std::net::Ipv4Addr>().unwrap());
+            let (wire, v6, enabled) = &w.up[i];
+            assert_eq!(wire.get().raw(), addr as u128);
+            assert!(!v6.get().to_bool() && enabled.get().to_bool());
+            assert_eq!(peer_ref::<C>(i), addr);
+        }
+    }
+    check::<BoardFrance>();
+    check::<ServerCmac<BoardFrance>>();
 }
 
 #[test]

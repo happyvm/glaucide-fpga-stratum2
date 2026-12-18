@@ -129,14 +129,11 @@
 //! (modulo 2^64) loaded every cycle, so in cycle S `t3p` holds the value
 //! computed from `time` and `tx_latency` **of cycle S − 1**. Then
 //!
-//! `T3 = max(t3p, rx_ts)` (unsigned 64-bit compare),
-//!
-//! so **T3 ≥ Receive Timestamp holds unconditionally** (unsigned). Without
-//! the clamp it would hold only under the assumption that the clock is
-//! monotone between the frame's receive stamp and S (no backward step by
-//! the servo, no wrap of the 64-bit NTP time, i.e. no era change, in
-//! between) and `tx_latency` ≥ 0; under that assumption the clamp never
-//! acts. Sampling at byte 40 (and not at L) means every stall of `reply`
+//! Map a local T2 or T3 of zero to one tick (RFC 5905 §6) before the clamp.
+//! Clamp T3 to the receive timestamp on a negative signed modular
+//! difference. Normal exchanges are shorter than half an era, so a wrap
+//! of the NTP seconds field is a forward interval. Sampling at byte 40
+//! (and not at L) means every stall of `reply`
 //! before byte 40 moves T3 with it; stalls after it, and queueing
 //! downstream, are not covered (see below).
 //!
@@ -196,12 +193,12 @@
 //! # Rate limiter (T2.4/T2.5, hardened by findings F1 and F2)
 //!
 //! **Table.** [`RL_ENTRIES`] = 4096 words (12-bit index) in block RAM
-//! (`#[ram_style("block")]`, four RAMB36E1 on 7-series). The read feeds
+//! (`#[ram_style("block")]`, 4096 x 48 bits, 192 Kib). The read feeds
 //! [`NtpServer::rlq`] on every clock; synthesis absorbs that register into
 //! the synchronous memory port. The bucket is ready well before cycle L,
 //! so this implementation adds no request or reply cycles. Read-during-write
 //! returns the old word (READ_FIRST), as in the registered RTL read.
-//! Each word is `{sec: U<16>, cnt: U<16>}`: the low 16 bits of the NTP
+//! Each word is `{sec: U<32>, cnt: U<16>}`: all 32 bits of the NTP
 //! seconds of the window it counts, and the replies counted in it. The table
 //! starts at zero (bitstream initial value) and has no reset.
 //!
@@ -226,7 +223,7 @@
 //!
 //! **Rate semantics.** In cycle L, for a *valid* request only (invalid ones,
 //! including those dropped by the source-port rule, do not touch the table),
-//! with `now` = bits 64..79 of `time` (low 16 bits of the NTP seconds) and
+//! with `now` = bits 64..95 of `time` (NTP seconds) and
 //! `lim` = `rate_limit`:
 //!
 //! * `c` = `cnt` if `sec == now`, else 0 (a new one-second window);
@@ -287,8 +284,7 @@
 //! it is not secret from whoever has the bitstream or the source; it must be
 //! chosen per deployment (`config.rs`). Window edges: fixed windows aligned
 //! on whole seconds allow up to `2 lim` replies in a sliding second that
-//! straddles a boundary. A word whose window is exactly 65536 s old is taken
-//! for the current one (only early limiting, never extra replies).
+//! straddles a boundary. Each bucket carries the full seconds field.
 //!
 //! # Source port rule (F8, server part)
 //!
@@ -323,6 +319,7 @@
 //! (`udp4_tx`'s `UdpTxReq`, the future `udp6_tx`) are the integration's.
 //! `meta4`/`meta6` are popped independently of the payload channels (in
 //! IDLE); the producer may send a `Meta` before or with its first byte.
+use crate::ntp_types::wire_timestamp;
 use crate::stream::{FrameByte, Meta};
 use txhdl::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
@@ -536,11 +533,11 @@ pub struct NtpServer {
     /// request's last byte comes at least 47 cycles after that, so in cycle L
     /// this register holds `rl[bix]`. It cuts the path
     /// `bix` -> table read -> compare -> table write into two.
-    pub rlq: Reg<U<32>>,
-    /// Rate limiter: `{sec[15:0], cnt[15:0]}` per bucket. The registered
+    pub rlq: Reg<U<48>>,
+    /// Rate limiter: `{sec[31:0], cnt[15:0]}` per bucket. The registered
     /// read through `rlq` permits block RAM; keep bitstream zero initialization.
     #[ram_style("block")]
-    pub rl: Mem<U<32>, 4096, DefaultClock>,
+    pub rl: Mem<U<48>, 4096, DefaultClock>,
     // Monitors (only read by check!/cover!; pruned in synthesis): the raw first byte of the
     // request, and whether the request in progress was accepted (reply or KoD).
     pub m_b0: Reg<U<8>>,
@@ -724,16 +721,16 @@ impl
             let leak_hit = Bit::from(rx_.slice::<24, 16>() < leak_w);
 
             // Rate limiter (cycle L).
-            let sec = now.slice::<64, 16>();
+            let sec = now.slice::<64, 32>();
             let word_rd = self.rl.read(bucket);
             let word = self.rlq.get();
-            let same = Bit::from(word.slice::<16, 16>() == sec);
+            let same = Bit::from(word.slice::<16, 32>() == sec);
             let cnt = mux(same, word.slice::<0, 16>(), U::<16>::from(0u16));
             let lim = rate_limit.get();
             let unl = Bit::from(lim == U::<16>::from(0u16));
             let allowed = unl | Bit::from(cnt < lim);
             let cnt_n = mux(allowed & !unl, cnt + U::<16>::from(1u16), cnt);
-            let word_n = (sec.zext::<32>() << 16u32) | cnt_n.zext::<32>();
+            let word_n = sec.concat::<16, 48>(cnt_n);
             // Over the limit: a leaked request is answered like an allowed
             // one but not counted (F2).
             let leaked = !allowed & leak_hit;
@@ -783,8 +780,8 @@ impl
 
             // ---------------------------------------------------- OUT
             let rx = self.m_rxts.get();
-            let t3p = self.t3p.get();
-            let t3c = mux(Bit::from(t3p < rx), rx, t3p);
+            let t3p = wire_timestamp(self.t3p.get());
+            let t3c = mux((t3p - rx).bit(63), rx, t3p);
             let t3 = mux(kod, org, t3c);
             let at40 = Bit::from(k == 40);
             let o_last = Bit::from(k == 47);
@@ -926,7 +923,7 @@ impl
             // Transmit timestamp: never before the receive timestamp (RFC 5905: T3 >= T2).
             check!(
                 !(send_o & at40 & !kod)
-                    | (Bit::from(t3 >= self.m_rxts.get())
+                    | (!(t3 - self.m_rxts.get()).bit(63)
                         & (Bit::from(t3 == t3p) | Bit::from(t3 == self.m_rxts.get()))),
                 "T3 >= T2, the sampled time or the receive stamp"
             );
@@ -1069,7 +1066,7 @@ impl
             cover!(send_o & o_last, "a reply is completed");
             cover!(done & go_n & !sync, "an unsynchronised reply is built");
             cover!(
-                send_o & at40 & Bit::from(t3p < self.m_rxts.get()) & !kod,
+                send_o & at40 & (t3p - self.m_rxts.get()).bit(63) & !kod,
                 "the receive stamp clamps T3"
             );
 
@@ -1087,7 +1084,7 @@ impl
                     m_dst: n_dst,
                     m_sport: n_sport,
                     m_esrc: n_esrc,
-                    m_rxts: n_rxts,
+                    m_rxts: wire_timestamp(n_rxts),
                     hx: key,
                     hm: h_a,
                     hacc: h_b,

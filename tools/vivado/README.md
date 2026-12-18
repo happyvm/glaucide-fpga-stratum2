@@ -1,11 +1,100 @@
 # Construction Vivado (Arty A7-100T)
 
-Script non interactif (tâche T0.5) : synthèse, placement-routage, bitstream et rapports, en flot
-« non-projet ». **Il n'a pas été exécuté** : Vivado n'est pas disponible dans l'environnement où il a été
-écrit. Seule la partie Verilog a été vérifiée (yosys : `hierarchy -check`, `proc`, `check -assert`, et
-une synthèse `synth_xilinx` sans erreur jusqu'au mappage ABC, qui ne s'exécute pas avec le yosys WebAssembly
-disponible : environ 14 900 bascules et 343 primitives de RAM distribuée `RAM64M`/`RAM32M` avant
-optimisation par Vivado, aucun nombre de LUT fiable).
+Pour le profil natif 32 bits à horloges scindées, utiliser
+[`bringup_debug.tcl`](bringup_debug.tcl). Ce flux applique 50 ps d’incertitude de hold à
+100/50/25 MHz et écrit le bitstream seulement après validation du setup et du hold.
+Les résultats et la procédure JTAG sont dans [le suivi de timing](../../docs/timing.md)
+et [le guide de mise en service](../../docs/bringup-debug.md).
+
+Si une licence locale contient plusieurs éditions de Vivado, vérifier
+quelle édition est sélectionnée au lancement. Pour ce banc, le mode batch
+a reconnu BASIC lorsque `XILINXD_LICENSE_FILE` pointait vers un fichier local
+contenant uniquement les entrées BASIC signées déjà présentes dans la licence.
+Le fichier d’origine est conservé. Les fichiers de licence restent locaux.
+
+Le script historique `build.tcl` construit le profil de base en flot non-projet.
+Il produit la synthèse, les points de contrôle de l’implémentation, le bitstream et les rapports.
+Pour comparer les ressources de profils différents, utiliser le rapport post-routage du profil
+correspondant dans [le suivi de timing](../../docs/timing.md).
+
+## Occupation des canaux
+
+Comparer les points de contrôle routés du même profil avec et sans
+`--full-selection-queues` pour isoler le coût de la deuxième place sur
+les trois liaisons `Selected`. Comparer ensuite `--full-selection-queues`
+et `--full-metadata` pour isoler la réduction de largeur. L’option
+`--stock-channels` rétablit aussi la file TxHDL d’origine.
+Le script lit les cellules placées du circuit et
+écrit `channels.csv` dans le dossier de rapports.
+
+```sh
+vivado -mode batch -source tools/vivado/report_channels.tcl \
+  -tclargs out/opt-sel-reset/vivado/post_route.dcp out/opt-sel-reset/channel-reports
+```
+
+Le comptage couvre les primitives placées directement dans les instances
+de `arty_top_txhdl_chan` et `arty_top_txhdl_chan_selected` que Vivado conserve
+après synthèse. Deux sorties
+O5 et O6 d’une LUT physique comptent pour un seul emplacement. Chaque
+slice qui héberge au moins une primitive de canal compte une fois, même
+si elle contient plusieurs canaux. Une slice partagée contient aussi de
+la logique hors des canaux. Pour mesurer la place libérée sur le FPGA,
+comparer la ligne `Slice` des rapports globaux `utilization.rpt`.
+
+## Checksum IPv4 et cookie TX
+
+Sur un profil à horloges séparées avec horodatage TX, le script suivant
+relit le point de contrôle routé sans modifier les contraintes.
+
+```sh
+vivado -mode batch -source tools/vivado/report_ipv4_tx.tcl \
+  -tclargs out/opt-ip-cookie/vivado/post_route.dcp out/opt-ip-cookie/vivado/reports
+```
+
+Les rapports `ipv4.rpt`, `cookie.rpt` et `wptr.rpt` couvrent respectivement
+les chemins de l’en-tête IPv4 vers les métadonnées, les entrées des
+registres du cookie et les sorties du pointeur d’écriture TX. Chaque
+rapport distingue les trois pires chemins de setup et les trois pires
+chemins de hold. Le journal indique aussi si un chemin direct subsiste
+entre le pointeur et le cookie.
+Le script reconnaît les deux organisations du registre de 64 bits pour
+comparer des versions dont le chemin critique global a changé.
+
+## Distribution du reset
+
+Les quatre flux de synthèse de la carte chargent
+[`reset_distribution.tcl`](reset_distribution.tcl) après la synthèse,
+avant l’écriture de `post_synth.dcp`. Le placement regroupe les charges
+des registres de reset système et réseau par région d’horloge et peut
+répliquer les pilotes dans chaque région. En mode à horloges séparées,
+il répartit aussi le registre commun `startup_hold` par région.
+Les deux propriétés sont
+décrites dans le guide AMD
+[`MAX_FANOUT_MODE`](https://docs.amd.com/r/2023.2-English/ug912-vivado-properties/MAX_FANOUT_MODE)
+et [`FORCE_MAX_FANOUT`](https://docs.amd.com/r/2022.2-English/ug912-vivado-properties/FORCE_MAX_FANOUT).
+Le compteur de démarrage, les synchroniseurs MII et le reset à 25 MHz
+conservent leurs règles. Un ancien checkpoint de synthèse contient déjà
+les répliques créées par l’ancien RTL. Pour comparer les deux stratégies,
+régénérer le RTL et refaire la synthèse.
+
+Depuis la racine du dépôt, ces commandes testent la séquence de démarrage
+avec des fronts décalés puis alignés. Remplacer `out/vivado` par le
+répertoire du routage à examiner.
+
+```sh
+iverilog -g2012 -s arty_reset_tb -o out/arty_reset.vvp \
+  rtl/hdl/arty_reset.v rtl/hdl/tests/arty_reset_tb.v
+vvp out/arty_reset.vvp
+vvp out/arty_reset.vvp +aligned
+vivado -mode batch -source tools/vivado/report_resets.tcl \
+  -tclargs out/vivado/post_route.dcp out/vivado/reports
+```
+
+Le rapport `resets.csv` indique le nombre de pilotes, la somme et le
+maximum des charges, puis les marges de setup et de hold en ns. Il compte
+les broches d’entrée des primitives. Les objectifs de placement portent
+sur des sites physiques, qui peuvent regrouper plusieurs broches.
+Les rapports `reset_*.rpt` détaillent les chemins de chaque groupe.
 
 ## Utilisation
 

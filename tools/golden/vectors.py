@@ -210,11 +210,11 @@ def write_all(outdir: str = DEFAULT_OUT) -> List[str]:
         if stale.endswith(".hex") and stale[:-4] not in sc:
             os.remove(os.path.join(outdir, stale))
     for name, (desc, cfg, rx) in sc.items():
-        with open(os.path.join(outdir, name + ".hex"), "w", newline="\n") as fh:
+        with open(os.path.join(outdir, name + ".hex"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(render(name, desc, cfg, rx))
     table = "| Fichier | Contenu |\n|---|---|\n" + "".join(
         "| `%s.hex` | %s |\n" % (n, d) for n, (d, _c, _r) in sc.items())
-    with open(os.path.join(outdir, "README.md"), "w", newline="\n") as fh:
+    with open(os.path.join(outdir, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(README % dict(seed=SEED, rid6=CONFIG.ref_id_v6.hex(), rd=CONFIG.root_delay,
                                rdisp=CONFIG.root_dispersion, rts=T_REF, t2=T_RECV, t3=T_XMIT, table=table))
     return sorted(sc)

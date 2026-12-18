@@ -27,6 +27,13 @@ impl Unit<(In<U<16>>, In<U<16>>), ()> for FoldedSumEquiv {
             DefaultClock::rising().await;
             let a = acc.get();
             let w = word.get();
+            // Independent halves cover all 2^32 possible RX accumulators,
+            // including 0xffff_ffff, unreachable by adding two words.
+            let raw = a.concat::<16, 32>(w);
+            check!(
+                super::csum::csum_ok(raw) == Bit::from(csum_fold(raw) == 0xffffu16),
+                "carry-free RX verdict equals the double fold for every accumulator"
+            );
             let plain = a.zext::<32>() + w.zext::<32>();
             check!(
                 super::csum::csum16_add(a, w) == csum_fold(plain),

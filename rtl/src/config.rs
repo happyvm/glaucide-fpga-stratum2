@@ -92,6 +92,18 @@ use std::marker::PhantomData;
 
 /// The configuration of one build: every constant the design reads.
 pub trait ConfigSet {
+    /// Use a distinct ephemeral port for each native upstream association.
+    const RANDOMIZE_UPSTREAM_PORT: bool = false;
+    /// Offer RFC 9769 interleaving in the native upstream client.
+    const UPSTREAM_XLEAVE: bool = false;
+    /// NTP symmetric authentication for the native client. Zero disables it.
+    const CMAC_KEY_ID: u32 = 0;
+    const CMAC_KEY: u128 = 0;
+    /// Key ID and AES-128 key for each upstream slot. ID zero selects plain NTP.
+    /// The legacy shared-key constants remain the default for existing profiles.
+    const UPSTREAM_CMAC: [(u32, u128); 4] = [(Self::CMAC_KEY_ID, Self::CMAC_KEY); 4];
+    /// Enable mixed plain and AES-CMAC requests on the native server.
+    const SERVER_CMAC: bool = false;
     /// Station MAC address, 48 bits, byte 0 in the top byte. Unicast.
     const LOCAL_MAC: u64;
     /// Station IPv4 address.
@@ -139,6 +151,31 @@ pub trait ConfigSet {
     /// Every deployment must set its own random value: with a shared public seed
     /// the first requests after reset have only the arrival-timing entropy.
     const ENTROPY_SEED: u64;
+}
+
+/// Keep the board and upstream configuration, with authenticated serving enabled.
+pub struct ServerCmac<C>(PhantomData<C>);
+impl<C: ConfigSet> ConfigSet for ServerCmac<C> {
+    const RANDOMIZE_UPSTREAM_PORT: bool = C::RANDOMIZE_UPSTREAM_PORT;
+    const UPSTREAM_XLEAVE: bool = C::UPSTREAM_XLEAVE;
+    const SERVER_CMAC: bool = true;
+    const CMAC_KEY_ID: u32 = C::CMAC_KEY_ID;
+    const CMAC_KEY: u128 = C::CMAC_KEY;
+    const UPSTREAM_CMAC: [(u32, u128); 4] = C::UPSTREAM_CMAC;
+    const LOCAL_MAC: u64 = C::LOCAL_MAC;
+    const LOCAL_IP4: u32 = C::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = C::GATEWAY_IP4;
+    const NETMASK4: u32 = C::NETMASK4;
+    const GATEWAY_IP6: u128 = C::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = C::LOCAL_GUA;
+    const GUA_ENABLED: bool = C::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = C::UPSTREAM;
+    const POLL_LOG2: u8 = C::POLL_LOG2;
+    const PRECISION_LOG2: i8 = C::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = C::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = C::KOD_ENABLE;
+    const RATE_SECRET: u64 = C::RATE_SECRET;
+    const ENTROPY_SEED: u64 = C::ENTROPY_SEED;
 }
 
 /// The real design (roadmap addresses, see the module header).
@@ -192,6 +229,105 @@ impl ConfigSet for BoardAconet {
     const KOD_ENABLE: bool = Board::KOD_ENABLE;
     const RATE_SECRET: u64 = Board::RATE_SECRET;
     const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
+}
+
+/// French stratum-1 sources for this individual LAN prototype. DNS and
+/// NTP replies checked on 2026-12-15. Revalidate before rebuilding for a
+/// different site. No DNS resolution is performed by the FPGA.
+#[derive(Default)]
+pub struct BoardFrance;
+impl ConfigSet for BoardFrance {
+    const RANDOMIZE_UPSTREAM_PORT: bool = true;
+    const LOCAL_MAC: u64 = BoardAconet::LOCAL_MAC;
+    const LOCAL_IP4: u32 = BoardAconet::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = BoardAconet::GATEWAY_IP4;
+    const NETMASK4: u32 = BoardAconet::NETMASK4;
+    const GATEWAY_IP6: u128 = BoardAconet::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = BoardAconet::LOCAL_GUA;
+    const GUA_ENABLED: bool = BoardAconet::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = [
+        (false, u32::from_be_bytes([82, 65, 124, 136]) as u128, true), // ntp-0-hq.rdem-systems.com
+        (false, u32::from_be_bytes([176, 137, 36, 37]) as u128, true), // ntp.maison.bitschine.fr
+        (false, u32::from_be_bytes([109, 190, 177, 203]) as u128, true), // time1.fwwhub.fr
+        (false, u32::from_be_bytes([82, 64, 171, 216]) as u128, true), // time.kuro-home.net
+    ];
+    const POLL_LOG2: u8 = BoardAconet::POLL_LOG2;
+    const PRECISION_LOG2: i8 = BoardAconet::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = BoardAconet::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = BoardAconet::KOD_ENABLE;
+    const RATE_SECRET: u64 = BoardAconet::RATE_SECRET;
+    const ENTROPY_SEED: u64 = BoardAconet::ENTROPY_SEED;
+}
+
+/// Isolated clock source for the AES-CMAC bench on the existing board LAN.
+#[derive(Default)]
+pub struct BoardChrony;
+
+const fn read_hex(input: Option<&str>, width: usize, fallback: u128) -> u128 {
+    let Some(input) = input else { return fallback };
+    let bytes = input.as_bytes();
+    assert!(bytes.len() == width, "invalid CMAC build variable length");
+    let mut value = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => panic!("invalid hexadecimal CMAC build variable"),
+        };
+        value = (value << 4) | digit as u128;
+        i += 1;
+    }
+    value
+}
+
+const fn upstream_auth(id: Option<&str>, key: Option<&str>, fallback_id: u32, fallback_key: u128) -> (u32, u128) {
+    let id = read_hex(id, 8, fallback_id as u128) as u32;
+    let key = read_hex(key, 32, if id == 0 { 0 } else { fallback_key });
+    (id, key)
+}
+
+const fn extra_upstream(address: Option<&str>) -> (bool, u128, bool) {
+    let Some(address) = address else { return (false, 0, false) };
+    let width = address.len();
+    assert!(width == 8 || width == 32, "upstream address must have 8 or 32 hexadecimal digits");
+    let value = read_hex(Some(address), width, 0);
+    assert!(value != 0, "upstream address must be non-zero");
+    (width == 32, value, true)
+}
+
+impl ConfigSet for BoardChrony {
+    const UPSTREAM_XLEAVE: bool = option_env!("GLAUCIDE_UPSTREAM_XLEAVE").is_some();
+    const CMAC_KEY_ID: u32 = read_hex(option_env!("GLAUCIDE_CMAC_ID"), 8, 30) as u32;
+    const CMAC_KEY: u128 = read_hex(option_env!("GLAUCIDE_CMAC_KEY"), 32, 0);
+    const UPSTREAM_CMAC: [(u32, u128); 4] = [
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_0"), option_env!("GLAUCIDE_CMAC_KEY_0"), Self::CMAC_KEY_ID, Self::CMAC_KEY),
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_1"), option_env!("GLAUCIDE_CMAC_KEY_1"), Self::CMAC_KEY_ID, Self::CMAC_KEY),
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_2"), option_env!("GLAUCIDE_CMAC_KEY_2"), 0, 0),
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_3"), option_env!("GLAUCIDE_CMAC_KEY_3"), 0, 0),
+    ];
+    const LOCAL_MAC: u64 = BoardAconet::LOCAL_MAC;
+    const LOCAL_IP4: u32 = BoardAconet::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = BoardAconet::GATEWAY_IP4;
+    const NETMASK4: u32 = BoardAconet::NETMASK4;
+    const GATEWAY_IP6: u128 = BoardAconet::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = BoardAconet::LOCAL_GUA;
+    const GUA_ENABLED: bool = BoardAconet::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = [
+        (false, read_hex(option_env!("GLAUCIDE_CMAC_PEER4"), 8, 0xc0a80020), true),
+        (true, read_hex(option_env!("GLAUCIDE_CMAC_PEER6"), 32, 0),
+            option_env!("GLAUCIDE_CMAC_PEER6").is_some()),
+        extra_upstream(option_env!("GLAUCIDE_UPSTREAM_ADDR2")),
+        extra_upstream(option_env!("GLAUCIDE_UPSTREAM_ADDR3")),
+    ];
+    const POLL_LOG2: u8 = 4;
+    const PRECISION_LOG2: i8 = BoardAconet::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = BoardAconet::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = BoardAconet::KOD_ENABLE;
+    const RATE_SECRET: u64 = BoardAconet::RATE_SECRET;
+    const ENTROPY_SEED: u64 = BoardAconet::ENTROPY_SEED;
 }
 
 /// The Python model (`tools/golden/vectors.py`): the addresses of the
@@ -288,7 +424,8 @@ impl<C: ConfigSet> Checks<C> {
     };
 }
 
-// The same checks, on the two sets of this file, at compile time.
+// Check the fixed configurations at compile time.
+const _: () = Checks::<BoardFrance>::OK;
 const _: () = Checks::<Board>::OK;
 // The board set only (test sets may use low limits on purpose): chrony's `iburst` polls 4 times a
 // second, so a limit under 4 drops part of the initial burst (docs/chrony-interop.md, C3).

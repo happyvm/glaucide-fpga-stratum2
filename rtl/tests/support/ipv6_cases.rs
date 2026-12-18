@@ -714,7 +714,7 @@ fn ref_rx(f: &RxFr, gua_valid: bool) -> Option<(usize, Vec<u8>)> {
     if next != 17 && next != 58 {
         return None;
     }
-    if b[7] == 0 || b[8] == 0xFF {
+    if b[8] == 0xFF {
         return None;
     }
     let dst = u128_at(b, 24);
@@ -937,7 +937,7 @@ fn rx_table() {
     cases.push(("udp from the global address, gua_valid 0", p, Some(1), false));
     // Hop limit.
     for (h, exp) in [
-        (0u8, None),
+        (0u8, Some(0)),
         (1, Some(0)),
         (2, Some(0)),
         (64, Some(0)),
@@ -1096,7 +1096,7 @@ fn rx_truncated_and_err() {
     assert!(!o.bytes[1][16].err.to_bool());
     // err on a dropped frame: nothing.
     let mut p = Pk::new(58, 8);
-    p.hop = 0;
+    p.ver = 4;
     let mut f = p.frame();
     f.err = true;
     let o = run_rx(&[f], 0, true, |_, _| true);

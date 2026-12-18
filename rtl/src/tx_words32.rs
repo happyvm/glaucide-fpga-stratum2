@@ -7,11 +7,38 @@
 //! MII unpacker and its registered output channels. SFD capture is independent
 //! of payload packing. The physical MII remains a byte interface.
 use crate::clocks::ClkTx;
-use crate::stream::Ts;
 use crate::stream32::{word_bytes, word_keep, FrameWord32};
 use txhdl::comp::{join2, mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{check, cover, lower, with, Trace};
+use txhdl::{check, cover, lower, with, Trace, Transaction, Value};
+
+/// One transaction per successful frame. The type bit travels through the
+/// same FIFO as the stamp so client nonces never alias server T2 cookies.
+#[derive(Transaction, Value, Clone, Copy, Default, Debug)]
+pub struct TxCompletion {
+    pub client: Bit,
+    /// High bit selects the authenticated partition. The low ten bits
+    /// identify the key slot or the folded destination IP of a reply.
+    pub slot: U<11>,
+    pub cookie: U<64>,
+    pub stamp: U<64>,
+}
+
+/// Hash the XOR of all 16-bit words in the destination address. Keep
+/// consecutive IPv4 hosts separate. The full IP is checked on lookup.
+#[lower]
+pub fn plain_slot(fold: U<16>, ipv6: Bit) -> U<11> {
+    let salt = mux(ipv6, U::<10>::from(0x2d5u16), U::<10>::from(0u8));
+    (fold.slice::<0, 10>() ^ fold.slice::<10, 6>().zext::<10>() ^ salt).zext::<11>()
+}
+
+#[lower]
+pub fn peer_slot(ip: U<128>, ipv6: Bit) -> U<11> {
+    let v4 = ip.slice::<0, 16>() ^ ip.slice::<16, 16>();
+    let high = ip.slice::<32, 16>() ^ ip.slice::<48, 16>() ^ ip.slice::<64, 16>()
+        ^ ip.slice::<80, 16>() ^ ip.slice::<96, 16>() ^ ip.slice::<112, 16>();
+    plain_slot(v4 ^ mux(ipv6, high, U::<16>::from(0u8)), ipv6)
+}
 
 /// Nominal latency from the SFD strobe to the capture, in ns (see the
 /// module documentation).
@@ -28,7 +55,7 @@ pub const RESOLVE_WAIT: u8 = 15;
 /// so that the tests can choose their periods and phases. The design uses
 /// [`TxPath`].
 #[derive(Trace)]
-pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, S: Clock, C: Clock>
+pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, S: Clock, C: Clock, const TAGGED: bool = false>
 {
     /// `{data[31:0], byte_count_minus_one[1:0], last}` fits a 1024x36 BRAM.
     /// One write port (`clk_sys`), one synchronous read port (`ClkTx`);
@@ -74,6 +101,29 @@ pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, 
     pub stamp: Reg<U<64>, S>,
     pub pend: Reg<Bit, S>,
     pub ack: Reg<Bit, S>,
+    /// Optional FIFO of {client flag, cache slot, request nonce or reply T2}, one per committed frame.
+    #[distributed]
+    pub cookies: Mem<U<76>, 64, S>,
+    pub cookie_wr: Reg<U<7>, S>,
+    pub cookie_rd: Reg<U<7>, S>,
+    pub cookie_head: Reg<U<76>, S>,
+    // The unaligned timestamp occupies the low half, a whole word and
+    // the high half of three consecutive beats, respectively.
+    pub cookie_hi: Reg<U<16>, S>,
+    pub cookie_mid: Reg<U<32>, S>,
+    pub cookie_lo: Reg<U<16>, S>,
+    pub word_pos: Reg<U<5>, S>,
+    pub ip4: Reg<Bit, S>,
+    pub ip6: Reg<Bit, S>,
+    pub udp: Reg<Bit, S>,
+    pub ntp_source: Reg<Bit, S>,
+    pub ntp_destination: Reg<Bit, S>,
+    pub dst_fold: Reg<U<16>, S>,
+    pub signed_reply: Reg<Bit, S>,
+    pub reply_slot: Reg<U<11>, S>,
+    pub ntp_request: Reg<Bit, S>,
+    pub ntp_reply: Reg<Bit, S>,
+    pub completed_cookie: Reg<U<76>, S>,
     // ---- ClkTx ----
     pub rptr: Reg<U<PTRS>, C>,
     pub readq: Reg<U<35>, C>,
@@ -115,8 +165,8 @@ pub type TxWords32 = TxWords32G<10, 1024, 11, DefaultClock, ClkTx>;
 /// The same logic with a 16-byte memory, for the formal proof.
 pub type TxWords32Formal = TxWords32G<4, 16, 5, DefaultClock, ClkTx>;
 
-impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock> Default
-    for TxWords32G<A, D, P, S, C>
+impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const TAGGED: bool> Default
+    for TxWords32G<A, D, P, S, C, TAGGED>
 {
     fn default() -> Self {
         TxWords32G {
@@ -144,6 +194,25 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock> Default
             stamp: Reg::default(),
             pend: Reg::default(),
             ack: Reg::default(),
+            cookies: Mem::default(),
+            cookie_wr: Reg::default(),
+            cookie_rd: Reg::default(),
+            cookie_head: Reg::default(),
+            cookie_hi: Reg::default(),
+            cookie_mid: Reg::default(),
+            cookie_lo: Reg::default(),
+            word_pos: Reg::default(),
+            ip4: Reg::default(),
+            ip6: Reg::default(),
+            udp: Reg::default(),
+            ntp_source: Reg::default(),
+            ntp_destination: Reg::default(),
+            dst_fold: Reg::default(),
+            signed_reply: Reg::default(),
+            reply_slot: Reg::default(),
+            ntp_request: Reg::default(),
+            ntp_reply: Reg::default(),
+            completed_cookie: Reg::default(),
             rptr: Reg::default(),
             readq: Reg::default(),
             read_valid: Reg::default(),
@@ -172,16 +241,16 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock> Default
 }
 
 #[lower]
-impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock>
+impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const TAGGED: bool>
     Unit<
         (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (Tx<Ts, S>, Tx<FrameWord32, C>),
-    > for TxWords32G<A, D, P, S, C>
+        (Tx<TxCompletion, S>, Tx<FrameWord32, C>),
+    > for TxWords32G<A, D, P, S, C, TAGGED>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (stamps, tx_frames): (Tx<Ts, S>, Tx<FrameWord32, C>),
+        (stamps, tx_frames): (Tx<TxCompletion, S>, Tx<FrameWord32, C>),
     ) {
         join2(
             // ---------------- clk_sys ----------------
@@ -213,25 +282,73 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock>
                         ^ (g >> 15u32);
                     let rs = self.rb.get();
                     let used = wptr - rs;
-                    let full = Bit::from(used == D);
+                    // Power-of-two rings with one wrap bit are full at
+                    // equal addresses and opposite wrap bits.
+                    let full = Bit::from((wptr ^ rs) == D);
 
                     // Input: an aborted last is taken even when full (it
                     // writes nothing).
                     let b = frames.head();
                     let bv = Bit::from(frames.peek().is_some());
                     let abort_in = b.last & b.err;
-                    let take = bv & (!full | abort_in);
+                    let tagged = Bit::from(TAGGED);
+                    let cookie_wr = self.cookie_wr.get();
+                    let cookie_rd = self.cookie_rd.get();
+                    let cookie_full = Bit::from((cookie_wr ^ cookie_rd) == 64u8);
+                    let cookie_room = !tagged | !b.last | !cookie_full;
+                    let take = bv & ((!full & cookie_room) | abort_in);
                     check!(!take | Bit::from(b.keep == 8u8) | Bit::from(b.keep == 12u8)
                         | Bit::from(b.keep == 14u8) | Bit::from(b.keep == 15u8),
                         "accepted beat has contiguous nonempty keep");
                     check!(!take | b.last | Bit::from(b.keep == 15u8),
                         "only the final beat can be partial");
                     check!(!take | !b.err | b.last, "err only accompanies last");
-                    let _ = frames.recv_if(!full | abort_in);
+                    let _ = frames.recv_if((!full & cookie_room) | abort_in);
                     let wr = take & !abort_in;
                     let commit = wr & b.last;
                     let rewind = take & abort_in;
                     let wptr1 = wptr + 1;
+
+                    // Only the locally generated fixed IPv4/IPv6 UDP header
+                    // layouts can supply a cookie. All other frames enqueue
+                    // zero so completions stay in exactly the commit order.
+                    let pos = self.word_pos.get();
+                    let ip4 = self.ip4.get();
+                    let ip6 = self.ip6.get();
+                    let cookie = self.cookie_hi.get().concat::<32,48>(self.cookie_mid.get())
+                        .concat::<16,64>(self.cookie_lo.get());
+                    // Mode 4 returns T2 (bytes 32..39). For mode 3 the
+                    // identity is the full transmit nonce (bytes 40..47).
+                    // Both start two bytes into an Ethernet word.
+                    let client = self.ntp_request.get();
+                    let first = mux(ip6, U::<5>::from(23u8), U::<5>::from(18u8))
+                        + mux(client, U::<5>::from(2u8), U::<5>::from(0u8));
+                    let cookie_hi = Bit::from(pos == first);
+                    let cookie_mid = Bit::from(pos == first + 1u8);
+                    let cookie_lo = Bit::from(pos == first + 2u8);
+                    let ntp = self.udp.get()
+                        & ((client & self.ntp_destination.get())
+                            | (self.ntp_reply.get() & self.ntp_source.get()))
+                        & Bit::from(pos > first + 2u8);
+                    // IP destination starts at byte 30 (v4) or 38 (v6).
+                    let addr_first = (ip4 & Bit::from(pos == 7u8)) | (ip6 & Bit::from(pos == 9u8));
+                    let addr_mid = ip6 & Bit::from(pos >= 10u8) & Bit::from(pos <= 12u8);
+                    let addr_end = (ip4 & Bit::from(pos == 8u8)) | (ip6 & Bit::from(pos == 13u8));
+                    let length_word = (ip4 & Bit::from(pos == 9u8)) | (ip6 & Bit::from(pos == 14u8));
+                    // A fixed 68-byte NTP reply carries the key ID at
+                    // bytes 48..51. Its low half starts on a word boundary.
+                    let id_word = (ip4 & Bit::from(pos == 23u8)) | (ip6 & Bit::from(pos == 28u8));
+                    let lo = b.data.slice::<0, 16>();
+                    let hi = b.data.slice::<16, 16>();
+                    let fold = self.dst_fold.get();
+                    let key_slot = hi.slice::<0,10>() - 1u8;
+                    let prefix = client.zext::<1>().concat::<11,12>(self.reply_slot.get());
+                    let cookie_data = mux(ntp, prefix.concat::<64,76>(cookie), U::<76>::from(0u8));
+                    let queued_cookie = if TAGGED {
+                        self.cookies.read(cookie_rd.slice::<0, 6>())
+                    } else {
+                        U::<76>::from(0u8)
+                    };
 
                     // Handshake of the committed pointer.
                     let hs_idle = Bit::from(self.ha2.get() == hreq);
@@ -241,12 +358,25 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock>
                     let sfd_e = self.sf2.get() ^ self.sf3.get();
                     let ok_e = self.ok2.get() ^ self.ok3.get();
                     let bad_e = self.bd2.get() ^ self.bd3.get();
+                    check!(full == Bit::from(used == D), "TX wrap comparison matches occupancy");
+                    check!(!tagged | Bit::from(cookie_full == Bit::from(cookie_wr - cookie_rd == 64u8)),
+                        "cookie wrap comparison matches occupancy");
+                    check!(!tagged | Bit::from(cookie_wr - cookie_rd <= 64u8),
+                        "one cookie entry per committed tagged-store frame");
+                    check!(!tagged | !(ok_e | bad_e) | Bit::from(cookie_wr != cookie_rd),
+                        "completion retires a committed cookie");
                     let now = time.get().slice::<32, 64>() - TX_STAMP_BIAS;
                     let capv = mux(sfd_e, now, self.cap.get());
                     let pend = self.pend.get();
                     let send = pend & stamps.ready();
                     if send.to_bool() {
-                        stamps.send(self.stamp.get());
+                        let tag = self.completed_cookie.get();
+                        stamps.send(TxCompletion {
+                            client: tag.bit(75),
+                            slot: tag.slice::<64,11>(),
+                            cookie: tag.slice::<0, 64>(),
+                            stamp: self.stamp.get(),
+                        });
                     }
 
                     // ---- properties (clk_sys) ----
@@ -347,7 +477,49 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock>
                             bd3: self.bd2.get(),
                         },
                         sfd_e ? cap: now,
-                        ok_e ? { pend: Bit::One, stamp: capv },
+                        tagged ? cookie_head: queued_cookie,
+                        tagged & wr & !b.last & Bit::from(pos < 29u8) ? word_pos: pos + 1u8,
+                        tagged & wr & Bit::from(pos == 3u8) ? {
+                            ip4: Bit::from(b.data.slice::<16,16>() == 0x0800u16),
+                            ip6: Bit::from(b.data.slice::<16,16>() == 0x86ddu16),
+                        },
+                        tagged & wr & Bit::from(pos == 5u8) ? udp:
+                            (ip4 & Bit::from(b.data.slice::<0,8>() == 17u8))
+                            | (ip6 & Bit::from(b.data.slice::<24,8>() == 17u8)),
+                        tagged & wr & addr_first ? dst_fold: lo,
+                        tagged & wr & addr_mid ? dst_fold: fold ^ hi ^ lo,
+                        tagged & wr & addr_end ? {
+                            ntp_source: Bit::from(lo == 123u16),
+                            reply_slot: plain_slot(fold ^ hi, ip6),
+                        },
+                        tagged & wr & length_word ? {
+                            ntp_destination: Bit::from(hi == 123u16),
+                            signed_reply: Bit::from(lo == 76u16),
+                        },
+                        tagged & wr & id_word & self.signed_reply.get() & self.ntp_reply.get() ?
+                            reply_slot: key_slot.zext::<11>() | U::<11>::from(1024u16),
+                        tagged & wr & ((ip4 & Bit::from(pos == 10u8)) | (ip6 & Bit::from(pos == 15u8))) ?
+                            {
+                                ntp_request: Bit::from(b.data.slice::<8,3>() == 3u8),
+                                ntp_reply: Bit::from(b.data.slice::<8,3>() == 4u8) & Bit::from(b.data.slice::<0,8>() != 0u8),
+                            },
+                        // A stalled beat rewrites the same slice. Only wr
+                        // advances pos, and ntp requires all three beats
+                        // before a later commit can publish this cookie.
+                        tagged & bv & cookie_hi ? cookie_hi: lo,
+                        tagged & bv & cookie_mid ? cookie_mid: b.data,
+                        tagged & bv & cookie_lo ? cookie_lo: hi,
+                        tagged & commit ? {
+                            cookies.at(cookie_wr.slice::<0,6>()): cookie_data,
+                            cookie_wr: cookie_wr + 1u8,
+                        },
+                        tagged & (commit | rewind) ? {
+                            word_pos: 0, ip4: Bit::Zero, ip6: Bit::Zero,
+                            udp: Bit::Zero, ntp_source: Bit::Zero, ntp_destination: Bit::Zero,
+                            ntp_request: Bit::Zero, ntp_reply: Bit::Zero,
+                        },
+                        tagged & (ok_e | bad_e) ? cookie_rd: cookie_rd + 1u8,
+                        ok_e ? { pend: Bit::One, stamp: capv, completed_cookie: self.cookie_head.get() },
                         send ? { pend: Bit::Zero, ack: !self.ack.get(), g_st: self.g_st.get() + 1 },
                         bad_e ? ack: !self.ack.get(),
                     });

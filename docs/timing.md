@@ -1,5 +1,1288 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Sélection et redémarrage du filtre, 18 décembre 2026
+
+Trois versions du même profil ont été routées avec Vivado 2026.1 sur
+l’Arty A7-100T. Les quatre amonts français, les 1 024 clés de banc CMAC,
+les 59 mots UART, le placement standard et les 50 ps d’incertitude
+supplémentaire en hold sont identiques.
+
+- `416155c` sert de référence, avec les métadonnées réseau réduites.
+- `1ff51bb` retire une place sur chacune des trois liaisons `Selected`
+  de 494 bits à 25 MHz. Les lecteurs gardent des registres distincts.
+  Les files du réseau et les traversées d’horloges restent inchangées.
+- `ce6cbcf` inclut aussi le correctif de redémarrage du filtre.
+  Le seul module modifié dans le Verilog entre les deux essais est
+  `arty_top_core_sync_engine_filter`.
+
+### Pourquoi une place suffit
+
+La sélection produit au plus un résultat tous les 168 cycles et le
+servo revient au repos en 61 cycles au plus. Le lecteur de l’état de
+synchronisation accepte toujours un résultat valide. Le [registre à une
+place](../rtl/hdl/arty_selected_channel.v) permet une lecture et une
+écriture simultanées et conserve le mot si le lecteur attend.
+Ces [bornes de traitement](formal-report.md#sélection-servo-et-redémarrage-du-filtre)
+sont à revérifier lors d’une modification des séquenceurs. La simulation
+Rust conserve les deux places de TxHDL.
+
+### Défaut de redémarrage reproduit
+
+Un reset à chaud peut laisser en mémoire les réponses précédentes.
+Avec le même bit de génération de l’horloge, le premier sondage sans
+réponse pouvait donc publier un amont valide avec `reach = 254`. Dans
+le banc du servo, les anciennes dates empêchaient alors la correction
+d’une seconde. Ce défaut se reproduisait aussi avec les files à deux
+places. Le [filtre](../rtl/src/clock_filter.rs) invalide désormais
+l’historique des quatre amonts par un masque de quatre bits. Le premier
+événement de chaque amont repart à vide, même en cas de perte.
+
+### Ressources et marges mesurées
+
+| Circuit complet | Référence | Sélection seule | Avec correctif | Écart final |
+|---|---:|---:|---:|---:|
+| LUT | 32 820 | 32 541 | 32 651 | −169 |
+| Bascules | 42 931 | 42 391 | 42 397 | −534 |
+| Slices occupées | 13 876 | 13 834 | 13 939 | +63 |
+| Slices libres | 1 974 | 2 016 | 1 911 | −63 |
+| BRAM / DSP | 54 / 4 | 54 / 4 | 54 / 4 | 0 / 0 |
+
+La réduction de profondeur seule libère 279 LUT, 540 bascules et
+42 slices. Le correctif ajoute 110 LUT et six bascules au total. Le
+filtre passe de 1 868 à 1 975 LUT selon le rapport hiérarchique.
+La version finale utilise moins de logique que la référence mais occupe
+**63 slices de plus**. Le regroupement des cellules change à chaque
+placement. L’occupation finale atteint **87,94 %** des 15 850 slices.
+
+Sur les trois liaisons, le rapport hiérarchique attribue 908 bascules
+à la version finale, contre 1 446 auparavant. Le gain de 538 bascules
+est inférieur aux 1 482 bits de stockage retirés du RTL, car Vivado
+éliminait déjà une partie des données inutilisées par chaque lecteur.
+
+| Ressources physiques des 126 canaux | Référence | Sélection seule | Avec correctif |
+|---|---:|---:|---:|
+| LUT | 8 645 | 8 556 | 8 556 |
+| Bascules | 21 685 | 21 147 | 21 147 |
+| Slices contenant des canaux | 6 351 | 6 304 | 6 310 |
+| Dont réservées aux canaux | 4 185 | 4 206 | 4 218 |
+| Dont partagées | 2 166 | 2 098 | 2 092 |
+
+| Domaine | Setup de référence | Setup final | Hold de référence | Hold final |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +2,727 ns | +2,635 ns | +25 ps | +27 ps |
+| Réseau, 50 MHz | +1,546 ns | +2,727 ns | +24 ps | +15 ps |
+| Synchronisation, 25 MHz | +17,539 ns | +17,304 ns | +14 ps | +16 ps |
+| Ensemble, traversées incluses | +1,546 ns | +2,635 ns | +14 ps | +8 ps |
+
+L’essai intermédiaire donne +1,282 ns en setup et +10 ps en hold.
+Sur la version finale, le chemin critique en setup va de
+`tx_path/store/ok2_reg` à la commande de capture de `stamp_reg[0]`.
+Le minimum de hold se situe entre la mémoire des échantillons à 50 MHz
+et le registre de `sync/a_chan` à 25 MHz. **Les 8 ps restants sont
+mesurés après application des 50 ps supplémentaires.** Cette marge est
+faible et devra être contrôlée à chaque nouveau routage.
+
+Sur les chemins déjà optimisés, la marge de setup atteint +4,731 ns
+pour le checksum IPv4, +4,937 ns pour le cookie TX et +2,771 ns pour
+le pointeur d’écriture TX. Le [rapport ciblé](../tools/vivado/report_ipv4_tx.tcl)
+confirme l’absence de chemin direct entre ce pointeur et le cookie.
+
+Les 66 289 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Les 2 662 points du rapport CDC sont classés sûrs.
+Les neuf avertissements DRC connus subsistent, un pour la tension de
+configuration et huit pour les registres des DSP.
+
+### Vérifications fonctionnelles et reproduction
+
+Les 1 120 tests Rust de `ntp_fpga` passent avec `--include-ignored`.
+Les 183 tests Python et les 355 tests actifs de TxHDL passent aussi. Les
+deux exemples de documentation de TxHDL marqués `ignore` échouent
+si on les force, car ils emploient `config!` et `regmap!` sans les
+importer. L’échec est reproduit sur une copie antérieure de la
+dépendance, qui reste inchangée.
+
+En simulation Rust, les trois rafales à 1 Gbit/s donnent 12 288 réponses
+sur 12 288. Les 38 mesures de débit et d’horodatage sont identiques à
+celles de `416155c`. Le T3 entrelacé reste entre +4,89 et +5,12 ns du
+SFD sous rafale ICMP, avec et sans CMAC en IPv4 et IPv6. Deux passages
+de 1 024 clients classiques et 1 024 signés donnent 4 096 réponses.
+
+Le [banc de discipline](../tools/mixed/check_selected.sh) compare les
+deux profondeurs cycle par cycle avec le filtre corrigé. Les profils
+public et français traitent chacun 432 événements, avec des pertes, des
+resets en cours de transfert et une correction d’une seconde. Sur le
+profil français, 324 résultats sont utilisables et le servo commande
+un saut. L’écart minimal entre résultats est de 168 cycles. Le banc MII
+retrouve les mêmes 3 244 demi-octets aux mêmes cycles pour les quatre
+options, puis les mêmes 1 104 demi-octets pour les sondages français
+comparés au profil TxHDL.
+
+Pour reproduire l’essai final, reprendre les
+[commandes de construction](#contrôles-et-reproduction) en remplaçant
+`out/opt-ip-cookie` par `out/opt-sel-reset`. Lancer ensuite le
+[comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
+À `1ff51bb`, `--full-selection-queues` régénère à l’octet près le RTL
+de `416155c`. À `ce6cbcf`, cette même option garde le filtre corrigé.
+Les [commandes de test](user-guide.md) utilisent le Verilog généré
+avant synthèse. Le bitstream est généré localement, sans programmation
+de la carte.
+
+## Métadonnées IPv6 et NTP, 18 décembre 2026
+
+Comparaison de `6ffd3b0` et `364866c` sur Arty A7-100T, Vivado 2026.1.
+Le profil utilise quatre amonts français, les 1 024 clés de banc du
+serveur mixte et les 59 mots de diagnostic UART. Le placement standard,
+`phys_opt_design -directive Explore` et l’incertitude supplémentaire
+de **50 ps en hold** sont identiques dans les deux essais.
+
+### Largeurs stockées
+
+Le [générateur du projet](../rtl/src/bin/top_gen/metadata.rs) réduit
+la somme des largeurs des 22 files concernées de **7 932 à 4 789 bits**
+par emplacement, soit **−39,6 %**. Sur les 134 canaux enregistrés,
+le total passe de 18 818 à 15 675 bits, soit −16,7 %. Les deux places
+de chaque file, le débit d’un mot par cycle et les signaux de contrôle
+restent identiques. TxHDL reste à `cacb2413`.
+
+| Données transportées | Canaux | Bits avant | Bits après |
+|---|---|---:|---:|
+| ICMPv6 dans le récepteur IP | `ipv6_rx.i` | 529 | 330 |
+| ICMPv6 vers le traitement des messages | `i6m` | 401 | 266 |
+| UDP IPv6 avec citation ICMPv6 | `u6m` | 529 | 393 |
+| UDP IPv6 avant lecture des ports | `open6m` | 417 | 257 |
+| NTP reçu et client IPv4 | `n4m`, `c4m` | 417 | 187 |
+| NTP reçu et client IPv6 | `n6m`, `c6m` | 417 | 284 |
+| Serveur IPv4 / IPv6 | `s4m`, `s6m` | 417 | 171 / 268 |
+| Réponses reçues des amonts | `cm` | 417 | 285 |
+| Réponses du serveur | `rm` | 353 | 195 |
+| Envoi NTP IPv4 | `q4`, `cq4`, `uq4` | 128 | 97 / 97 / 113 |
+| Envoi NTP IPv6 | `q6`, `cq6`, `uq6` | 352 | 194 / 194 / 210 |
+| Envoi IP IPv6 | `ie6r`, `ic6r`, `ut6r`, `a6r` | 336 | 194 / 194 / 194 / 195 |
+
+Une fois la destination vérifiée, un bit distingue les deux adresses
+locales IPv6. Le drapeau multicast identifie le groupe sollicité.
+Les adresses distantes et les horodatages conservent tous leurs bits.
+La voie UDP conserve les en-têtes IPv6 et de fragment à citer en cas
+de port fermé. Les longueurs restent sur 16 bits jusqu’au contrôle UDP.
+Après ce contrôle, le corps reçu mesure au plus 1 510 octets, donc
+11 bits suffisent, extensions NTP comprises. À l’émission seulement,
+un bit distingue les messages NTP de 48 et 68 octets. Les ports
+éphémères restent sur 16 bits.
+
+### Résultats après routage
+
+Le circuit complet libère **905 LUT, 1 535 bascules et 222 slices**.
+Vivado supprimait déjà une partie des bits constants en synthèse,
+d’où un gain physique plus faible que la réduction de largeur du RTL.
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 33 725 | 32 820 | −2,68 % |
+| Bascules | 44 466 | 42 931 | −3,45 % |
+| Slices occupées | 14 098 | 13 876 | −1,57 % |
+| Slices libres | 1 752 | 1 974 | +222 |
+| BRAM / DSP | 54 / 4 | 54 / 4 | 0 / 0 |
+
+Le comptage des sites physiques couvre les 126 canaux que Vivado
+conserve dans les deux versions. Le total inclut les slices partagées.
+
+| Ressources des canaux | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT physiques | 9 095 | 8 645 | −450 |
+| Bascules | 23 079 | 21 685 | −1 394 |
+| Slices contenant des canaux | 6 567 | 6 351 | −216 |
+| Dont réservées aux canaux | 4 337 | 4 185 | −152 |
+| Dont partagées | 2 230 | 2 166 | −64 |
+
+Le détail hiérarchique montre les gains les plus nets sur `ipv6_rx.i`
+et `i6m` (660 à 406 bascules chacun), ainsi que sur `ie6r` et `ic6r`
+(646 à 390 chacun). Sur `u6m`, le nombre de bascules baisse seulement
+de 772 à 768 et les LUT attribuées à l’instance montent de 252 à 439.
+Ces chiffres hiérarchiques ne mesurent pas la place libérée sur la carte.
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +2,750 ns | +2,727 ns | +30 ps | +25 ps |
+| Réseau, 50 MHz | +2,113 ns | +1,546 ns | +9 ps | +24 ps |
+| Synchronisation, 25 MHz | +17,278 ns | +17,539 ns | +22 ps | +14 ps |
+| Ensemble, traversées incluses | +2,113 ns | +1,546 ns | +9 ps | +14 ps |
+
+La marge réseau en setup baisse de **567 ps**. Le chemin limitant
+relie la BRAM du limiteur `server/rl_reg_1` à `server/cmac_a_reg[12]`.
+Le minimum de hold se trouve dans le servo à 25 MHz, de `mag_lo` à
+`ma`. Ces marges incluent déjà les 50 ps d’incertitude de hold.
+Les chemins IPv4, cookie TX et pointeur d’écriture conservent
+respectivement +5,648 ns, +5,115 ns et +2,932 ns de marge en setup.
+Il n’existe toujours aucun chemin direct du pointeur vers le cookie.
+
+Les 67 058 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Les 2 663 points du rapport CDC sont classés sûrs.
+Les neuf avertissements DRC connus subsistent, un pour la tension
+de configuration et huit pour les registres des DSP.
+
+### Vérification et reproduction
+
+Les 1 116 tests Rust et les 183 tests Python passent sans échec ni test
+ignoré. Les [preuves Yosys](formal-report.md#métadonnées-ipv6-et-ntp)
+couvrent les 22 paires d’encodage et de décodage et les 38 largeurs de
+canal. Sur le Verilog complet, le banc MII retrouve 3 244 demi-octets
+identiques aux mêmes cycles sur le profil mixte, puis 1 104 sur les
+quatre interrogations du profil français et la résolution de passerelle.
+Il vérifie au moins une écriture dans chacune des 22 files.
+
+Le modèle Rust conserve les interfaces larges. Les trois rafales à
+1 Gbit/s donnent 12 288 réponses sur 12 288 et les 38 mesures de débit
+et d’horodatage sont inchangées. Le banc xleave obtient 4 096 réponses
+pour deux passages de 1 024 clients classiques et 1 024 clients signés.
+Ces résultats portent sur la simulation. La carte conserve son image.
+
+Pour reproduire l’essai, utiliser les [commandes de construction](#contrôles-et-reproduction)
+en remplaçant `out/opt-ip-cookie` par `out/opt-meta`, puis lancer le
+[comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
+Au commit `416155c`, l’option `--full-metadata` reproduit à l’octet près
+le Verilog de référence de `6ffd3b0`. Les preuves et le banc MII se
+lancent depuis le [guide utilisateur](user-guide.md).
+
+## Canaux Arty, 18 décembre 2026
+
+Avec `54b3998`, le circuit complet libère **7 446 LUT et 938 slices**
+par rapport à `56fa9ba`. La comparaison porte sur l’Arty A7-100T sous
+Vivado 2026.1 avec les quatre amonts français, les 1 024 clés de banc
+du serveur et les 59 mots UART. Les deux nouveaux essais reprennent
+le placement standard, `phys_opt_design -directive Explore` et les
+**50 ps d’incertitude supplémentaire en hold**. La génération avec
+`--stock-channels` reproduit à l’octet près le Verilog de référence.
+
+### Choix du canal
+
+Le [générateur du projet](../rtl/src/bin/top_gen/channel.rs) reconnaît
+la définition du canal enregistré émise par TxHDL et lui substitue une
+[réalisation locale](../rtl/hdl/arty_channel.v) uniquement sur les
+profils à horloges séparées. La dépendance reste à `cacb2413`.
+
+Le canal garde deux places et peut transférer un mot par cycle. Lorsque
+le mot de tête est bloqué, il reste stable. Une fois la file pleine,
+`tx_ready` reste bas jusqu’au cycle suivant la lecture. Le registre de
+tête utilise son entrée de remise à zéro synchrone pour présenter zéro
+à vide. Cela supprime le masque de sortie sur chaque bit. La deuxième
+place peut charger les données proposées tant qu’elle est libre.
+Son bit de validité empêche d’exposer une donnée non acceptée.
+
+| Réalisation | LUT du circuit | Bascules | Slices | Setup global | Hold global |
+|---|---:|---:|---:|---:|---:|
+| TxHDL d’origine | 41 171 | 44 596 | 15 036 | +2,070 ns | +5 ps |
+| Deux banques alternées | 38 009 | 45 817 | 14 886 | +2,412 ns | +5 ps |
+| **Tête avec remise à zéro synchrone** | **33 725** | **44 466** | **14 098** | **+2,113 ns** | **+9 ps** |
+
+L’essai à deux banques alterne les écritures et sélectionne le mot
+à lire en sortie. Il donne le meilleur setup global. Le canal retenu
+libère 788 slices supplémentaires par rapport à cet essai, avec une
+meilleure marge de hold. Il occupe **53,19 % des LUT et 88,95 % des
+slices** du FPGA, contre 64,94 % et 94,86 % à l’origine. Le nombre de
+slices libres passe de 814 à 1 752. Le circuit utilise toujours 54 BRAM
+et 4 DSP.
+
+### Emplacements physiques des canaux
+
+Le [rapport de placement](../tools/vivado/README.md#occupation-des-canaux)
+compte 126 instances avec primitives placées sur les 134 instances RTL
+dans les trois versions. Un emplacement n’est compté qu’une fois, même
+s’il sert à plusieurs canaux.
+
+| Occupation des canaux | TxHDL | Deux banques | Tête avec remise à zéro |
+|---|---:|---:|---:|
+| LUT physiques | 17 630 | 15 178 | 9 095 |
+| Bascules | 23 199 | 24 453 | 23 079 |
+| Slices contenant des canaux | 8 315 | 8 798 | 6 567 |
+| Dont réservées aux canaux | 5 638 | 5 355 | 4 337 |
+| Dont partagées avec d’autres blocs | 2 677 | 3 443 | 2 230 |
+
+Les canaux utilisent 48,4 % de LUT et 21,0 % de slices en moins.
+Le gain sur le circuit complet tient compte des ressources partagées
+et du nouveau placement des autres blocs.
+
+### Timing après routage
+
+| Domaine complet | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +2,070 ns | +2,750 ns | +21 ps | +30 ps |
+| Réseau, 50 MHz | +3,221 ns | +2,113 ns | +25 ps | +9 ps |
+| Synchronisation, 25 MHz | +17,795 ns | +17,278 ns | +26 ps | +22 ps |
+| Ensemble, traversées incluses | +2,070 ns | +2,113 ns | +5 ps | +9 ps |
+
+À 100 MHz, le chemin de setup le plus long relie le pointeur de lecture
+TX à la remise à zéro de `fast_words_chan/head`. À 50 MHz, le chemin
+du calcul de T3 vers `debug_uart/events_q` perd 1,108 ns de marge et
+limite désormais le circuit. Le minimum de hold relie `tail` à `head`
+dans `n6p_chan`. Les marges de setup des chemins IPv4, cookie TX et
+pointeur d’écriture restent respectivement à +7,078 ns, +5,473 ns et
++3,005 ns. Le chemin direct de `wptr` vers le cookie reste absent.
+
+Les 69 062 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Le rapport CDC classe les 2 673 points comme
+sûrs. Les neuf avertissements DRC connus sur la tension de configuration
+et les registres des DSP subsistent. Les bitstreams restent locaux et
+la carte conserve son image précédente.
+
+### Vérification
+
+Les 1 111 tests Rust passent sans échec ni test ignoré, ainsi que les
+183 tests Python. Les cinq nouveaux tests Rust portent sur la
+substitution dans le générateur et les contrôles de la définition
+TxHDL d’origine.
+
+Les [preuves et le banc MII](formal-report.md#canaux-arty-à-deux-entrées)
+comparent les réalisations matérielles. Les 28 largeurs de canal
+passent par induction. Sur les deux circuits simulés, les quatre réponses
+NTP classiques et signées en IPv4 et IPv6 produisent 1 120 demi-octets
+identiques aux mêmes cycles de transmission.
+
+Les trois rafales à 1 Gbit/s dans le modèle Rust donnent 12 288 réponses
+sur 12 288. Le test xleave avec 1 024 clients classiques et 1 024 clients
+signés obtient 4 096 réponses en deux passages. Les 38 mesures de débit
+et d’horodatage de la simulation Rust sont identiques à la référence.
+Ces tests utilisent le modèle de canal TxHDL. La preuve d’équivalence
+et la comparaison MII portent directement sur le Verilog de la carte.
+
+Pour reproduire la construction, reprendre les commandes de la section
+suivante en remplaçant `out/opt-ip-cookie` par `out/opt-chan-clear`
+et en ajoutant `--full-metadata` à `top_gen` sur la version actuelle,
+puis lancer le [comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
+Utiliser un autre dossier et ajouter `--stock-channels` à `top_gen`
+pour la référence.
+
+## Checksum IPv4 et cookie TX, 18 décembre 2026
+
+Comparaison de `d39bc6d` et `d2dbbb2` sur Arty A7-100T avec Vivado
+2026.1. Le profil conserve les quatre amonts français, les 1 024 clés
+de banc du serveur, les 59 mots UART et la distribution du reset par
+région. Toutes les marges de hold incluent déjà les **50 ps
+d’incertitude supplémentaire** sur les trois horloges du MMCM.
+
+### Chemins visés
+
+Le [rapport ciblé](../tools/vivado/README.md#checksum-ipv4-et-cookie-tx)
+compare les mêmes familles de registres après routage. Chaque ligne
+donne le pire chemin de sa famille.
+
+| Chemin | Niveaux logiques avant → après | Délai des données avant → après | Setup avant | Setup après |
+|---|---:|---:|---:|---:|
+| En-tête IPv4 vers métadonnées, 50 MHz | 16 → 9 | 17,902 → 12,188 ns | +1,756 ns | +7,481 ns |
+| Entrées du cookie TX, 100 MHz | 10 → 2 | 7,781 → 5,208 ns | +1,826 ns | +4,408 ns |
+| Sorties du pointeur d’écriture TX, 100 MHz | 10 → 7 | 7,781 → 6,724 ns | +1,826 ns | +2,877 ns |
+
+Sur ces mêmes familles, la marge minimale de hold passe de 1 014 à
+927 ps pour IPv4, de 207 à 341 ps pour le cookie et de 199 à 150 ps
+pour le pointeur d’écriture.
+
+- En IPv4, le registre de fin des options sélectionne la somme complète
+  en parallèle des contrôles de longueur et d’adresse. Les 30 mots de
+  16 bits d’un en-tête maximal tiennent dans un accumulateur de 21 bits.
+  Le verdict de réception teste les deux moitiés complémentaires ou le
+  cas `0xffffffff` sans addition finale.
+- En TX, chaque mot valide écrit directement son champ de 16, 32 ou
+  16 bits. Un mot bloqué peut réécrire le même champ. Seul un mot accepté
+  avance la position. La validation de la trame publie le cookie complet.
+  Les deux files détectent la saturation par comparaison des adresses et
+  des bits de tour. Le chemin direct de `wptr` vers les 64 bascules du
+  cookie disparaît. Le pire chemin issu de `wptr` aboutit à `reply_slot`.
+
+### Marges et occupation de la carte
+
+| Domaine complet | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,826 ns | +2,070 ns | +32 ps | +21 ps |
+| Réseau, 50 MHz | +1,756 ns | +3,221 ns | +11 ps | +25 ps |
+| Synchronisation, 25 MHz | +16,350 ns | +17,795 ns | +37 ps | +26 ps |
+| Ensemble, traversées incluses | +1,756 ns | +2,070 ns | +8 ps | +5 ps |
+
+Le setup global est limité par la séquence de démarrage de `u_reset`
+vers une copie de `startup_hold`. À 50 MHz, le chemin limitant va de
+`server/t3p` au diagnostic `debug_uart/events_q`. Le minimum de hold
+se situe entre `stamp_tx_cross` à 100 MHz et `net_st_chan` à 50 MHz.
+La marge résiduelle de 5 ps justifie de refaire cette mesure à chaque
+nouveau placement.
+
+Un second placement avec `place_design -directive Explore` sur la même
+synthèse donne les mêmes minima globaux et la même occupation. Il atteint
++3,180 ns à 50 MHz et +17,914 ns à 25 MHz. Le placement standard est
+conservé pour sa marge réseau supérieure de 41 ps. Les deux essais
+utilisent `phys_opt_design -directive Explore`.
+
+| Ressource après routage | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT de `ipv4_rx` | 819 | 678 | −141 |
+| LUT de `tx_path/store` | 396 | 392 | −4 |
+| LUT du circuit complet | 40 241 | 41 171 | +930 |
+| Bascules | 44 567 | 44 596 | +29 |
+| Slices occupées | 14 779 | 15 036 | +257 |
+| BRAM / DSP | 54 / 4 | 54 / 4 | 0 / 0 |
+
+Les deux blocs économisent 145 LUT. La hausse sur le reste du circuit
+porte l’occupation à 64,94 % des LUT et 94,86 % des slices. Les rapports
+hiérarchiques montrent notamment des variations dans les canaux TxHDL.
+Le gain retenu porte sur la marge temporelle.
+
+### Contrôles et reproduction
+
+Les 73 627 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Les 2 671 points du rapport CDC sont classés
+sûrs. Les neuf avertissements DRC connus subsistent, un pour la tension
+de configuration et huit pour les registres des DSP. Les deux
+bitstreams sont produits localement. La carte reste sur l’image
+précédente.
+
+Les 1 106 tests Rust et les 183 tests Python passent. Les
+[preuves Yosys](formal-report.md#checksum-ipv4-et-cookie-tx-18-décembre-2026)
+portent sur le verdict de checksum et le cookie TX. Les trois rafales
+simulées à 1 Gbit/s donnent 12 288 réponses sur 12 288. Les 38 mesures
+de débit et d’horodatage sont identiques à la référence. Sous rafale
+ICMP, le T3 entrelacé reste entre +4,89 et +5,12 ns du SFD confirmé en
+IPv4 et IPv6, avec et sans CMAC. Le banc de capacité obtient 4 096
+réponses en deux passages de 1 024 clients classiques et 1 024 signés.
+
+Pour reproduire le placement standard avec le fichier local de clés de
+banc, depuis la racine du dépôt, exécuter les commandes suivantes.
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- out/opt-ip-cookie/rtl \
+  --with-client --native32 --split-clocks --fr-upstream \
+  --cmac-server-keys=out/cmac_server/bench.keys
+vivado -mode batch -source tools/vivado/bringup_debug.tcl \
+  -tclargs out/opt-ip-cookie/rtl out/opt-ip-cookie/vivado --load-test
+vivado -mode batch -source tools/vivado/report_ipv4_tx.tcl \
+  -tclargs out/opt-ip-cookie/vivado/post_route.dcp out/opt-ip-cookie/vivado/reports
+```
+
+Le Verilog généré, les points de contrôle et `arty_ntp_load.bit`
+contiennent les clés du banc et restent locaux.
+
+## Distribution du reset, 18 décembre 2026
+
+Comparaison de `8b3ed0c` et `622bd21` sur Arty A7-100T sous Vivado
+2026.1. Le profil utilise les quatre amonts français, les 1 024 clés de
+banc du serveur et les 59 mots de diagnostic UART (`--load-test`).
+Les marges de hold incluent déjà les **50 ps d’incertitude ajoutés**
+sur les trois horloges du MMCM.
+
+### Chemins issus du reset
+
+Les registres à 100 et 50 MHz sont maintenant répliqués au placement
+par région d’horloge. Le registre commun `startup_hold` est également
+réparti par région. Ses huit copies desservent au plus 22 broches
+chacune, contre 97 pour le registre unique de la référence. Le compteur
+de démarrage et le nombre de cycles avant la sortie du reset sont
+inchangés.
+
+| Origine | Pilotes avant → après | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|---:|
+| Maintien du démarrage | 1 → 8 | +1,398 ns | +3,099 ns | +205 ps | +150 ps |
+| Reset système, 100 MHz | 11 → 27 | +1,071 ns | +3,446 ns | +63 ps | +135 ps |
+| Reset réseau, 50 MHz | 63 → 72 | +3,027 ns | +5,277 ns | +99 ps | +78 ps |
+| Reset de synchronisation, 25 MHz | 19 → 19 | +23,857 ns | +17,697 ns | +205 ps | +277 ps |
+
+Le [rapport ciblé](../tools/vivado/README.md#distribution-du-reset)
+compte les charges par broche. Le maximum passe de 119 à 211 broches
+pour un registre système et de 254 à 696 pour un registre réseau.
+Le regroupement géographique améliore les délais malgré ces hausses.
+Les cibles de 64 et 128 s’appliquent aux sites physiques.
+
+### Choix du placement
+
+Les quatre essais partagent la même synthèse, la même commande
+`phys_opt_design -directive Explore` et les mêmes contraintes de timing.
+Les marges couvrent tout le circuit, traversées incluses.
+
+| Répartition testée | Setup global | Hold global | Slices |
+|---|---:|---:|---:|
+| Référence `8b3ed0c` | +1,071 ns | +5 ps | 14 694 |
+| Régions à 100 et 50 MHz, cibles 64 et 128 | +1,150 ns | +10 ps | 14 788 |
+| Même répartition, cibles 32 et 64 | +1,150 ns | +10 ps | 14 788 |
+| **Régions à 100 et 50 MHz et pour le démarrage, cibles 64 et 128** | **+1,756 ns** | **+8 ps** | **14 779** |
+| Régions uniquement pour le démarrage, cibles 64 et 128 sur les sorties | +1,082 ns | +8 ps | 14 846 |
+
+Le dernier essai atteint +4,400 et +6,896 ns sur les deux sorties de
+reset. La variante retenue maximise la marge de setup globale et
+occupe 67 slices de moins que cet essai. Les propriétés du script
+intégré ont été relues sous Vivado sur le checkpoint de synthèse.
+
+### Marges de la variante retenue
+
+| Domaine complet | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,071 ns | +1,826 ns | +26 ps | +32 ps |
+| Réseau, 50 MHz | +3,027 ns | +1,756 ns | +25 ps | +11 ps |
+| Synchronisation, 25 MHz | +19,490 ns | +16,350 ns | +33 ps | +37 ps |
+| Ensemble, traversées incluses | +1,071 ns | +1,756 ns | +5 ps | +8 ps |
+
+Le chemin limitant à 100 MHz relie le pointeur d’écriture TX au registre
+du cookie. À 50 MHz, la marge du domaine baisse de 1,271 ns sur le
+nouveau placement. Le chemin critique traverse la vérification de la
+somme de contrôle IPv4 jusqu’à l’activation de `v4m_chan`. La marge de
+hold minimale se situe entre la file d’état à 25 MHz et le réseau à
+50 MHz. Ces résultats valent pour ce routage.
+
+Le circuit utilise 40 241 LUT (−21), 44 567 bascules (+25) et
+14 779 slices (+85, soit 93,24 % d’occupation). Les 54 BRAM et 4 DSP
+restent inchangés. Vivado a routé les 73 440 connexions sans erreur,
+sans violation de timing ni extrémité interne sans contrainte. Les
+2 664 extrémités CDC sont classées sûres. Les neuf avertissements DRC
+existants concernent les tensions de configuration et les registres DSP.
+
+### Vérifications du démarrage et du protocole
+
+Le banc Icarus contrôle le cycle de libération des trois domaines avec
+des fronts alignés et décalés, une perte de verrouillage en service,
+un démarrage interrompu et les horloges MII arrêtées. Yosys produit la
+même logique de reset avant et après retrait des attributs de synthèse.
+Les 1 103 tests Rust et 183 tests Python passent. Les contrôles CMAC
+avec OpenSSL, ICMPv6 et la sélection passent également. Les huit essais
+de charge reproduisent les 38 mesures de référence. Le banc xleave
+rend 4 096 réponses pour 1 024 clients classiques et 1 024 signés,
+avec un écart maximal de 5,12 ns sur les SFD réutilisés.
+
+Les rapports du routage retenu sont dans `out/opt-reset-c/vivado/reports/`
+et les mesures ciblées dans `out/opt-reset/rpt-opt-reset-c/`.
+Le bitstream local `out/opt-reset-c/vivado/arty_ntp_load.bit` contient
+les clés de banc. Cette révision n’a pas été programmée sur la carte.
+
+## Cache xleave du serveur, 18 décembre 2026
+
+Comparaison de `19c4b24` et `c8fda46` sur Arty A7-100T
+(`xc7a100tcsg324-1`), sous Vivado 2026.1. Les deux routages utilisent
+les quatre amonts français, les 1 024 clés de banc côté serveur, le
+diagnostic UART `--load-test` et 50 ps d’incertitude supplémentaire en
+hold sur les trois horloges du MMCM.
+
+### Ressources du cache et du système
+
+| Ressource après routage | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT du serveur | 4 461 | 4 409 | −52 |
+| Bascules du serveur | 2 816 | 2 809 | −7 |
+| BRAM du serveur, équivalents de 36 Kib | 51 | 50 | −1 |
+| LUT totales | 40 305 | 40 262 (63,50 %) | −43 |
+| Bascules totales | 44 557 | 44 542 (35,13 %) | −15 |
+| Slices occupées | 14 874 | 14 694 (92,71 %) | −180 |
+| BRAM totales, équivalents de 36 Kib | 55 | 54 | −1 |
+| DSP | 4 | 4 | 0 |
+
+L’adresse de l’ensemble code déjà la partition et, pour une requête
+signée, la clé. Avec un bit de validité explicite, les deux mémoires de
+contexte passent chacune de 2 048 × 76 à 2 048 × 66 bits. Vivado utilise
+quatre RAMB36 par mémoire et libère deux RAMB18 au total. Le
+[cache à deux entrées par ensemble](server-cmac.md#mode-entrelacé-xleave)
+garde sa capacité et compare les 128 bits d’adresse, la famille IP et le
+cookie de 64 bits. Le nombre de slices dépend aussi du regroupement
+physique des cellules dans le reste du circuit.
+
+### Marges après routage du cache
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,065 ns | +1,071 ns | +53 ps | +26 ps |
+| Réseau, 50 MHz | +1,833 ns | +3,027 ns | +17 ps | +25 ps |
+| Synchronisation, 25 MHz | +16,467 ns | +19,490 ns | +29 ps | +33 ps |
+| Ensemble, traversées incluses | +0,982 ns | +1,071 ns | +15 ps | +5 ps |
+
+La comparaison des deux identités est enregistrée avant la décision.
+La confirmation TX reste prise en compte jusqu’à la dernière lecture.
+Le pire chemin issu des BRAM d’adresses passe de 21 à 12 niveaux
+logiques, avec un délai de données de 11,429 ns contre 17,420 ns.
+
+| Origine des chemins vers le réseau à 50 MHz | Setup avant | Setup après |
+|---|---:|---:|
+| BRAM des adresses IP | +1,833 ns | +8,496 ns |
+| Toutes les BRAM xleave | +1,833 ns | +4,507 ns |
+| Tous les éléments séquentiels du serveur nommés `xl_*` | +1,833 ns | +3,954 ns |
+
+Ces trois mesures proviennent des deux checkpoints `post_route.dcp`.
+Pour les reproduire, ouvrir chaque checkpoint et exécuter ce bloc Tcl.
+
+```tcl
+foreach pattern {
+    {NAME =~ */server/xl*peer_reg* && REF_NAME =~ RAMB*}
+    {NAME =~ */server/xl_* && REF_NAME =~ RAMB*}
+    {NAME =~ */server/xl_* && IS_SEQUENTIAL}
+} {
+    report_timing -from [get_cells -hierarchical -filter $pattern] \
+        -to [get_clocks clkout2_net] -max_paths 3 -delay_type max
+}
+```
+
+Le chemin limitant à 50 MHz relie maintenant une réplique de
+`reset_net_q` à l’entrée d’activation de `open6m_chan`. Le hold global
+minimal se trouve sur la lecture de la file d’échantillons du réseau
+vers la synchronisation (50 → 25 MHz). La marge résiduelle de **5 ps**
+après les 50 ps imposées mérite une vérification à chaque nouveau routage.
+
+Vivado a routé les 73 644 connexions sans erreur. Aucune extrémité
+interne sans contrainte, aucune violation de timing. Les 2 655 extrémités
+du rapport CDC sont classées sûres. Les neuf avertissements DRC restent
+identiques à la référence (un CFGBVS-1 et huit sur les registres DSP).
+
+### Vérifications du serveur
+
+- 1 103 tests Rust réussis, y compris les tests habituellement ignorés,
+  et 183 tests Python réussis. Les nouvelles régressions vérifient les
+  confirmations tardives et la consommation unique des deux entrées
+  quand la sortie est bloquée.
+- Le banc Icarus et OpenSSL vérifie les changements de clé et de famille
+  ainsi que le premier cycle après la purge de la dernière adresse.
+  Les 28 cas ICMPv6, les 473 scénarios de sélection et la preuve par
+  induction sur ses métadonnées passent également.
+- Les huit essais de charge reproduisent les 38 mesures de référence.
+  Les trois trains gigabit simulés rendent 12 288 réponses sur 12 288.
+  Sous rafale ICMP, l’écart T3–SFD en xleave reste compris entre +4,89
+  et +5,12 ns en IPv4 et IPv6, avec et sans CMAC.
+- À 100 Mbit/s simulés, le test avec `NTP_XLEAVE_CLIENTS=1024` rend
+  4 096 réponses, dont 2 048 entrelacées au second passage.
+
+Les rapports locaux sont dans `out/opt-xleave/vivado/reports/`.
+Le bitstream `out/opt-xleave/vivado/arty_ntp_load.bit` contient les clés
+de banc et reste local. Cette version n’a pas été chargée sur la carte.
+
+## UART, filtre et client NTP, 18 décembre 2026
+
+Comparaison entre `cf6bf2e` et le RTL `4140993` sous Vivado 2026.1
+sur Arty A7-100T. Les deux routages utilisent les quatre amonts français,
+la même table de 1 024 clés de banc côté serveur, le diagnostic
+`--load-test` et 50 ps d’incertitude supplémentaire de hold sur les
+trois horloges issues du MMCM.
+
+### Ressources après routage
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT totales | 40 729 | 40 305 (63,57 %) | −424 |
+| dont LUT en mémoire | 1 941 | 2 009 | +68 |
+| Bascules | 45 724 | 44 557 (35,14 %) | −1 167 |
+| Slices occupées | 14 933 | 14 874 (93,84 %) | −59 |
+| BRAM équivalentes de 36 Kib | 55 | 55 | 0 |
+| DSP | 4 | 4 | 0 |
+
+| Bloc | LUT avant | LUT après | Bascules avant | Bascules après |
+|---|---:|---:|---:|---:|
+| UART de diagnostic | 1 058 | 1 025 | 3 765 | 2 979 |
+| Filtre | 1 964 | 1 871 | 1 178 | 890 |
+| Client amont | 2 630 | 2 556 | 1 497 | 1 423 |
+
+Le rapport hiérarchique attribue aux trois blocs une réduction de
+200 LUT et 1 148 bascules. Le total inclut aussi les variations de
+placement, de réplication et de partage de logique dans le reste du
+design. Il reste 976 slices entièrement libres.
+
+### Marges après routage
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,274 ns | +1,065 ns | +22 ps | +53 ps |
+| Réseau, 50 MHz | +1,961 ns | +1,833 ns | +6 ps | +17 ps |
+| Synchronisation, 25 MHz | +16,001 ns | +16,467 ns | +35 ps | +29 ps |
+| Ensemble, traversées incluses | +1,093 ns | +0,982 ns | +6 ps | +15 ps |
+
+Le pire chemin de setup va du maintien du reset de démarrage à une
+réplique du reset de synchronisation (100 → 25 MHz). La marge de hold
+minimale est sur le passage des commandes du servo à l’horloge rapide
+(25 → 100 MHz). Au sein du domaine réseau, le setup minimal est dans le
+cache xleave du serveur et le hold minimal à l’entrée de la file des
+échantillons.
+
+Vivado a routé les 73 663 connexions, sans erreur de routage, violation
+de timing ni extrémité interne sans contrainte. Les 2 657 extrémités
+analysées par le rapport CDC sont classées sûres. Les neuf avertissements
+DRC de la référence restent présents, un pour les propriétés de tension
+de configuration et huit pour les registres de pipeline DSP.
+
+Les rapports locaux sont dans `out/opt-diagnostics/vivado/reports/`.
+Le bitstream `out/opt-diagnostics/vivado/arty_ntp_load.bit` contient
+les clés de banc. Cette révision reste à qualifier physiquement sur l’Arty.
+
+### Modifications
+
+- **UART** — Les 27 mots d’état entrent directement dans le registre
+  d’émission un cycle avant les 32 compteurs. Cela supprime une banque
+  intermédiaire de 864 bits avant optimisation par Vivado. Le débit,
+  le format et l’instant d’échantillonnage restent identiques.
+- **Filtre** — Les 32 entrées de dispersion gardent les 36 bits utiles
+  et un indicateur de dépassement. Le vieillissement ne peut pas rendre
+  éligible une dispersion déjà supérieure ou égale à 16 secondes.
+  Les huit lectures à adresse constante, nécessaires aux assertions,
+  restent dans le code de vérification. La synthèse utilise sept
+  RAM32M pour les huit dispersions vieillies et sept pour les 32 entrées.
+- **Client** — Un décodeur commun calcule le masque de sondage de l’amont
+  examiné. Le client compare l’origine par mots de 32 bits en séparant
+  le nonce du jeton xleave. Il relit le nonce enregistré pour finir le
+  paquet et calculer la signature. Les quatre nonces de 64 bits restent
+  accessibles simultanément pour identifier les confirmations TX qui
+  arrivent dans le désordre.
+
+Les douze avertissements `Synth 8-7186` de la référence disparaissent.
+La mémoire du filtre possède maintenant un seul port de lecture en
+synthèse. La table de nonces demande explicitement des registres pour
+ses lectures simultanées.
+
+### Vérifications des trois blocs
+
+Les 1 100 tests Rust passent avec
+`cargo test --release -p ntp_fpga --no-fail-fast -- --include-ignored`,
+dont le test long de dérive à ±500 ppm. Les 183 tests Python passent
+aussi. Les nouvelles régressions vérifient chaque bit de dépassement
+de dispersion sur les quatre amonts, toutes les échéances de sondage de
+16 à 131 072 secondes au tick près et le rejet d’une origine composée
+d’une moitié de nonce et d’une moitié de jeton entrelacé.
+
+Le [banc UART](bringup-debug.md#lire-le-diagnostic) compare chaque bit à
+l’historique des entrées sur les deux versions, y compris les échéances
+pendant une émission, deux émissions consécutives et un reset en cours
+de ligne. Le banc du filtre rejoue les 1 100 événements de référence.
+Sur les deux versions, l’attente maximale mesurée une fois la sortie
+disponible est de 598 cycles, sous la borne de 640 cycles.
+
+```sh
+python3 -m unittest discover tools/ntpperf
+iverilog -g2012 -s clock_filter_tb -o out/filter.vvp \
+  out/opt-diagnostics/rtl/arty_top.v rtl/hdl/tests/clock_filter_tb.sv
+vvp out/filter.vvp
+bash tools/formal/filter_client.sh out/opt-diagnostics/rtl/arty_top.v
+```
+
+Les [preuves ciblées](formal-report.md#dispersion-et-sondage-du-client-18-décembre-2026)
+portent sur la dispersion et le masque de sondage. Le
+[banc OpenSSL du client](server-cmac.md#signature-du-client-amont)
+emploie un profil de simulation distinct, avec clés publiques et
+xleave. Il vérifie en IPv4 et IPv6 le maintien du nonce pendant une
+pause de 17 cycles, le rejet des origines incorrectes et l’acceptation
+d’une extension signée avec mesure depuis le T1 confirmé.
+
+Les huit tests de charge et d’horodatage du profil scindé reproduisent
+les 38 mesures de la référence, avec 12 288 réponses pour 12 288
+requêtes à 1 Gbit/s logique. La [limite de T3 sous trafic ICMP](#horodatage-sur-le-mii-simulé-à-100-mbits)
+reste présente en mode classique. Le MII physique reste à 100 Mbit/s.
+
+## Sélection NTP et chemin IPv6, 18 décembre 2026
+
+La référence est le commit `6960346` avec quatre amonts français, les
+1 024 clés de banc, la télémétrie UART de 59 mots et les erreurs ICMPv6.
+Les deux mesures utilisent Vivado 2026.1 sur XC7A100T-1, le même fichier
+de clés, le profil `--load-test` et 50 ps d’incertitude de hold sur les
+trois horloges du MMCM. Le script produit aussi un rapport hiérarchique
+`utilization_hier.rpt` pour identifier les ressources de chaque bloc.
+
+### Changements matériels
+
+- À 25 MHz, la sélection conserve six champs par amont dans des mémoires
+  distribuées de quatre lignes. Le calcul de distance lit le candidat en
+  cours. L’émission lit le gagnant sur le même port, y compris si le
+  consommateur attend. Les bits de validité sont remis à zéro au reset.
+  Les deux lectures simultanées des décalages et de la gigue restent en
+  registres. Le calcul conserve sa borne de 545 cycles.
+- À 50 MHz, le classificateur IPv6 conserve le descripteur en tête de file
+  jusqu’au premier mot UDP et envoie directement les métadonnées au
+  validateur UDP. Pour une erreur, il réutilise les adresses de réponse
+  dans la citation du paquet. L’arbitrage avec les échos et la découverte
+  des voisins conserve la priorité jusqu’au dernier mot accepté. Les
+  requêtes NTP restent indépendantes de cette émission.
+
+### Résultats après placement-routage
+
+| Ressource | Référence `6960346` | RTL `25423e7` | Écart |
+|---|---:|---:|---:|
+| LUT totales | 41 359 | 40 729 (64,24 %) | −630 |
+| dont LUT en mémoire | 1 749 | 1 941 | +192 |
+| Bascules | 48 367 | 45 724 (36,06 %) | −2 643 |
+| Slices occupées | 15 203 | 14 933 (94,21 %) | −270 |
+| BRAM équivalentes de 36 Kib | 55 | 55 | 0 |
+| DSP | 4 | 4 | 0 |
+
+Le bloc de sélection passe de 4 005 à 3 420 LUT et de 3 328 à
+2 180 bascules. Vivado y place les six mémoires dans 192 LUT. Les
+chiffres globaux incluent aussi les changements de répartition de la
+logique entre les modules après optimisation. Il reste 917 slices
+entièrement libres, en plus de la capacité disponible dans les slices
+partiellement occupées.
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,275 ns | +1,274 ns | +28 ps | +22 ps |
+| Réseau, 50 MHz | +2,368 ns | +1,961 ns | +20 ps | +6 ps |
+| Synchronisation, 25 MHz | +13,930 ns | +16,001 ns | +33 ps | +35 ps |
+| Ensemble, traversées incluses | +1,198 ns | +1,093 ns | +18 ps | +6 ps |
+
+Les marges de hold sont mesurées après application de l’incertitude de
+50 ps. Le chemin de setup le plus serré relie le maintien du reset au
+démarrage à une réplique du reset réseau. Celui de hold relie deux
+bascules du registre à décalage `debug_uart/remaining`. Un changement
+de l’instrumentation demande donc de revérifier ce chemin.
+
+Les 75 285 nets à router sont entièrement routés. La somme des
+violations de setup et de hold est nulle. Aucune extrémité interne
+n’est sans contrainte. Les 2 668 extrémités analysées par le rapport
+CDC sont classées sûres, y compris les quatre groupes MII signalés
+pour absence d’horloge primaire commune. Les neuf avertissements DRC
+sont identiques à la référence, avec un avertissement de configuration
+de la tension et huit sur les registres de pipeline des DSP.
+
+Vivado a généré `out/opt-network/vivado/arty_ntp_load.bit` et les
+rapports dans `out/opt-network/vivado/reports/`. Cette image de banc
+avec clés locales reste à qualifier sur carte.
+
+### Vérifications reproductibles
+
+La suite Rust réussit ses 1 097 tests, y compris celui de dérive à
+±500 ppm, avec `cargo test --release -p ntp_fpga -- --include-ignored`.
+Les 182 tests Python du client, du réseau et des outils de charge et
+de diagnostic réussissent également.
+
+Le banc Icarus rejoue les 1 994 événements de 473 scénarios sur le
+Verilog généré du profil scindé. Il conserve les mémoires entre les
+resets et bloque la sortie au-delà de 545 cycles une fois sur sept.
+La référence et le candidat produisent tous les résultats attendus.
+La [preuve par induction](formal-report.md#sélection-des-quatre-amonts-18-décembre-2026)
+vérifie la conservation et la lecture des métadonnées des quatre amonts.
+Le [banc OpenSSL](server-cmac.md#latence) vérifie séparément le démarrage
+à froid et la réutilisation du SFD après la purge du cache xleave.
+Le banc ICMPv6 compare chaque mot de 28 réponses avec le modèle Python.
+Il couvre les deux côtés de la limite de citation de 1 280 octets, en
+comptant les en-têtes, avec et sans fragment atomique. Il impose des
+pauses en réception, une trame de contrôle concurrente et une sortie
+disponible trois cycles sur sept.
+
+```sh
+iverilog -g2012 -s selection_tb -o out/selection.vvp \
+  out/opt-network/rtl/arty_top.v rtl/hdl/tests/selection_tb.sv
+vvp out/selection.vvp
+python3 -m tools.mixed.check_icmp6_unreachable out/opt-network/rtl/arty_top.v
+NATIVE32_STRESS_PACKETS=4096 cargo test --release -p ntp_fpga --test top_split32 -- \
+  --nocapture gigabit_offered_load gigabit_icmp6_error_echo_and_nd \
+  server_cmac_latency_at_mii server_t3_error_during_mixed_icmp \
+  server_xleave_uses_confirmed client_t1_uses_confirmed_sfd_during_icmp_bursts
+```
+
+Le débit logique offert de 1 Gbit/s donne 4 096 réponses sur 4 096
+requêtes classiques dans chacune des trois rafales IPv4, IPv6 et mixtes.
+La durée entre le premier et le dernier SFD de sortie atteint la valeur
+idéale en IPv4 et IPv6, et la dépasse de 280 ns sur toute la rafale mixte.
+Ces simulations utilisent un modèle de source et de puits à 1 Gbit/s.
+Le port MII de l’Arty reste à 100 Mbit/s.
+
+### Horodatage sur le MII simulé à 100 Mbit/s
+
+Les trois bancs de latence CMAC, de rafales ICMP et de xleave donnent
+les mêmes mesures sur `6960346` et `25423e7`. Sans extension et sans
+concurrence, la signature ajoute 6,60 à 6,64 µs entre les SFD de
+réception et d’émission. L’écart absolu entre T3 et le SFD reste sous
+20,03 ns pour les phases testées.
+
+| Rafale ICMP | T3 classique moins SFD courant, 8 réponses par ligne | T3 xleave moins SFD précédent confirmé |
+|---|---:|---:|
+| IPv4 classique | −125,31 à −112,98 µs | +4,89 ns |
+| IPv4 AES-CMAC | −118,51 à −106,34 µs | +4,89 ns |
+| IPv6 classique | −123,27 à −111,27 µs | +4,89 à +5,12 ns |
+| IPv6 AES-CMAC | −240,15 à −116,46 µs | +4,89 à +5,12 ns |
+
+Une trame déjà en cours d’émission peut retarder le départ d’une
+réponse dont le T3 classique est déjà écrit. Le mode entrelacé utilise
+le départ confirmé de l’échange précédent. Côté client, l’écart du T1
+confirmé est compris entre +4,89 et +5,12 ns dans les rafales testées.
+Ces valeurs excluent le délai du PHY.
+
+## ICMPv6 Port Unreachable, 18 décembre 2026
+
+Le profil français à quatre amonts avec 1 024 clés de banc, extensions
+AES-CMAC et diagnostic UART par association a été routé avec la réponse
+ICMPv6 aux ports UDP fermés. Vivado 2026.1 applique 50 ps d’incertitude
+de hold sur les trois horloges.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,275 ns | +28 ps |
+| Réseau, 50 MHz | +2,368 ns | +20 ps |
+| Synchronisation, 25 MHz | +13,930 ns | +33 ps |
+| Ensemble du design, traversées incluses | +1,198 ns | +18 ps |
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 39 468 | 41 359 (65,24 %) | +1 891 |
+| Bascules | 45 138 | 48 367 | +3 229 |
+| BRAM équivalentes de 36 Kib | 54,5 | 55 | +0,5 |
+| DSP | 4 | 4 | 0 |
+
+Les 78 097 nets sont intégralement routés. La mémoire de citation de
+512 mots de 32 bits occupe une RAMB18. Le rapport CDC ne relève aucun
+endpoint analysé dangereux ou inconnu. Le chemin NTP n’attend pas
+l’émetteur des erreurs ICMPv6, qui possède son propre arbitre.
+
+La suite Rust compte 1 093 tests réussis, aucun échec et un test ignoré
+par défaut. Le test long de dérive à ±500 ppm a été exécuté séparément
+et réussit également. Les deux cœurs natifs vérifient les citations
+complètes et tronquées, les fragments atomiques, les checksums et la
+limitation des erreurs. Le test de sondage NTP sur un port erroné vérifie
+que la réponse ICMPv6 conserve le sondage ouvert. Le bitstream est
+généré. Le nouveau profil reste à vérifier physiquement sur l’Arty.
+Rapports locaux dans `out/icmp6-unreachable/vivado/reports/`.
+
+
+
+## Diagnostic par association, 18 décembre 2026
+
+Le profil français à quatre amonts, 1 024 clés de banc et extensions
+AES-CMAC (RTL du commit `343bee0`) a été routé avec la télémétrie
+étendue à 59 mots UART. Vivado 2026.1 applique les mêmes 50 ps
+d’incertitude de hold que pour l’image précédente.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,765 ns | +23 ps |
+| Réseau, 50 MHz | +2,153 ns | +27 ps |
+| Synchronisation, 25 MHz | +16,540 ns | +23 ps |
+| Ensemble du design, traversées incluses | +1,096 ns | +10 ps |
+
+Le design utilise 39 468 LUT (62,25 %), 45 138 bascules, 54,5 tuiles
+BRAM et 4 DSP. L’écart par rapport au profil précédent est de +441 LUT
+et +1 102 bascules, dont le registre de sérialisation élargi.
+Les 73 683 connexions sont intégralement routées. Aucun endpoint CDC
+analysé n’est classé dangereux ou inconnu. Le bitstream a été généré.
+
+Les sept tests du décodeur UART et du moniteur HDL sont réussis sous
+Icarus, ainsi que les 110 tests Python du client NTP. Le collecteur
+HTTP a été vérifié avec un flux simulé de 59 mots et avec le port série
+physique de l’image de référence (44 mots). Les métriques spécifiques
+aux associations restent à vérifier sur la carte après chargement du
+nouveau profil. Rapports locaux dans `out/peer-diagnostics/vivado/reports/`.
+
+
+
+## Image française et charge avec extensions signées, 18 décembre 2026
+
+Le commit `343bee0` a été généré avec les quatre amonts français, les
+1 024 clés de banc et les compteurs UART. Vivado 2026.1 a routé l’Arty A7-100T
+avec les 50 ps d’incertitude de hold, puis le bitstream a été chargé par JTAG.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,251 ns | +22 ps |
+| Réseau, 50 MHz | +2,674 ns | +16 ps |
+| Synchronisation, 25 MHz | +15,898 ns | +20 ps |
+| Ensemble du design, traversées incluses | +1,251 ns | +9 ps |
+
+Le design utilise 39 027 LUT (61,56 %), 44 036 bascules, 54,5 tuiles
+BRAM et 4 DSP. Les 72 011 nets sont intégralement routés, sans erreur.
+Le rapport CDC ne relève aucun endpoint analysé dangereux ou inconnu.
+
+La carte a retrouvé la strate 2. Avant et après la charge, les échanges
+classiques et xleave sont validés avec les clés 1 et 1 024, des extensions
+de 16, 20, 24 et 28 octets, des chaînes de champs et des paquets IP de
+1 500 octets. Les tags modifiés, mauvais identifiants, troncatures,
+longueurs incohérentes et MAC limité à l’en-tête sont rejetés dans les
+deux familles. Une requête intacte réussit ensuite.
+
+La campagne charge utilise quatre groupes de taille identique (clair IPv4,
+AES-CMAC IPv4 avec extensions, clair IPv6, AES-CMAC IPv6 avec extensions).
+Le débit est calculé avec FCS, préambule et IFG, soit 145 octets en moyenne
+par trame. Les paquets signés portent un champ de 16, 20, 24 ou 28 octets.
+
+| Clients | Débit réel (Mbit/s) | Requêtes | Réponses | KoD RATE |
+|---:|---:|---:|---:|---:|
+| 1 024 | 4,64 | 4 096 | 4 096 | 0 |
+| 16 384 | 34,76 | 65 536 | 65 536 | 2 806 |
+| 16 384 | 69,42 | 65 536 | 65 536 | 7 833 |
+| 16 384 | 96,91 | 131 072 | 131 072 | 47 875 |
+| 16 384 | 96,82 | 131 072 | 131 072 | 56 493 |
+| 16 384 | 96,81 | 983 040 | 983 040 | 532 002 |
+| 16 384 | 99,14 | 983 040 | 983 040 | 552 931 |
+
+Au total, 2 363 392 requêtes reçoivent une réponse, dont 1 181 696
+réponses authentifiées dont le tag a été vérifié sur l’hôte. Le serveur
+émet 1 163 452 réponses horaires et 1 199 940 KoD RATE. Aucun paquet
+perdu, doublon, tag invalide, réponse désynchronisée ou abandon de
+capture n’a été observé. Les compteurs UART ne signalent aucune erreur
+FCS ni underrun MII. L’essai maximal de 99,14 Mbit/s dure 11,50 s.
+Les extensions à la MTU sont vérifiées par sondages individuels.
+
+Pendant les cinq premiers paliers, les 86 sondages signés xleave qui
+aboutissent à une mesure présentent un écart T3 annoncé/T3 SFD corrigé
+compris entre −5,13 et +15,37 ns. Les échantillons RATE ne produisent
+pas de mesure. Cette observation repose sur le SFD confirmé par xleave.
+
+Journaux locaux : `out/343bee0-arty/` (rapport Vivado, programmation,
+`extensions.log`, `extensions-post-load.log`, `summary.csv`,
+`stages.log`, `stages-long.log`, `uart.log` et `t3-sfd.csv`).
+
+
+## Extensions authentifiées AES-CMAC côté serveur, 18 décembre 2026
+
+Vivado 2026.1 a routé le même profil Arty A7-100T à quatre amonts que
+la mesure précédente, avec deux amonts signés et deux classiques, xleave,
+1 024 clés de banc côté serveur et les compteurs UART. Les marges intègrent
+50 ps d’incertitude de hold.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +0,912 ns | +23 ps |
+| Réseau, 50 MHz | +1,858 ns | +14 ps |
+| Synchronisation, 25 MHz | +16,743 ns | +32 ps |
+| Ensemble du design, traversées incluses | +0,912 ns | +14 ps |
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 42 676 | 42 343 (66,79 %) | −333 |
+| Bascules | 46 281 | 46 502 | +221 |
+| BRAM équivalentes de 36 Kib | 54,5 | 56,5 | +2 |
+| DSP | 4 | 4 | 0 |
+
+Les 77 975 nets sont intégralement routés. La nouvelle mémoire de blocs
+CMAC représente deux BRAM36. Le rapport CDC classe les chemins analysés
+comme sûrs. Les écarts de LUT incluent les effets de synthèse et de placement.
+Les 1 089 tests Rust réussissent, trois restent ignorés, et les bancs MII
+valident le CMAC des extensions jusqu’à la MTU, le rejet avant limitation,
+la coexistence avec les requêtes courtes et le rejeu xleave. Le débit sous
+charge sur carte reste à mesurer pour ce profil.
+
+## AES-CMAC par association amont, 18 décembre 2026
+
+Vivado 2026.1 a routé un profil Arty A7-100T à quatre amonts :
+deux signés avec des clés distinctes et deux classiques (IPv4 et IPv6),
+avec xleave, les secondes intercalaires, 1 024 clés de banc côté serveur
+et les compteurs UART. Les marges incluent les 50 ps d’incertitude de hold.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +0,778 ns | +40 ps |
+| Réseau, 50 MHz | +1,791 ns | +18 ps |
+| Synchronisation, 25 MHz | +16,963 ns | +31 ps |
+| Ensemble du design, traversées incluses | +0,778 ns | +8 ps |
+
+Le design utilise 42 676 LUT (67,31 %), 46 281 bascules (36,50 %),
+54,5 tuiles BRAM (40,37 %) et 4 DSP. Les 78 579 nets sont intégralement
+routés. Le bitstream de banc a été généré avec des adresses et des clés
+de test. La suite Rust compte 1 089 tests réussis, aucun échec et trois
+scénarios ignorés. La validation physique de ce profil reste à effectuer.
+
+## Secondes intercalaires, 18 décembre 2026
+
+Vivado 2026.1 a routé le profil Arty A7-100T aux quatre amonts
+français avec les compteurs de charge et les 1 024 clés de banc.
+Les marges incluent 50 ps d’incertitude de hold sur les trois
+horloges MMCM.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,266 ns | +17 ps |
+| Réseau, 50 MHz | +2,164 ns | +24 ps |
+| Synchronisation, 25 MHz | +13,893 ns | +26 ps |
+| Ensemble du design, traversées incluses | +1,203 ns | +10 ps |
+
+Le design utilise 39 298 LUT (61,98 %), 52,5 tuiles BRAM et 4 DSP.
+Les 72 419 nets sont intégralement routés. La simulation du chemin
+de correction 25/100 MHz observe un saut de −1 s après 349 ns pour
+LI 1 et de +1 s après 329 ns pour LI 2. La mesure physique du délai
+et la reprise après une coupure d’alimentation à la frontière restent
+à qualifier.
+
+## Extensions AES-CMAC côté client amont, 17 décembre 2026
+
+Vivado 2026.1 a routé le profil Arty A7-100T avec authentification du
+client amont en IPv4 et IPv6, UART de diagnostic et 1 024 clés de test
+côté serveur. Le script applique 50 ps d’incertitude de hold sur chacune
+des trois horloges MMCM avant le placement.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,495 ns | +39 ps |
+| Réseau, 50 MHz | +2,104 ns | +28 ps |
+| Synchronisation, 25 MHz | +16,726 ns | +20 ps |
+| Ensemble du design, traversées incluses | +1,090 ns | +10 ps |
+
+Le design utilise 39 565 LUT (62,41 %), 54,5 tuiles BRAM (40,37 %) et
+4 DSP. Le tampon des blocs reçus par le client occupe deux RAMB36.
+Vivado a routé les 72 735 nets sans erreur.
+
+## Date de référence et rafale ICMP, 16 décembre 2026
+
+Vivado 2026.1 a routé deux générations TxHDL pour l'Arty A7-100T. La référence utilise le profil français avec 1 024 clés synthétiques et sans UART. L'image de carte reprend les 1 024 clés du banc et les compteurs UART `--load-test`. Les deux mesures intègrent 50 ps d'incertitude de hold sur les trois horloges MMCM.
+
+| Chemins après routage | Référence setup / hold | Image de carte setup / hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,323 ns / +50 ps | +1,491 ns / +27 ps |
+| Réseau, 50 MHz | +2,777 ns / +51 ps | +3,066 ns / +18 ps |
+| Synchronisation, 25 MHz | +15,151 ns / +52 ps | +19,806 ns / +35 ps |
+| Ensemble du design, traversées incluses | **+1,323 ns / +50 ps** | **+1,070 ns / +9 ps** |
+
+L'image de carte utilise 37 767 LUT, 43 028 bascules, 52,5 blocs RAM de 36 Kib équivalents et 4 DSP. Les 70 965 connexions sont routées sans erreur. Aucun point interne ne reste sans contrainte. Les avertissements DRC concernent la configuration de tension et les étages de pipeline DSP. Les rapports CDC ne relèvent aucune traversée classée dangereuse ou inconnue. La différence de profil et de clés entre les images intervient aussi dans les résultats de routage.
+
+La FIFO RX du cœur à horloges séparées passe de 512 à 2 048 mots. Sur la rafale comprise dans l'audit, les 12 pings valides et les 12 requêtes NTP reçoivent une réponse en simulation. Le pic atteint 1 762 mots, les 16 crédits RX sont récupérés et l'écart maximal entre l'espacement des T2 et celui des trames vaut 6,07 ns. Le chemin ICMP à un octet par cycle fixe toujours le débit soutenu.
+
+### Coût du changement de profondeur RX
+
+Sur le profil à quatre amonts, avec 1 024 clés de banc et les compteurs UART dans les deux images, la comparaison des points de contrôle routés `boot_fix` et `vivado_board_20261216` donne les valeurs suivantes.
+
+| Ressource | Avant | Après | Écart global |
+|---|---:|---:|---:|
+| LUT | 37 793 | 37 767 | −26 |
+| Bascules | 42 625 | 43 028 | +403 |
+| BRAM équivalentes de 36 Kib | 51 | 52,5 | +1,5 |
+| DSP | 4 | 4 | 0 |
+
+L'extraction Vivado de la hiérarchie routée `u_top/core/rx_path/data` donne 37 → 28 LUT, 79 → 108 bascules et 1 → 2,5 BRAM équivalentes de 36 Kib. Le surcoût de 1,5 BRAM équivalente représente 1,11 point d'occupation du FPGA et correspond à tout l'écart de BRAM relevé au niveau de la carte. La rafale occupe 1 762 des 2 048 mots. Les écarts globaux de LUT et de bascules incluent les autres modifications RTL ainsi que les effets du placement.
+
+L'image a été chargée en mémoire volatile par JTAG sur l'Arty. Le serveur a retrouvé la strate 2 avec LI 0 et le RefID `82.65.124.136`. Les douze échanges NTP de contrôle passent en IPv4 et IPv6, dont six en mode entrelacé. Ils couvrent le profil en clair et les clés de banc 1 et 1 024. La carte a répondu aux huit pings de contrôle et a émis cinq trames de télémétrie UART valides. La suite Rust compte 1 315 tests réussis, test long inclus. Les 165 tests référencés par RFC passent.
+
+## Acquisition accélérée et démarrage de `xleave`, 15 décembre 2026
+
+Mesure après routage sur Arty A7-100T avec Vivado 2026.1, le profil
+français à quatre amonts, 1 024 clés de banc et les compteurs UART
+`--load-test`. Les marges intègrent 50 ps d’incertitude de hold ajoutés
+sur les trois horloges du MMCM.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,305 ns | +41 ps |
+| Réseau, 50 MHz | +2,856 ns | +21 ps |
+| Synchronisation, 25 MHz | +16,679 ns | +35 ps |
+| Ensemble du design, traversées incluses | **+1,026 ns** | **+20 ps** |
+
+Les 122 174 points contrôlés respectent les contraintes. Les 70 137
+connexions sont routées sans erreur. Aucun point interne ne reste sans
+contrainte. La marge de setup minimale se situe entre le registre de reset
+à 100 MHz et sa réplique à 25 MHz. Les marges de hold les plus faibles
+concernent les échantillons de 50 vers 25 MHz et les mots reçus de
+100 vers 50 MHz. Ces marges restent propres à ce placement.
+
+| Ressource | Avant (`9248664`) | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 37 803 | 37 793 | −10 |
+| Bascules | 42 623 | 42 625 | +2 |
+| Blocs RAM de 36 Kib équivalents | 51 | 51 | 0 |
+| DSP | 4 | 4 | 0 |
+| Slices | 14 182 | 14 475 | +293 |
+
+Vivado classe les 66 points de traversée MII comme sûrs. Les neuf
+avertissements DRC persistent, huit sur les registres de pipeline DSP
+et un sur les propriétés de tension de configuration.
+
+## Quatre amonts français, 15 décembre 2026
+
+Vivado 2026.1 a routé le [profil français du banc](bringup-debug.md#quatre-sources-françaises-de-stratum-1)
+sur l'Arty A7-100T. Le serveur mixte utilise les mêmes 1 024 clés de test,
+le même cache `xleave` et les mêmes compteurs UART que le profil ACOnet
+de `078dfdf`. Les résultats incluent les 50 ps d'incertitude de hold du MMCM.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +0,943 ns | +9 ps |
+| Réseau, 50 MHz | +1,921 ns | +27 ps |
+| Synchronisation, 25 MHz | +15,256 ns | +21 ps |
+| Ensemble du design, traversées incluses | **+0,943 ns** | **+9 ps** |
+
+Les 122 165 points contrôlés respectent les contraintes. Les 70 278
+connexions sont routées et aucun point interne ne reste sans contrainte.
+Le reset à 100 MHz limite le setup. La marge de hold la plus faible
+se situe entre `tail_reg[78]` et `head_reg[78]` de `time_network/a_chan`.
+Il reste peu de marge pour un autre placement. Vérifier de nouveau le
+timing après toute régénération, notamment avec un autre jeu de clés.
+
+| Ressource | ACOnet | Quatre amonts | Écart |
+|---|---:|---:|---:|
+| LUT | 37 723 | 37 803 | +80 |
+| Bascules | 42 548 | 42 623 | +75 |
+| Blocs RAM de 36 Kib équivalents | 51 | 51 | 0 |
+| DSP | 4 | 4 | 0 |
+| Slices | 14 439 | 14 182 | −257 |
+
+Vivado classe les 66 points de traversée MII comme sûrs. Les neuf
+avertissements DRC restent les mêmes, huit pour les étages de pipeline
+des DSP et un pour la tension de configuration.
+
+## Cache entrelacé et télémétrie de charge, 15 décembre 2026
+
+Vivado 2026.1 a routé le profil de charge sur l’Arty A7-100T
+(`xc7a100tcsg324-1`). Il inclut l’amont ACOnet sans CMAC, le serveur
+mixte avec 1 024 clés de test, la ROM de sous-clés, les deux partitions
+du cache `xleave` et les [mesures UART](bringup-debug.md). Les marges
+incluent les 50 ps d’incertitude de hold imposées au MMCM.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,734 ns | +56 ps |
+| Réseau, 50 MHz | +3,598 ns | +52 ps |
+| Synchronisation, 25 MHz | +15,678 ns | +50 ps |
+| Ensemble du design, traversées incluses | **+1,287 ns** | **+50 ps** |
+
+Le chemin de setup le plus contraint distribue le reset de 100 à 25 MHz.
+Les 121 974 points contrôlés respectent les contraintes et les 70 150
+connexions sont routées. Aucun point interne ne reste sans contrainte.
+Les 63 points entre MII et horodatage et les trois points ajoutés par
+les compteurs MII vers le réseau sont classés sûrs. Les neuf avertissements
+DRC concernent toujours les DSP (8) et la tension de configuration (1).
+
+| Ressource | Débogage `72de3a6` | Nouveau profil de charge | Occupation |
+|---|---:|---:|---:|
+| LUT | 36 728 | 37 723 | 59,50 % |
+| Bascules | 40 318 | 42 548 | 33,56 % |
+| Blocs RAM de 36 Kib équivalents | 17 | 51 | 37,78 % |
+| DSP | 4 | 4 | 1,67 % |
+| Slices | 13 720 | 14 439 | 91,10 % |
+
+Les écarts incluent l’instrumentation de charge supplémentaire. La densité
+des slices laisse moins de liberté au placement que le taux de LUT seul
+pourrait le suggérer. Les prochaines optimisations de surface devront
+comparer des profils à instrumentation identique.
+
+Pour reproduire ce placement, utiliser un fichier de 1 024 clés de test
+distinctes au [format Chrony](server-cmac.md). Les fichiers générés
+contiennent les clés et leurs sous-clés.
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- out/mixed_rtl \
+  --with-client --native32 --split-clocks --aconet-upstream \
+  --cmac-server-keys=/chemin/prive/client.keys
+vivado -mode batch -source tools/vivado/bringup_debug.tcl \
+  -tclargs out/mixed_rtl out/mixed_load --load-test
+```
+
+## T1 confirmé et passage d’ère, 15 décembre 2026
+
+Vivado 2026.1 a routé le profil de débogage Arty A7-100T
+(`xc7a100tcsg324-1`) avec le [serveur mixte](server-cmac.md), 1 024 clés
+de test, `xleave` et un amont ACOnet sans CMAC. Le script
+[`bringup_debug.tcl`](../tools/vivado/bringup_debug.tcl) impose 50 ps
+d’incertitude de hold sur les trois horloges internes. Les marges
+ci-dessous incluent cette incertitude.
+
+| Chemins après routage | Setup minimal | Hold minimal |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,613 ns | +11 ps |
+| Réseau, 50 MHz | +4,198 ns | +8 ps |
+| Synchronisation, 25 MHz | +18,473 ns | +34 ps |
+| Ensemble du design, traversées incluses | **+1,434 ns** | **+8 ps** |
+
+La marge de setup minimale se trouve sur la distribution du reset
+de 100 à 50 MHz. La marge de hold minimale se trouve sur le canal
+`rm_chan` à 50 MHz. Les 114 751 points contrôlés respectent les
+contraintes de setup et de hold. Vivado ne signale aucun point interne
+sans contrainte et les 67 123 connexions à router sont toutes routées.
+
+Les quatre groupes de traversées MII asynchrones restent signalés par
+Vivado. Le rapport CDC classe leurs 63 points comme sûrs et ne relève
+aucune traversée dangereuse ou inconnue. Les neuf avertissements DRC
+déjà présents sur `cbf2045` concernent les registres des DSP (8) et les
+propriétés de tension de configuration (1).
+
+| Ressource | `cbf2045` | Avec T1 confirmé et les trois corrections |
+|---|---:|---:|
+| LUT | 36 578 | 36 728 |
+| Bascules | 40 040 | 40 318 |
+| Blocs RAM de 36 Kib équivalents | 15,5 | 17 |
+| DSP | 4 | 4 |
+
+Le limiteur utilise les 32 bits des secondes. Le profil occupe 57,93 %
+des LUT et 86,56 % des slices. Les essais du client amont avec CMAC ont
+été réalisés en simulation IPv4 et IPv6. Ce placement ne mesure pas
+cette variante.
+
+## Études antérieures
+
 L'[audit du cœur 32 bits à trois horloges](audit-fpga.md) classe les pistes
 par priorité et détaille les preuves, les synthèses isolées et les chemins
 critiques de 14 placements.
@@ -9,9 +1292,9 @@ atteint les trois cibles sur le cœur et réduit les ressources de synthèse.
 Les sections suivantes conservent les résultats historiques.
 
 Cible : Arty A7-100T, `xc7a100tcsg324-1` (vitesse -1), `clk_sys` = 100 MHz (10 ns), horloges MII
-`clk_rx` / `clk_tx` = 25 MHz (40 ns). **Vivado n'est pas disponible ici** : ce document ne remplace
-pas le rapport de timing de Vivado (`tools/vivado/build.tcl`, rapports `report_timing_summary`), il
-repère les chemins longs par la structure de la netlist et décrit ce qui a été raccourci.
+`clk_rx` / `clk_tx` = 25 MHz (40 ns). Les études initiales ci-dessous
+repèrent les chemins longs par la structure de la netlist et décrivent
+ce qui a été raccourci avant la disponibilité de Vivado.
 
 ## Étude Forencich / Netnod / Taxi : essai non retenu
 

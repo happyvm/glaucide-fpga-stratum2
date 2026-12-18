@@ -7,7 +7,7 @@ use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
-use txhdl::comp::{chan, join2, Clock, DefaultClock, In, Rx, Tx, Unit};
+use txhdl::comp::{tie, chan, join2, Clock, DefaultClock, In, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 
@@ -227,7 +227,7 @@ impl
                     (
                         meta4, a_rx, meta6, b_rx, time, synced, stratum, ref_id, ref_id6, ref_ts,
                         root_delay, root_disp, precision, tx_latency, rate_limit, kod_enable,
-                        hash_key, leak,
+                        hash_key, leak, tie(U::<128>::from(0u8)), tie(U::<12>::from(0u8)),
                     ),
                     (reply_meta, w_tx),
                 ),

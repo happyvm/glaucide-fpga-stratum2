@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PHY-byte / native-system-word boundaries; timestamp events stay independent.
-use crate::rx_word_fifo::RxWordFifo;
+use crate::rx_word_fifo::RxWordFifoOf;
 use crate::rx_path::{
     CreditCdc, EventCdc, RxIngress, EV_COMMIT, EV_SFD, RX_STAMP_BIAS, STAMP_DEPTH,
 };
 use crate::stream::{FrameByte, Ts};
 use crate::stream32::{word_bytes, FrameWord32, Pack32, Unpack32};
-use crate::tx_words32::TxWords32G;
+use crate::tx_words32::{TxCompletion, TxWords32G};
 use txhdl::comp::{chan, join2, mux, Clock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{assume, check, cover, lower, with, Trace};
@@ -172,15 +172,17 @@ impl<S: Clock>
 }
 
 #[derive(Trace)]
-pub struct RxNative32<R: Clock, S: Clock> {
+pub struct RxNative32<R: Clock, S: Clock, const ADDR: usize = 9, const DEPTH: usize = 512, const PTR: usize = 10> {
     pub ingress: RxIngress<R>,
     pub pack: Pack32<R>,
-    pub data: RxWordFifo<R, S>,
+    pub data: RxWordFifoOf<R, S, ADDR, DEPTH, PTR>,
     pub ev: EventCdc<R, S>,
     pub cred: CreditCdc<S, R>,
     pub egress: RxEgress32<S>,
 }
-impl<R: Clock, S: Clock> Default for RxNative32<R, S> {
+impl<R: Clock, S: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize>
+    Default for RxNative32<R, S, ADDR, DEPTH, PTR>
+{
     fn default() -> Self {
         Self {
             ingress: Default::default(),
@@ -193,9 +195,9 @@ impl<R: Clock, S: Clock> Default for RxNative32<R, S> {
     }
 }
 #[lower]
-impl<R: Clock, S: Clock>
+impl<R: Clock, S: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize>
     Unit<(Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>), (Tx<FrameWord32, S>, Tx<Ts, S>)>
-    for RxNative32<R, S>
+    for RxNative32<R, S, ADDR, DEPTH, PTR>
 {
     async fn run(
         &mut self,
@@ -223,11 +225,11 @@ impl<R: Clock, S: Clock>
     }
 }
 #[derive(Trace)]
-pub struct TxNative32<S: Clock, T: Clock> {
-    pub store: TxWords32G<10, 1024, 11, S, T>,
+pub struct TxNative32<S: Clock, T: Clock, const TAGGED: bool = false> {
+    pub store: TxWords32G<10, 1024, 11, S, T, TAGGED>,
     pub unpack: Unpack32<T>,
 }
-impl<S: Clock, T: Clock> Default for TxNative32<S, T> {
+impl<S: Clock, T: Clock, const TAGGED: bool> Default for TxNative32<S, T, TAGGED> {
     fn default() -> Self {
         Self {
             store: Default::default(),
@@ -236,14 +238,14 @@ impl<S: Clock, T: Clock> Default for TxNative32<S, T> {
     }
 }
 #[lower]
-impl<S: Clock, T: Clock>
-    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<Ts, S>, Tx<FrameByte, T>)>
-    for TxNative32<S, T>
+impl<S: Clock, T: Clock, const TAGGED: bool>
+    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<TxCompletion, S>, Tx<FrameByte, T>)>
+    for TxNative32<S, T, TAGGED>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>),
-        (stamps, out): (Tx<Ts, S>, Tx<FrameByte, T>),
+        (stamps, out): (Tx<TxCompletion, S>, Tx<FrameByte, T>),
     ) {
         let (wt, wr) = chan::<FrameWord32, T>();
         join2(

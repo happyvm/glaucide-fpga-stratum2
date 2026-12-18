@@ -82,3 +82,63 @@ expérimental atteint49.70MHz, mais le domaine d'horodatage descend à90.09MHz.
 La modification de l'extracteur est donc retirée du code actif ; son patch
 reste archivé. Le test de checksum et les comparaisons de somme d'en-tête
 sont conservés. Le code actif garde la référence100.90/47.50/32.54MHz.
+
+## Comparaison du 15 décembre 2026 après le profil AES-CMAC mixte
+
+### Horodatage réel à l'émission
+
+Corundum associe le timestamp retourné par la voie TX au descripteur de la
+trame grâce à un identifiant. Dans Glaucide, `TxWords32G` capture déjà le
+SFD TX et confirme les trames terminées sans underrun. `ArtyCoreSplit32`
+consomme ce retour dans `drain_stamps`. Le serveur publie un T3 calculé
+avec une avance calibrée à vide. Dans une file partagée, l'attente derrière
+une autre trame s'ajoute à cette avance. [Corundum, moteur TX](https://github.com/corundum/corundum/blob/master/fpga/common/rtl/tx_engine.v)
+
+Le premier prototype peut réutiliser ce retour pour comparer le T3 annoncé
+au SFD mesuré. Associer un identifiant au contexte au point où l'arbitre
+engage la trame, puis le libérer à la confirmation ou à l'abandon. Tester
+l'association en présence d'IPv4, IPv6, d'échos ICMP longs et d'underruns.
+Relever l'erreur T3 − SFD, le délai de réponse et les pertes, séparément par
+famille IP et pour les deux formats NTP. Les échos longs sont déjà disponibles
+dans `rtl/tests/top_split32.rs`.
+
+Chrony peut ensuite exploiter ce retour avec `xleave`. En mode entrelacé,
+le serveur renvoie le T3 mesuré lors de l'échange précédent. Un premier
+prototype peut réserver son cache aux clients authentifiés, utiliser un
+emplacement par identifiant de clé et vérifier la source et le T2
+précédent avant de renvoyer le T3 mémorisé. Une entrée consommée, expirée
+ou absente entraîne une réponse de base. Le serveur classique reste
+utilisable par tous les clients. Tester le premier échange, la perte d'une
+réponse, la réutilisation d'un T2, un redémarrage et un changement d'horloge.
+[Chrony](https://chrony-project.org/doc/latest/chrony.conf.html#xleave) · [RFC 9769, §2](https://www.rfc-editor.org/rfc/rfc9769.html#section-2)
+
+### Authentification et charge mixte
+
+Netnod répartit les paquets entre des moteurs de traitement et rassemble
+les réponses en sortie. Pour le serveur mixte, garder une file courte
+pour les demandes d'authentification permettrait de continuer à traiter
+les requêtes classiques pendant les calculs AES. Le limiteur partagé
+reste le point de décision après vérification. Mesurer aussi la saturation
+en mélangeant des paquets signés valides, des tags faux avec des
+identifiants provisionnés, et des requêtes classiques. Relever les pertes,
+la profondeur maximale des files et les latences aux percentiles 50 et 99
+avant de dimensionner un deuxième moteur. [Netnod, architecture FPGA](https://www.netnod.se/sites/default/files/2022-01/How_we_developed_the_worlds_first_hardware_implementation_of_Network_Time_Security.pdf#page=8)
+
+Le cœur secworks réutilise la sous-clé K1 entre calculs effectués avec la
+même clé. Le profil de Glaucide connaît toutes ses clés au provisionnement.
+Il pourrait pré-calculer K1 et la stocker à côté de la clé. Cela enlèverait
+40 cycles de calcul AES par requête authentifiée, soit 0,80 µs à 50 MHz,
+pour 16 Kio de ROM supplémentaires. La signature de la réponse garde ses
+120 cycles. Ces chiffres sont des estimations à vérifier en simulation et
+après placement-routage. [secworks, cœur CMAC](https://github.com/secworks/cmac/blob/master/src/rtl/cmac_core.v)
+
+### Passage au gigabit
+
+Taxi sépare les variantes de MAC et de PHY. Le flux de Glaucide sur
+32 bits à 50 MHz offre 1,6 Gbit/s de capacité brute à un mot par cycle.
+La marge dépend du débit soutenu avec les bulles, le traitement des petits
+paquets et les changements de domaine. Le gigabit sur le fil demande un
+PHY adapté et son interface. Le port intégré de l'Arty A7 est limité à
+100 Mbit/s. La simulation gigabit existante peut préparer le chemin réseau
+pendant que l'interface physique reste un chantier séparé.
+[Taxi, variantes de MAC](https://github.com/fpganinja/taxi/blob/master/README.md) · [Digilent, Arty A7-100T](https://digilent.com/shop/arty-a7-100t-artix-7-fpga-development-board/)

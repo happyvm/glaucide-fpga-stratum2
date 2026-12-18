@@ -10,12 +10,12 @@
 //!
 //! * `samples: Rx<Sample>`: one reply of a peer (`peer` = index 0..=3).
 //! * `miss: Rx<U<2>>`: the poll of that peer got no answer.
+//! * `local_ids`, `peer_ids`: static 32-bit RefIDs, low word first
+//!   (IPv4, link-local, global IPv6 and upstream slots 0..3 respectively).
 //! * `stats: Tx<PeerStat>`: exactly one transaction per event taken, for the
 //!   peer of that event, in the order the events were taken.
 //!
-//! No other port: no clock input (the ageing reference is the t4 of the
-//! samples) and no flush (a clock step by the servo is not signalled; the
-//! consumers compare `PeerStat.t4` with their clock).
+//! The ageing reference is the t4 of the samples.
 //!
 //! # Port timing
 //!
@@ -69,7 +69,10 @@
 //!
 //! # Behaviour (what `PeerStat` is, bit exact)
 //!
-//! **Intake.** `sample`: `reach = (reach << 1 | 1) & 0xFF`, `head -= 1`, the
+//! **Intake.** A secondary identifying this machine or itself as its
+//! source invalidates that peer's estimate and eight stages immediately.
+//! This prevents a short-delay loop sample from winning after recovery.
+//! Otherwise `sample`: `reach = (reach << 1 | 1) & 0xFF`, `head -= 1`, the
 //! fields offset/delay/disp/t4 are stored at age 0, `tnow = sample.t4`, the
 //! metadata replaces the old one. `miss`: `reach = (reach << 1) & 0xFF`,
 //! `head -= 1` (an empty stage is shifted in; RFC 5905: the poll process calls
@@ -145,7 +148,9 @@
 //!   (about +-2^31 s); the comparison `offset_r >= offset_0` is signed (bias
 //!   trick `x ^ 2^63`).
 //! * `peer` is 2 bits: every index is a peer, there is no out-of-range case.
-//! * After reset every memory is zero: `reach = 0`, `hv = 0`.
+//! * On reset a four-bit mask invalidates all peer histories. Distributed
+//!   RAM may retain its data, but the first event starts with reach and
+//!   result validity cleared, including when that event is a miss.
 //!
 //! # Invariants the formal properties can be written from
 //!
@@ -191,8 +196,8 @@
 //!
 //! The `check!`/`cover!` are written by the orchestrator (row "Filtre/sélection"
 //! of `docs/formal.md`) from the invariants above.
-use super::comp::{mux, Clock, DefaultClock, Mem, Reg, Rx, Tx, Unit};
-use super::ntp_types::{PeerStat, Sample, PHI_Q32};
+use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use super::ntp_types::{peer_id, PeerStat, Sample, PHI_Q32};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -289,7 +294,7 @@ fn shr8v(x: U<8>, n: U<4>) -> U<8> {
     )
 }
 
-/// `1 << n` for `n` in 0..=7 (0 beyond). Formal only.
+/// `1 << n` for `n` in 0..=7 (0 beyond).
 #[lower]
 fn onehot8(n: U<4>) -> U<8> {
     mux(
@@ -470,7 +475,7 @@ pub struct ClockFilter {
     pub m_wa: Reg<U<5>>,
     pub q_off: Reg<U<64>>,
     pub q_dly: Reg<U<64>>,
-    pub q_dsp: Reg<U<64>>,
+    pub q_dsp: Reg<U<37>>,
     pub q_t4: Reg<U<64>>,
     pub q_head: Reg<U<3>>,
     pub q_reach: Reg<U<8>>,
@@ -493,14 +498,18 @@ pub struct ClockFilter {
     pub m_off: Mem<U<64>, 32, DefaultClock>,
     #[distributed]
     pub m_dly: Mem<U<64>, 32, DefaultClock>,
+    /// Low 36 bits plus an overflow flag. Ageing only increases dispersion,
+    /// so all values at or above MAXDISP stay ineligible.
     #[distributed]
-    pub m_dsp: Mem<U<64>, 32, DefaultClock>,
+    pub m_dsp: Mem<U<37>, 32, DefaultClock>,
     #[distributed]
     pub m_t4: Mem<U<64>, 32, DefaultClock>,
     /// Aged dispersion of the stage of age j (scratch of the current run).
     #[distributed]
     pub m_eff: Mem<U<37>, 8, DefaultClock>,
     // Per peer state.
+    /// One bit per peer, cleared by synchronous reset independently of RAM.
+    pub initialized: Reg<U<4>>,
     #[distributed]
     pub p_head: Mem<U<3>, 4, DefaultClock>,
     #[distributed]
@@ -527,8 +536,12 @@ pub struct ClockFilter {
 }
 
 #[lower]
-impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
-    async fn run(&mut self, (samples, miss): (Rx<Sample>, Rx<U<2>>), stats: Tx<PeerStat>) {
+impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for ClockFilter {
+    async fn run(
+        &mut self,
+        (samples, miss, local_ids, peer_ids): (Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>),
+        stats: Tx<PeerStat>,
+    ) {
         loop {
             DefaultClock::rising().await;
             let st = self.st.get();
@@ -589,11 +602,29 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let sh = samples.head();
             let mh = miss.head();
             let ep = mux(take_s, sh.peer, mh);
-            let reset_peer = take_s & Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0));
+            // Stratum 1 carries a clock code, never an address. The
+            // upstream can reach us through a different address family.
+            let local = local_ids.get();
+            let circular = Bit::from(sh.stratum >= 2u8) & Bit::from(sh.stratum < 16u8)
+                & (Bit::from(sh.ref_id == local.slice::<0, 32>())
+                    | Bit::from(sh.ref_id == local.slice::<32, 32>())
+                    | Bit::from(sh.ref_id == local.slice::<64, 32>())
+                    | Bit::from(sh.ref_id == peer_id(peer_ids.get(), sh.peer)));
+            let insert = take_s & !circular;
+            // A warm reset need not change the epoch bit. Forget stale reach
+            // and the retained winner before the first event for each peer.
+            // The ring head may start anywhere once old slots are unreachable.
+            let peer_bit = onehot8(ep.zext::<4>()).slice::<0, 4>();
+            let initialized = self.initialized.get();
+            let first = take & Bit::from((initialized & peer_bit) == 0u8);
+            let reset_peer = first
+                | (take_s & (circular | Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0))));
             let hd_n = self.p_head.read(ep) - U::<3>::from(1u8);
             let previous_reach = mux(reset_peer, U::<8>::from(0u8), self.p_reach.read(ep));
-            let rc_n = (previous_reach << 1u32) | take_s.zext::<8>();
+            let rc_n = (previous_reach << 1u32) | insert.zext::<8>();
             let widx = (ep.zext::<5>() << 3u32) | hd_n.zext::<5>();
+            let over = Bit::from(sh.disp >= U::<64>::from(MAXDISP));
+            let packed_disp = over.zext::<1>().concat::<36, 37>(sh.disp.slice::<0, 36>());
             let meta_n = (sh.stratum.zext::<106>() << 98u32)
                 | (sh.leap.zext::<106>() << 96u32)
                 | (sh.ref_id.zext::<106>() << 64u32)
@@ -630,7 +661,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let dsp_j = self.m_dsp.read(sx_j);
             let eff = dsp_j.slice::<0, 36>().zext::<37>()
                 + macc.slice::<32, 36>().zext::<37>();
-            let eff_ok = Bit::from(dsp_j.slice::<36, 28>() == 0)
+            let eff_ok = !dsp_j.bit(36)
                 & Bit::from(macc.slice::<68, 12>() == 0)
                 & !eff.bit(36);
             let eff_stored = mux(eff_ok, eff, U::<37>::from(MAXDISP));
@@ -752,14 +783,6 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             let dw = self.m_dly.read(sidx(cp, head, w));
             let cand_w = shr8v(cand, w4).bit(0);
             let um_w = shr8v(um, w4).bit(0);
-            let ek0 = self.m_eff.read(U::<3>::from(0u8)).zext::<64>();
-            let ek1 = self.m_eff.read(U::<3>::from(1u8)).zext::<64>();
-            let ek2 = self.m_eff.read(U::<3>::from(2u8)).zext::<64>();
-            let ek3 = self.m_eff.read(U::<3>::from(3u8)).zext::<64>();
-            let ek4 = self.m_eff.read(U::<3>::from(4u8)).zext::<64>();
-            let ek5 = self.m_eff.read(U::<3>::from(5u8)).zext::<64>();
-            let ek6 = self.m_eff.read(U::<3>::from(6u8)).zext::<64>();
-            let ek7 = self.m_eff.read(U::<3>::from(7u8)).zext::<64>();
             check!(
                 Bit::from(st <= S_OUT),
                 "the sequencer is in one of its 14 states"
@@ -792,13 +815,14 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
             check!(
                 !run | (Bit::from((reach >> 1u32) == (self.m_pr.get() & 0x7Fu8))
                     & !(reach.bit(0) ^ m_s)),
-                "reach shifts by one: a sample shifts in 1, a miss shifts in 0"
+                "reach shifts in an accepted sample or an empty stage after a miss or loop"
             );
             check!(
                 !(run & m_s)
                     | (Bit::from(self.m_off.read(s0) == self.m_soff.get())
                         & Bit::from(self.m_dly.read(s0) == self.m_sdly.get())
-                        & Bit::from(self.m_dsp.read(s0) == self.m_sdsp.get())
+                        & Bit::from(self.m_dsp.read(s0).slice::<0, 36>() == self.m_sdsp.get().slice::<0, 36>())
+                        & Bit::from(self.m_dsp.read(s0).bit(36) == Bit::from(self.m_sdsp.get().slice::<36, 28>() != 0u8))
                         & Bit::from(self.m_t4.read(s0) == self.m_st4.get())),
                 "the sample taken is the stage of age 0"
             );
@@ -854,44 +878,46 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 !(s_agef | (s_mul & !mk)) | (Bit::from(jj <= 7) & rm.bit(0)),
                 "a dispersion is aged only for a stage of age 0..=7 whose reach bit is set"
             );
-            check!(!(ageing & ua.bit(0)) | (reach.bit(0) & Bit::from(ek0 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (0)");
-            check!(!(ageing & ua.bit(1)) | (reach.bit(1) & Bit::from(ek1 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (1)");
-            check!(!(ageing & ua.bit(2)) | (reach.bit(2) & Bit::from(ek2 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (2)");
-            check!(!(ageing & ua.bit(3)) | (reach.bit(3) & Bit::from(ek3 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (3)");
-            check!(!(ageing & ua.bit(4)) | (reach.bit(4) & Bit::from(ek4 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (4)");
-            check!(!(ageing & ua.bit(5)) | (reach.bit(5) & Bit::from(ek5 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (5)");
-            check!(!(ageing & ua.bit(6)) | (reach.bit(6) & Bit::from(ek6 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (6)");
-            check!(!(ageing & ua.bit(7)) | (reach.bit(7) & Bit::from(ek7 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (7)");
+            check!(!(ageing & ua.bit(0)) | (reach.bit(0) & !self.m_eff.read(U::<3>::from(0u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (0)");
+            check!(!(ageing & ua.bit(1)) | (reach.bit(1) & !self.m_eff.read(U::<3>::from(1u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (1)");
+            check!(!(ageing & ua.bit(2)) | (reach.bit(2) & !self.m_eff.read(U::<3>::from(2u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (2)");
+            check!(!(ageing & ua.bit(3)) | (reach.bit(3) & !self.m_eff.read(U::<3>::from(3u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (3)");
+            check!(!(ageing & ua.bit(4)) | (reach.bit(4) & !self.m_eff.read(U::<3>::from(4u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (4)");
+            check!(!(ageing & ua.bit(5)) | (reach.bit(5) & !self.m_eff.read(U::<3>::from(5u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (5)");
+            check!(!(ageing & ua.bit(6)) | (reach.bit(6) & !self.m_eff.read(U::<3>::from(6u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (6)");
+            check!(!(ageing & ua.bit(7)) | (reach.bit(7) & !self.m_eff.read(U::<3>::from(7u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (7)");
+            // Constant addresses must stay inside the assertions. Standalone
+            // wires would add eight read ports to the synthesized scratch RAM.
             check!(
-                !(post & um.bit(0)) | (reach.bit(0) & Bit::from(ek0 < maxd)),
+                !(post & um.bit(0)) | (reach.bit(0) & !self.m_eff.read(U::<3>::from(0u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (0)"
             );
             check!(
-                !(post & um.bit(1)) | (reach.bit(1) & Bit::from(ek1 < maxd)),
+                !(post & um.bit(1)) | (reach.bit(1) & !self.m_eff.read(U::<3>::from(1u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (1)"
             );
             check!(
-                !(post & um.bit(2)) | (reach.bit(2) & Bit::from(ek2 < maxd)),
+                !(post & um.bit(2)) | (reach.bit(2) & !self.m_eff.read(U::<3>::from(2u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (2)"
             );
             check!(
-                !(post & um.bit(3)) | (reach.bit(3) & Bit::from(ek3 < maxd)),
+                !(post & um.bit(3)) | (reach.bit(3) & !self.m_eff.read(U::<3>::from(3u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (3)"
             );
             check!(
-                !(post & um.bit(4)) | (reach.bit(4) & Bit::from(ek4 < maxd)),
+                !(post & um.bit(4)) | (reach.bit(4) & !self.m_eff.read(U::<3>::from(4u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (4)"
             );
             check!(
-                !(post & um.bit(5)) | (reach.bit(5) & Bit::from(ek5 < maxd)),
+                !(post & um.bit(5)) | (reach.bit(5) & !self.m_eff.read(U::<3>::from(5u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (5)"
             );
             check!(
-                !(post & um.bit(6)) | (reach.bit(6) & Bit::from(ek6 < maxd)),
+                !(post & um.bit(6)) | (reach.bit(6) & !self.m_eff.read(U::<3>::from(6u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (6)"
             );
             check!(
-                !(post & um.bit(7)) | (reach.bit(7) & Bit::from(ek7 < maxd)),
+                !(post & um.bit(7)) | (reach.bit(7) & !self.m_eff.read(U::<3>::from(7u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (7)"
             );
             // Ranks: a selection sort over the usable stages.
@@ -1014,7 +1040,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                         & Bit::from(self.p_reach.read(wp) == self.q_reach.get())),
                 "head and reach of a peer change only when an event of that peer is taken"
             );
-            check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "tnow and the metadata of a peer change only when a sample of that peer is taken (a miss leaves them)");
+            check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "only a sample or the first event after reset can change peer metadata");
             check!(
                 !q_v | self.q_acc.get()
                     | ((!(self.p_hv.read(wp).bit(0) ^ self.q_hv.get())
@@ -1051,15 +1077,16 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
 
             with!(self <= {
                 // Intake: shift the stage ring, reach, store the sample.
+                take ? initialized: initialized | peer_bit,
                 take ? p_head.at(ep): hd_n,
                 take ? p_reach.at(ep): rc_n,
-                take_s ? m_off.at(widx): sh.offset,
-                take_s ? m_dly.at(widx): sh.delay,
-                take_s ? m_dsp.at(widx): sh.disp,
-                take_s ? m_t4.at(widx): sh.t4,
+                insert ? m_off.at(widx): sh.offset,
+                insert ? m_dly.at(widx): sh.delay,
+                insert ? m_dsp.at(widx): packed_disp,
+                insert ? m_t4.at(widx): sh.t4,
                 take_s ? p_tnow.at(ep): sh.t4,
-                take_s ? p_meta.at(ep): meta_n,
-                take_s ? p_epoch.at(ep): sh.epoch.zext::<1>(),
+                (take_s | first) ? p_meta.at(ep): mux(take_s, meta_n, U::<106>::from(0u8)),
+                (take_s | first) ? p_epoch.at(ep): (take_s & sh.epoch).zext::<1>(),
                 take ? {
                     st: U::<4>::from(S_AGE),
                     cp: ep,
@@ -1200,7 +1227,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 // Monitors.
                 take ? {
                     m_busy: Bit::One,
-                    m_s: take_s,
+                    m_s: insert,
                     m_peer: ep,
                     m_pr: previous_reach,
                     m_ph: self.p_head.read(ep),
@@ -1243,7 +1270,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>), Tx<PeerStat>> for ClockFilter {
                 q_rjit: self.p_rjit.read(wp_n),
                 q_ws: e_s & Bit::from(e_slot == wa_n),
                 q_tk: (e_s | e_m) & Bit::from(e_p == wp_n),
-                q_tks: e_s & Bit::from(e_p == wp_n),
+                q_tks: (e_s | first) & Bit::from(e_p == wp_n),
                 q_acc: Bit::from(st == S_ACC) & Bit::from(cp == wp_n),
                 s_acc ? m_acc: Bit::One,
                 send_o ? {

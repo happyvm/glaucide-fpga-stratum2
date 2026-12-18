@@ -6,12 +6,15 @@
 //! Verilog lowering.
 use ntp_fpga::clock_filter::{ClockFilter, MAXDISP, MAX_EVENT_CYCLES};
 use ntp_fpga::ntp_types::{PeerStat, Sample};
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, tie, DefaultClock, Running, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
 const MS: u64 = SEC / 1000;
 const T0: u64 = 0xEC00_0000 * SEC;
+
+#[path = "support/ntp_rfc_filter_matrix.rs"]
+mod rfc_filter_matrix;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Smp {
@@ -168,6 +171,7 @@ fn parse_vectors() -> Vec<(Ev, Stat)> {
 #[derive(Debug)]
 struct Result {
     stat: Stat,
+    epoch: bool,
     /// Cycle `send` was called / cycle `recv` returned the PeerStat.
     sent: usize,
     got: usize,
@@ -180,11 +184,22 @@ struct Result {
 /// order across the two channels is only defined for an idle unit). `take(t)`:
 /// the consumer reads `stats` in cycle t.
 fn run(evs: &[Ev], seq: bool, take: impl Fn(usize) -> bool) -> Vec<Result> {
+    run_with_reset(evs, seq, take, None)
+}
+
+fn run_with_reset(
+    evs: &[Ev],
+    seq: bool,
+    take: impl Fn(usize) -> bool,
+    mut reset_before: Option<usize>,
+) -> Vec<Result> {
     let (st_t, st_r) = chan::<Sample, DefaultClock>();
     let (mi_t, mi_r) = chan::<U<2>, DefaultClock>();
     let (ou_t, ou_r) = chan::<PeerStat, DefaultClock>();
     let mut dut = ClockFilter::default();
-    let mut sim = Running::new(dut.run((st_r, mi_r), ou_t));
+    let local_ids = tie(U::new(0x9e6f8000_76474715_c000020a));
+    let peer_ids = tie(U::new(0xcb007107_c6336404_b70a6091_c0000263));
+    let mut sim = Running::new(dut.run((st_r, mi_r, local_ids, peer_ids), ou_t));
     let mut out: Vec<Result> = vec![];
     let mut sent_at: Vec<usize> = vec![];
     let mut next = 0usize;
@@ -198,6 +213,13 @@ fn run(evs: &[Ev], seq: bool, take: impl Fn(usize) -> bool) -> Vec<Result> {
         );
         if next < evs.len() {
             let answered = out.len() == next;
+            if answered && reset_before == Some(next) {
+                txhdl::comp::set_reset(true);
+                sim.cycle();
+                txhdl::comp::set_reset(false);
+                reset_before = None;
+                t += 1;
+            }
             let kind_ok = next == 0
                 || answered
                 || std::mem::discriminant(&evs[next]) == std::mem::discriminant(&evs[next - 1]);
@@ -225,6 +247,7 @@ fn run(evs: &[Ev], seq: bool, take: impl Fn(usize) -> bool) -> Vec<Result> {
                 let k = out.len();
                 out.push(Result {
                     stat: stat_of(&p),
+                    epoch: p.epoch.to_bool(),
                     sent: sent_at[k],
                     got: t,
                 });
@@ -338,6 +361,39 @@ fn miss_on_a_fresh_peer_and_reach_register() {
 }
 
 #[test]
+fn warm_reset_forgets_every_peer_even_when_the_clock_epoch_repeats() {
+    let mut evs = vec![];
+    // Fill each history with a lower-delay winner and a later T4. Without
+    // invalidation the old estimate can win over every fresh measurement.
+    for i in 0..8 {
+        for p in 0..4 {
+            let mut s = Smp::new(p, -1234, MS, 500, T0 + (100 + i) * SEC);
+            s.epoch = p == 3;
+            evs.push(Ev::S(s));
+        }
+    }
+    let reset = evs.len();
+    evs.extend([Ev::M(3), Ev::M(1)]);
+    for p in [2, 1, 0, 3] {
+        evs.push(Ev::S(Smp::new(p, 987654, 30 * MS, 1000, T0)));
+        evs.push(Ev::M(p));
+    }
+    let cold = run(&evs[reset..], true, |_| true);
+    let warm = run_with_reset(&evs, true, |_| true, Some(reset));
+    for (a, b) in warm[reset..].iter().zip(&cold) {
+        assert_eq!(a.stat, b.stat);
+        assert_eq!(a.epoch, b.epoch);
+        assert_eq!(a.got - a.sent, b.got - b.sent);
+    }
+    assert!(warm[reset..reset + 2].iter().all(|r| !r.stat.valid && r.stat.reach == 0));
+    for pair in warm[reset + 2..].chunks_exact(2) {
+        assert!(pair[0].stat.valid && pair[1].stat.valid);
+        assert_eq!((pair[0].stat.reach, pair[1].stat.reach), (1, 2));
+        assert_eq!(pair[1].stat.offset, 987654);
+    }
+}
+
+#[test]
 fn delay_tie_takes_the_newest() {
     let evs = [
         Ev::S(Smp::new(0, MS as i64, 10 * MS, 0, T0)),
@@ -364,6 +420,135 @@ fn isqrt(q: u128) -> u128 {
         s += 1;
     }
     s
+}
+
+#[test]
+fn rfc5905_s10_dispersion_weights_follow_delay_rank_and_jitter_uses_the_best_sample() {
+    // The freshest sample also has the shortest delay, making the final
+    // window eligible. Seven ticks of age contribute zero Q32 ticks at
+    // 15 ppm. Move a single dispersion term through every possible rank.
+    let delays = [7u64, 3, 6, 2, 8, 4, 5, 1];
+    const EXTRA: u64 = 1 << 28;
+    const BEST: i64 = -2_000;
+    for (marked, &rank) in delays.iter().enumerate() {
+        let events: Vec<_> = delays
+            .iter()
+            .enumerate()
+            .map(|(i, &delay)| {
+                // All seven offsets differ from the best by exactly 5000
+                // ticks in magnitude. Their RMS distance from it is 5000.
+                let offset = BEST
+                    + if delay == 1 {
+                        0
+                    } else if i % 2 == 0 {
+                        5000
+                    } else {
+                        -5000
+                    };
+                Ev::S(Smp::new(
+                    0,
+                    offset,
+                    delay * MS,
+                    if i == marked { EXTRA } else { 0 },
+                    T0 + i as u64,
+                ))
+            })
+            .collect();
+        let result = run(&events, false, |t| t % 61 > 42);
+        let last = &result[7].stat;
+        assert!(last.valid);
+        assert_eq!((last.reach, last.t4), (0xff, T0 + 7));
+        assert_eq!((last.delay, last.offset as i64), (MS, BEST));
+        assert_eq!(last.disp, EXTRA >> rank, "rank {rank}");
+        assert_eq!(last.jitter, 5000);
+    }
+}
+
+#[test]
+fn rfc5905_s13_2_every_reach_history_is_independent_for_four_peers() {
+    // Outside bursts, the last eight polls determine reach. Feed each
+    // history oldest first. XOR permutes the masks for each slot, so a
+    // slot leak cannot hide behind four identical histories.
+    let mask = |round: u8, peer: u8| round ^ (peer * 0x55);
+    let mut evs = Vec::new();
+    for round in 0..=u8::MAX {
+        for bit in (0..8).rev() {
+            for peer in 0..4 {
+                let t4 = T0 + (evs.len() as u64) * SEC;
+                evs.push(if mask(round, peer) & (1 << bit) != 0 {
+                    Ev::S(Smp::new(peer, i64::from(peer), MS, 256, t4))
+                } else {
+                    Ev::M(peer)
+                });
+            }
+        }
+    }
+    let out = run(&evs, false, |t| t % 103 > 68);
+    for (round, group) in out.chunks_exact(32).enumerate() {
+        for peer in 0..4u8 {
+            let want = mask(round as u8, peer);
+            let s = &group[28 + peer as usize].stat;
+            assert_eq!((s.peer, s.reach, s.valid), (peer, want, want != 0));
+            if want != 0 {
+                // Equal delays select the newest answered poll, even when
+                // it is the oldest remaining bit in the register.
+                let index = 32 * round + 28 + peer as usize - 4 * want.trailing_zeros() as usize;
+                assert_eq!((s.offset, s.t4), (u64::from(peer), T0 + index as u64 * SEC));
+            }
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s10_sparse_windows_age_and_rank_only_answered_polls_across_the_era() {
+    // The newest reply is always the best. Enumerate all subsets of the
+    // seven older polls. Reconstruct the expected result in wide integers.
+    let mut evs = Vec::new();
+    let mut expected = Vec::new();
+    for mask in (1..=255u8).step_by(2) {
+        // The last window ends a third of a second into the new era.
+        let end = (SEC / 3).wrapping_sub(u64::from(127 - mask / 2) * 256 * SEC);
+        let mut ranked = Vec::new();
+        let mut squares = 0u128;
+        for age in (0..8u64).rev() {
+            if mask & (1 << age) == 0 {
+                evs.push(Ev::M(0));
+                continue;
+            }
+            let elapsed = age * (16 * SEC + SEC / 7);
+            let delay = (1 + (age * 5) % 8) * MS;
+            let disp = 101 + 313 * age;
+            let offset = (age * 4097) as i64 * if age % 2 == 0 { 1 } else { -1 };
+            evs.push(Ev::S(Smp::new(
+                0,
+                offset,
+                delay,
+                disp,
+                end.wrapping_sub(elapsed),
+            )));
+            let growth = (u128::from(elapsed) * 64_425) >> 32;
+            ranked.push((delay, disp + growth as u64));
+            squares += i128::from(offset).pow(2) as u128;
+        }
+        ranked.sort_unstable_by_key(|&(delay, _)| delay);
+        let count = ranked.len();
+        let dispersion = (0..8)
+            .map(|r| ranked.get(r).map_or(16 * SEC, |&(_, d)| d) >> (r + 1))
+            .sum::<u64>();
+        let jitter = if count == 1 {
+            0
+        } else {
+            isqrt(squares / (count - 1) as u128)
+        };
+        expected.push((mask, end, dispersion, jitter as u64));
+    }
+    let out = run(&evs, false, |t| t % 47 > 17);
+    for (group, (mask, end, disp, jitter)) in out.chunks_exact(8).zip(expected) {
+        let s = &group[7].stat;
+        assert!(s.valid);
+        assert_eq!((s.reach, s.t4, s.delay, s.offset), (mask, end, MS, 0));
+        assert_eq!((s.disp, s.jitter), (disp, jitter), "reach {mask:08b}");
+    }
 }
 
 #[test]
@@ -436,33 +621,111 @@ fn four_peers_interleaved_are_independent() {
     }
 }
 
+// RFC 5905 A.5.5.3. A reference to the FPGA or to the peer itself
+// invalidates the association before the delay ranking can retain it.
 #[test]
-fn better_sample_expires_at_exact_dispersion_limit() {
+fn rfc5905_s11_2_1_circular_sample_cannot_survive_a_refid_change() {
+    let peers = [0xc000_0263, 0xb70a_6091, 0xc633_6404, 0xcb00_7107];
+    for (i, own) in peers.into_iter().enumerate() {
+        let peer = i as u8;
+        for id in [own, 0xc000_020a, 0x7647_4715, 0x9e6f_8000] {
+            let mut bad = Smp::new(peer, SEC as i64, 1, 1, T0 + SEC);
+            bad.ref_id = id;
+            let good = Smp::new(peer, 11, 80 * MS, 256, T0 + 2 * SEC);
+            let first = Smp::new(peer, 7, MS, 256, T0);
+            let ev = [Ev::S(first), Ev::S(bad), Ev::M(peer), Ev::S(good.clone())];
+            let got = run(&ev, false, |t| t % 17 == 0);
+            assert!(got[0].stat.valid);
+            for r in &got[1..3] {
+                assert!(!r.stat.valid, "slot={peer}, refid={id:08x}");
+                assert_eq!((r.stat.reach, r.stat.t4, r.stat.offset), (0, 0, 0));
+            }
+            let clean = run(&[Ev::S(good)], true, |_| true);
+            assert_eq!(got[3].stat, clean[0].stat);
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s7_3_address_comparison_preserves_all_refid_bits_and_primary_codes() {
+    for id in [0xc000_020au32, 0x7647_4715, 0x9e6f_8000, 0xc000_0263] {
+        let mut sample = Smp::new(0, 0, MS, 256, T0);
+        sample.ref_id = id;
+        sample.stratum = 1;
+        let mut events = vec![Ev::S(sample.clone())];
+        sample.stratum = 15;
+        for bit in 0..32 {
+            sample.ref_id = id ^ (1 << bit);
+            sample.t4 += SEC;
+            events.push(Ev::S(sample.clone()));
+        }
+        sample.ref_id = id;
+        events.push(Ev::S(sample));
+        let got = run(&events, false, |_| true);
+        assert!(got[..33].iter().all(|r| r.stat.valid));
+        assert!(!got[33].stat.valid);
+    }
+}
+
+#[test]
+fn rejected_dispersion_never_aliases_a_small_value_when_the_window_wraps() {
+    // Every discarded high bit alone must exclude a minimum-delay sample,
+    // even when its low bits would otherwise win the filter.
+    let mut evs = Vec::new();
+    for bit in 36..64 {
+        for peer in 0..4 {
+            let t = T0 + (bit - 36) * SEC;
+            let disp = (1u64 << bit) | (peer as u64);
+            evs.push(Ev::S(Smp::new(peer, 0, 1, disp, t)));
+        }
+    }
+    for peer in 0..4 {
+        evs.push(Ev::S(Smp::new(peer, 0, MS, MAXDISP - 1, T0 + 28 * SEC)));
+    }
+    let got = run(&evs, false, |t| t % 37 == 0);
+    for (i, event) in got.iter().enumerate() {
+        let s = &event.stat;
+        assert_eq!(s.peer as usize, i % 4);
+        assert_eq!(s.valid, i >= 28 * 4, "event {i}");
+        if s.valid {
+            assert_eq!(s.reach, 0xff);
+            assert_eq!(s.delay, MS);
+            assert_eq!(s.disp, ((MAXDISP - 1) >> 1) + tail(1));
+        }
+    }
+}
+
+#[test]
+fn rfc5905_s10_best_sample_expires_at_exact_dispersion_limit_across_the_era() {
     // At one NTP second of age a sample gains exactly 64_425 Q32 units.
-    // Use independent runs because an accepted timestamp stays latched.
-    for (disp, expires) in [(MAXDISP - 64_426, false), (MAXDISP - 64_425, true)] {
-        let best = Smp::new(0, -5 * MS as i64, MS, disp, T0);
-        let backup = Smp::new(0, 3 * MS as i64, 4 * MS, 0, T0 + SEC);
-        let events = [Ev::S(best.clone()), Ev::S(backup.clone())];
-        let actual = run(&events, false, |cycle| cycle > 900);
-        assert_eq!(actual[0].stat.t4, best.t4);
-        assert_eq!(actual[1].stat.reach, 3);
-        assert!(actual[1].stat.valid);
-        if expires {
-            assert_eq!(actual[1].stat.t4, backup.t4);
-            assert_eq!(actual[1].stat.offset, backup.offset);
-            assert_eq!(actual[1].stat.delay, backup.delay);
-            assert_eq!(actual[1].stat.disp, tail(1));
-            assert_eq!(actual[1].stat.jitter, 0);
-        } else {
-            assert_eq!(
-                actual[1].stat,
-                Stat {
-                    reach: 3,
-                    disp: ((MAXDISP - 1) >> 1) + tail(2),
-                    ..actual[0].stat.clone()
-                }
-            );
+    // One timestamp tick earlier the truncated growth is 64_424.
+    let dispersion = MAXDISP - 64_425;
+    for start in [T0, u64::MAX - SEC / 2] {
+        for age in [SEC - 1, SEC, SEC + 1] {
+            let best = Smp::new(0, -5 * MS as i64, MS, dispersion, start);
+            let backup = Smp::new(0, 3 * MS as i64, 4 * MS, 0, start.wrapping_add(age));
+            // Separate runs keep the prior accepted sample identical for every age.
+            let events = [Ev::S(best.clone()), Ev::S(backup.clone())];
+            let actual = run(&events, false, |cycle| cycle > 900);
+            assert_eq!(actual[0].stat.t4, best.t4);
+            assert_eq!(actual[1].stat.reach, 3);
+            assert!(actual[1].stat.valid);
+            if age >= SEC {
+                assert_eq!(actual[1].stat.t4, backup.t4);
+                assert_eq!(actual[1].stat.offset, backup.offset);
+                assert_eq!(actual[1].stat.delay, backup.delay);
+                assert_eq!(actual[1].stat.disp, tail(1));
+                assert_eq!(actual[1].stat.jitter, 0);
+            } else {
+                assert_eq!(
+                    actual[1].stat,
+                    Stat {
+                        reach: 3,
+                        disp: ((MAXDISP - 1) >> 1) + tail(2),
+                        ..actual[0].stat.clone()
+                    }
+                );
+            }
         }
     }
 }
@@ -515,6 +778,42 @@ fn cold_step_releases_the_old_filter_epoch() {
     let last = &reports[19].stat;
     assert_eq!(last.t4, (after + 64 * 11) * SEC);
     assert_eq!(last.offset, 0);
+}
+
+#[test]
+fn every_peer_discards_its_pre_step_window_under_backpressure() {
+    // Fill each window with much better delays than the post-step samples.
+    let mut history = Vec::new();
+    for i in 0..8 {
+        for peer in 0..4 {
+            history.push(Ev::S(Smp::new(peer, -900_000, MS, 0, T0 + i * SEC)));
+        }
+    }
+    let mut fresh = Vec::new();
+    for i in 0..3 {
+        for peer in [3, 0, 2, 1] {
+            let mut s = Smp::new(peer, 500 + i as i64, (30 - i) * MS, MS, T0 - (8 - i) * SEC);
+            s.epoch = true;
+            s.stratum = peer + 1;
+            s.ref_id = 0x1234_5670 + u32::from(peer);
+            s.leap = peer % 3;
+            fresh.push(Ev::S(s));
+        }
+        fresh.push(Ev::M(i as u8));
+    }
+    let expected = run(&fresh, true, |_| true);
+    let start = history.len();
+    history.extend(fresh);
+    let actual = run(&history, false, |t| t % 257 >= 241);
+    assert!(actual[..start].iter().all(|r| !r.epoch));
+    for (i, (a, e)) in actual[start..].iter().zip(&expected).enumerate() {
+        assert!(a.epoch, "stale epoch on post-step event {i}");
+        assert_eq!(a.stat, e.stat, "post-step event {i}");
+        if i < 4 {
+            assert_eq!(a.stat.reach, 1);
+            assert_eq!(a.stat.delay, 30 * MS);
+        }
+    }
 }
 
 #[test]

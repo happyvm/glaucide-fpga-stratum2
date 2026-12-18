@@ -50,8 +50,10 @@ module arty_reset (
   // The MMCM clocks are related. STA covers the three leaves, and only
   // the slow-changing request crosses between them. The high fan-out
   // reset distribution then starts from a register in each own domain.
-  (* MAX_FANOUT = 128 *) reg reset_sys_q = 1'b1;
-  (* MAX_FANOUT = 256 *) reg reset_net_q = 1'b1;
+  // Leave the two busiest drivers intact for placement. Vivado groups
+  // their loads by clock region (tools/vivado/reset_distribution.tcl).
+  reg reset_sys_q = 1'b1;
+  reg reset_net_q = 1'b1;
   (* MAX_FANOUT = 256 *) reg reset_sync_q = 1'b1;
   always @(posedge clk_sys)  reset_sys_q  <= startup_hold;
   always @(posedge clk_net)  reset_net_q  <= startup_hold;

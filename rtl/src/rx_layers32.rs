@@ -9,7 +9,7 @@ use super::prefix32::{PrefixHead32, PrefixStrip32};
 use super::stream::Meta;
 use super::stream32::FrameWord32;
 use super::udp32_compat::{Meta4, Meta6};
-use super::udp_rx32::UdpRx32;
+use super::udp_rx32::{UdpRx32, UdpRx32Of};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 
@@ -219,13 +219,13 @@ impl<const V6: bool> Unit<Rx<IpDesc32>, Tx<Meta>> for DatagramMeta32<V6> {
 }
 
 #[derive(Trace, Default)]
-pub struct UdpDatagrams32<const V6: bool> {
+pub struct UdpDatagrams32<const V6: bool, const NTP_EPHEMERAL: bool = false> {
     pub metadata: DatagramMeta32<V6>,
-    pub native: UdpRx32,
+    pub native: UdpRx32Of<NTP_EPHEMERAL>,
 }
 #[lower]
-impl<const V6: bool> Unit<(Rx<IpDesc32>, Rx<FrameWord32>), (Tx<Meta>, Tx<FrameWord32>)>
-    for UdpDatagrams32<V6>
+impl<const V6: bool, const NTP_EPHEMERAL: bool> Unit<(Rx<IpDesc32>, Rx<FrameWord32>), (Tx<Meta>, Tx<FrameWord32>)>
+    for UdpDatagrams32<V6, NTP_EPHEMERAL>
 {
     async fn run(
         &mut self,

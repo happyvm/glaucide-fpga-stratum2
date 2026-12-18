@@ -17,7 +17,7 @@ Each event (one PeerStat, plus our clock `now`) replaces the stored PeerStat of
 its peer and recomputes everything below over the 4 stored peers.
 
 1. Root distance (A.5.5.2 `root_dist`), per stored peer, exact integers:
-     age  = now - t4 if now >= t4 (unsigned) else 0;  age = min(age, 2^50 - 1)
+     age  = max(s64(now - t4), 0);  age = min(age, 2^50 - 1)
      phi  = ((age >> 16) * PHI_Q32) >> 16                  (PHI * age, floor twice)
      half = max(MINDISP_Q32, (root_delay << 16) + delay) >> 1
      rd   = half + (root_disp << 16) + disp + jitter + phi + RHO_Q32
@@ -139,10 +139,11 @@ SEL_FIELDS = [f.name for f in fields(Selected)]
 
 
 def root_dist(p, now):
-    age = (now - p.t4) if now >= p.t4 else 0
+    age = max(s64(now - p.t4), 0)
     age = min(age, AGE_MAX)
     phi = ((age >> 16) * PHI_Q32) >> 16
-    half = max(MINDISP_Q32, (p.root_delay << 16) + p.delay) >> 1
+    root_delay = (p.root_delay ^ 0x80000000) - 0x80000000
+    half = max(MINDISP_Q32, (root_delay << 16) + p.delay) >> 1
     rd = half + (p.root_disp << 16) + p.disp + p.jitter + phi + RHO_Q32
     return min(rd, M64)
 
@@ -217,7 +218,8 @@ def cluster(surv, theta, jit):
 class Selection:
     """The unit's state and behaviour, one call per PeerStat event."""
 
-    def __init__(self, n_en=1):
+    def __init__(self, n_en=1, *, peer_ids=None):
+        self.peer_ids = peer_ids
         self.peers = [None] * PEERS
         self.sys = None  # previous system peer
         self.n_en = n_en  # enabled upstream slots (start-up majority, F4)
@@ -228,6 +230,10 @@ class Selection:
         self.peers[stat.peer] = stat
         rd = [root_dist(p, now) if p is not None else M64 for p in self.peers]
         el = [eligible(p, rd[i]) for i, p in enumerate(self.peers)]
+        if self.sys is not None and self.peer_ids is not None:
+            for i, p in enumerate(self.peers):
+                if p is not None and p.stratum >= 2 and p.ref_id == self.peer_ids[self.sys]:
+                    el[i] = False
         theta = [s64(p.offset) if p is not None else 0 for p in self.peers]
         jit = [p.jitter if p is not None else 0 for p in self.peers]
         cands = [(i, theta[i], rd[i]) for i in range(PEERS) if el[i]]
@@ -276,6 +282,9 @@ class Selection:
         var = jsum // den + jit[s] * jit[s]
         assert var < (1 << 70)
         ps = self.peers[s]
+        leap_quorum = max(2, self.n_en // 2 + 1)
+        agreed_leaps = [warning for warning in (1, 2)
+                        if sum(self.peers[i].leap == warning for i in surv) >= leap_quorum]
         return Selected(
             valid=1,
             peer=s,
@@ -283,7 +292,7 @@ class Selection:
             jitter=math.isqrt(var),
             root_dist=rd[s],
             stratum=ps.stratum,
-            leap=ps.leap,
+            leap=agreed_leaps[0] if len(agreed_leaps) == 1 else 0,
             ref_id=ps.ref_id,
             root_delay=ps.root_delay,
             root_disp=ps.root_disp,
@@ -309,10 +318,10 @@ def float_select(peers, now, prev_sys):
             th.append(0.0)
             jit.append(0.0)
             continue
-        age = (now - p.t4) / Q if now >= p.t4 else 0.0
+        age = max(s64(now - p.t4), 0) / Q
         age = min(age, AGE_MAX / Q)
         r = (
-            max(0.01, p.root_delay / 65536.0 + p.delay / Q) / 2
+            max(0.01, ((p.root_delay ^ 0x80000000) - 0x80000000) / 65536.0 + p.delay / Q) / 2
             + p.root_disp / 65536.0
             + p.disp / Q
             + p.jitter / Q
@@ -450,7 +459,11 @@ def directed():
     sc.append(("ageing", [(T0, d0), (T0 + 30000 * S, st(1, 0.01, t4=T0 + 30000 * S)),
                           (T0 + 40000 * S, st(1, 0.01, t4=T0 + 40000 * S)),
                           (T0 - 5 * S, st(1, 0.01, t4=T0))]))
-    sc.append(("age_clamp", [(M64 - 1, st(1, 0.02)), (u64(-1), st(1, 0.02, t4=0))]))
+    # Stay inside the forward half-era when testing age saturation.
+    sc.append(("age_clamp", [(M64 - 1, st(1, 0.02)), (M64, st(1, 0.02, t4=1 << 63))]))
+    sc.append(("age_era_wrap", [(M64, st(1, 0.02, t4=0)),
+                                (10 * S, st(1, 0.02, t4=u64(-2 * S))),
+                                (100000 * S, st(1, 0.02, t4=u64(-2 * S)))]))
     # Extremes of the offset range.
     sc.append(("offset_max", [(now, st(0, off=(1 << 63) - 1))]))
     sc.append(("offset_min", [(now, st(0, off=-(1 << 63)))]))
@@ -588,9 +601,8 @@ N_RANDOM_EN = 120
 
 
 def all_scenarios():
-    """[(name, n_en, [(now, PeerStat)])]: the pre-F4 scenarios run with n_en = 1
-    (exactly their earlier results), then the start-up scenarios and random
-    scenarios with 2 to 4 enabled slots."""
+    """Replay the pre-F4 cases with n_en = 1, then cover start-up and
+    random cases with two to four enabled slots."""
     old = [(n, 1, evs) for n, evs in directed() + random_scenarios(random.Random(SEED), N_RANDOM)]
     rng = random.Random(SEED_EN)
     en = [("random_en_%03d" % k, rng.choice([2, 3, 4]), evs) for k, (_, evs) in

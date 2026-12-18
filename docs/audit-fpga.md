@@ -151,6 +151,26 @@ et le découplage.
 | R10 | `server.rl` utilise déjà quatre BRAM36, `tx_path.store.mem` une. | Conserver ces inférences. Une file de deux mots de 400 bits demande de nombreux ports en parallèle. Préférer une réduction de largeur ou une sérialisation justifiée par la cadence à une conversion systématique en BRAM. |
 | R11 | Registres larges de données, reset et validation partagés. | Examiner les groupes de signaux de commande après placement. Éviter les remises à zéro de données inobservables si un bit valide suffit. Prouver l'absence de fuite de données anciennes ou indéfinies après reset, trame invalide et abandon. |
 
+**Suivi R2, 18 décembre 2026.** Les [22 files de métadonnées IPv6 et NTP](timing.md#métadonnées-ipv6-et-ntp-18-décembre-2026)
+stockent désormais 39,6 % de bits en moins par emplacement. La largeur
+des longueurs reçues ne change qu’après validation UDP. Le générateur
+conserve les horodatages et les adresses des correspondants en entier.
+Le [banc MII](formal-report.md#métadonnées-ipv6-et-ntp) vérifie que les
+22 producteurs respectent les valeurs représentables pendant ses scénarios.
+
+**Suivi R3 et R11, 18 décembre 2026.** Le [canal Arty à deux entrées](timing.md#canaux-arty-18-décembre-2026)
+réduit de 48,4 % les LUT des canaux et de 21,0 % les slices qui les
+hébergent. Seule la tête doit revenir à zéro à vide. Le bit de validité
+protège le mot de réserve. Le débit, la profondeur et le comportement
+face aux blocages restent identiques par [preuve d’équivalence](formal-report.md#canaux-arty-à-deux-entrées).
+
+**Suivi R5, 18 décembre 2026.** Les [trois liaisons de sélection](timing.md#sélection-et-redémarrage-du-filtre-18-décembre-2026)
+à 25 MHz passent à une place chacune. Le servo et l’état serveur
+conservent leurs registres et leurs acquittements indépendants.
+Les [bornes de traitement](formal-report.md#sélection-servo-et-redémarrage-du-filtre)
+justifient cette réduction pour ces trois liaisons uniquement. Les files
+`Sample`, les traversées d’horloges et le réseau gardent leur profondeur.
+
 ## Priorité 3 — Débit, latence et évolution gigabit
 
 À 50 MHz, 32 bits par cycle offrent un plafond brut de **1,6 Gbit/s** par
@@ -176,22 +196,20 @@ peut être plus élevée si des paquets progressent simultanément.
    Si l'attente domine, précharger la clé plus tôt ou chevaucher deux requêtes
    avec transfert explicite du résultat en cas de même compartiment du
    limiteur. Préserver les compteurs, le secret, la décision KoD et l'ordre.
-4. **Saturation ICMP à traiter avant de valider le profil gigabit.**
+4. **Rafale ICMP absorbée par la FIFO RX du cœur à horloges séparées.**
    Les [voies ICMP et ICMPv6](../rtl/src/control32.rs) lisent un octet par
    cycle à 50 MHz, soit au mieux 400 Mbit/s, contre 1 Gbit/s offert par le
-   banc. Dans la [rafale de reproduction](../rtl/tests/top_split32.rs),
-   la FIFO RX partagée atteint ses 512 mots et tronque six trames ICMP.
-   Trois pings valides sur douze restent sans réponse
-   (séquences 19, 21 et 23). Les douze requêtes NTP reçoivent une réponse
-   dans ce scénario. En ajoutant 40 µs de pause avant chacun des trois
-   derniers groupes, les douze pings valides reçoivent aussi une réponse.
-   En simulation, l'écart maximal entre l'espacement des T2 et celui des
-   trames sur le fil est de 6,1 ns. Après vidage, les 16 crédits
-   d'horodatage sont disponibles et le trafic suivant passe.
-   Traiter le goulot ICMP ou isoler sa congestion en amont de la FIFO
-   partagée. Rejouer la rafale dense après modification et vérifier le
-   débit ICMP supporté, la latence et l'horodatage NTP sous charge, ainsi
-   que la restitution des crédits RX après la surcharge.
+   banc. La [rafale de reproduction](../rtl/tests/top_split32.rs)
+   tronquait six trames avec l'ancienne FIFO de 512 mots. Trois pings
+   valides sur douze perdaient leur réponse, les séquences 19, 21 et 23.
+   Avec 2 048 mots, le banc mesure un pic de 1 762 mots. Les douze pings
+   valides et les douze requêtes NTP reçoivent une réponse dans la même
+   rafale. L'écart maximal entre l'espacement des T2 et celui des trames
+   sur le fil vaut 6,07 ns. Le banc observe le vidage, récupère les
+   16 crédits d'horodatage et vérifie que le trafic suivant passe.
+   Le débit ICMP soutenu reste borné par la voie à un octet par cycle.
+   Un flot ICMP long à 1 Gbit/s exige encore d'accélérer cette voie ou
+   d'isoler sa congestion en amont de la FIFO partagée.
 5. **Horodatage.** Refaire les [huit phases MII](reports/split32/final_timestamp.log)
    après toute modification de latence. Conserver les fenêtres historiques
    T1 − SFD de −24,9 à +10,0 ns et T3 − SFD de −24,9 à +10,2 ns. Ajouter les
