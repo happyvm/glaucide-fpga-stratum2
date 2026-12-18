@@ -174,7 +174,7 @@
 //! Inputs and output on registered channels (stream.rs, netlist note). To be
 //! added to `rtl/src/bin/gen_all.rs` / `tools/gen_verilog.sh` (`selection`)
 //! by the orchestrator (not done here: files outside this task).
-use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use super::ntp_types::{peer_id, PeerStat, Selected, PHI_Q32};
 use super::root_distance::{add_phi_sat, add_sat, clip, disp_sat, half_sat, jitter_sat};
 use txhdl::types::{Bit, U};
@@ -242,10 +242,6 @@ fn pick33(i: U<2>, a: U<33>, b: U<33>, c: U<33>, d: U<33>) -> U<33> {
     mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
 }
 #[lower]
-fn pick32(i: U<2>, a: U<32>, b: U<32>, c: U<32>, d: U<32>) -> U<32> {
-    mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
-}
-#[lower]
 fn pick8(i: U<2>, a: U<8>, b: U<8>, c: U<8>, d: U<8>) -> U<8> {
     mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
 }
@@ -285,22 +281,19 @@ pub struct Selection {
     pub off1: Reg<U<64>>,
     pub off2: Reg<U<64>>,
     pub off3: Reg<U<64>>,
-    pub dly0: Reg<U<64>>,
-    pub dly1: Reg<U<64>>,
-    pub dly2: Reg<U<64>>,
-    pub dly3: Reg<U<64>>,
-    pub dsp0: Reg<U<64>>,
-    pub dsp1: Reg<U<64>>,
-    pub dsp2: Reg<U<64>>,
-    pub dsp3: Reg<U<64>>,
+    // One asynchronous read per field. DIST and OUT never overlap, so
+    // both use the same address port. Reset clears ok0..3, making stale
+    // RAM rows ineligible until a fresh PeerStat writes all six fields.
+    #[distributed]
+    pub dly: Mem<U<64>, 4, DefaultClock>,
+    #[distributed]
+    pub dsp: Mem<U<64>, 4, DefaultClock>,
     pub jit0: Reg<U<64>>,
     pub jit1: Reg<U<64>>,
     pub jit2: Reg<U<64>>,
     pub jit3: Reg<U<64>>,
-    pub t40: Reg<U<64>>,
-    pub t41: Reg<U<64>>,
-    pub t42: Reg<U<64>>,
-    pub t43: Reg<U<64>>,
+    #[distributed]
+    pub t4: Mem<U<64>, 4, DefaultClock>,
     pub str0: Reg<U<8>>,
     pub str1: Reg<U<8>>,
     pub str2: Reg<U<8>>,
@@ -309,18 +302,12 @@ pub struct Selection {
     pub lp1: Reg<U<2>>,
     pub lp2: Reg<U<2>>,
     pub lp3: Reg<U<2>>,
-    pub rid0: Reg<U<32>>,
-    pub rid1: Reg<U<32>>,
-    pub rid2: Reg<U<32>>,
-    pub rid3: Reg<U<32>>,
-    pub rdl0: Reg<U<32>>,
-    pub rdl1: Reg<U<32>>,
-    pub rdl2: Reg<U<32>>,
-    pub rdl3: Reg<U<32>>,
-    pub rds0: Reg<U<32>>,
-    pub rds1: Reg<U<32>>,
-    pub rds2: Reg<U<32>>,
-    pub rds3: Reg<U<32>>,
+    #[distributed]
+    pub rid: Mem<U<32>, 4, DefaultClock>,
+    #[distributed]
+    pub rdl: Mem<U<32>, 4, DefaultClock>,
+    #[distributed]
+    pub rds: Mem<U<32>, 4, DefaultClock>,
     // ---- per event ----
     /// Root distance, min(rd, 2^33 - 1), and eligibility.
     pub rd0: Reg<U<33>>,
@@ -566,44 +553,16 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
 
             // ------------------------------------------------ root distance of peer ia
             let now_r = self.now_r.get();
-            let t4i = pick64(
-                ia,
-                self.t40.get(),
-                self.t41.get(),
-                self.t42.get(),
-                self.t43.get(),
-            );
+            // sp stays fixed throughout OUT, including downstream stalls.
+            let meta_peer = mux(s_out, sp, ia);
+            let t4i = self.t4.read(meta_peer);
             let age0 = crate::ntp_types::elapsed(now_r, t4i);
             let agec = mux(age0 > AGE_MAX, U::<64>::from(AGE_MAX), age0);
             let age16 = (agec >> 16u32).slice::<0, 34>();
-            let rdl = pick32(
-                ia,
-                self.rdl0.get(),
-                self.rdl1.get(),
-                self.rdl2.get(),
-                self.rdl3.get(),
-            );
-            let rds = pick32(
-                ia,
-                self.rds0.get(),
-                self.rds1.get(),
-                self.rds2.get(),
-                self.rds3.get(),
-            );
-            let dly = pick64(
-                ia,
-                self.dly0.get(),
-                self.dly1.get(),
-                self.dly2.get(),
-                self.dly3.get(),
-            );
-            let dsp = pick64(
-                ia,
-                self.dsp0.get(),
-                self.dsp1.get(),
-                self.dsp2.get(),
-                self.dsp3.get(),
-            );
+            let rdl = self.rdl.read(meta_peer);
+            let rds = self.rds.read(meta_peer);
+            let dly = self.dly.read(meta_peer);
+            let dsp = self.dsp.read(meta_peer);
             let jit = jit_a;
             let oki = pickb(
                 ia,
@@ -642,15 +601,9 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 self.str2.get(),
                 self.str3.get(),
             );
-            let rid_i = pick32(
-                ia,
-                self.rid0.get(),
-                self.rid1.get(),
-                self.rid2.get(),
-                self.rid3.get(),
-            );
+            let ref_id = self.rid.read(meta_peer);
             let follows_system = self.prev_v.get() & Bit::from(str_i >= 2u8)
-                & Bit::from(rid_i == peer_id(peer_ids.get(), o));
+                & Bit::from(ref_id == peer_id(peer_ids.get(), o));
             let el_new = oki & !self.dependent.get() & Bit::from(rd_sat < MAXDIST_Q32);
             let dist_w = s_dist & ph3;
             check!(
@@ -979,72 +932,12 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                         U::<8>::from(0u8),
                     ),
                     leap: mux(ok, self.leap_vote.get(), U::<2>::from(0u8)),
-                    ref_id: mux(
-                        ok,
-                        pick32(
-                            sp,
-                            self.rid0.get(),
-                            self.rid1.get(),
-                            self.rid2.get(),
-                            self.rid3.get(),
-                        ),
-                        U::<32>::from(0u8),
-                    ),
-                    root_delay: mux(
-                        ok,
-                        pick32(
-                            sp,
-                            self.rdl0.get(),
-                            self.rdl1.get(),
-                            self.rdl2.get(),
-                            self.rdl3.get(),
-                        ),
-                        U::<32>::from(0u8),
-                    ),
-                    root_disp: mux(
-                        ok,
-                        pick32(
-                            sp,
-                            self.rds0.get(),
-                            self.rds1.get(),
-                            self.rds2.get(),
-                            self.rds3.get(),
-                        ),
-                        U::<32>::from(0u8),
-                    ),
-                    delay: mux(
-                        ok,
-                        pick64(
-                            sp,
-                            self.dly0.get(),
-                            self.dly1.get(),
-                            self.dly2.get(),
-                            self.dly3.get(),
-                        ),
-                        U::<64>::from(0u8),
-                    ),
-                    disp: mux(
-                        ok,
-                        pick64(
-                            sp,
-                            self.dsp0.get(),
-                            self.dsp1.get(),
-                            self.dsp2.get(),
-                            self.dsp3.get(),
-                        ),
-                        U::<64>::from(0u8),
-                    ),
-                    t4: mux(
-                        ok,
-                        pick64(
-                            sp,
-                            self.t40.get(),
-                            self.t41.get(),
-                            self.t42.get(),
-                            self.t43.get(),
-                        ),
-                        U::<64>::from(0u8),
-                    ),
+                    ref_id: mux(ok, ref_id, U::<32>::from(0u8)),
+                    root_delay: mux(ok, rdl, U::<32>::from(0u8)),
+                    root_disp: mux(ok, rds, U::<32>::from(0u8)),
+                    delay: mux(ok, dly, U::<64>::from(0u8)),
+                    disp: mux(ok, dsp, U::<64>::from(0u8)),
+                    t4: mux(ok, t4i, U::<64>::from(0u8)),
                 });
             }
 
@@ -1226,10 +1119,16 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 // Take.
                 take ? { st: U::<5>::from(DIST), now_r: now.get(), ia: U::<2>::from(0u8), ph: U::<2>::from(0u8), epoch: ps.epoch },
                 take & Bit::from(ps.epoch != self.epoch.get()) ? { ever: Bit::Zero, prev_v: Bit::Zero, ok: Bit::Zero },
-                tk0 ? { epoch0: ps.epoch, ok0: ps_ok, off0: ps.offset, dly0: ps.delay, dsp0: ps.disp, jit0: ps.jitter, t40: ps.t4, str0: ps.stratum, lp0: ps.leap, rid0: ps.ref_id, rdl0: ps.root_delay, rds0: ps.root_disp },
-                tk1 ? { epoch1: ps.epoch, ok1: ps_ok, off1: ps.offset, dly1: ps.delay, dsp1: ps.disp, jit1: ps.jitter, t41: ps.t4, str1: ps.stratum, lp1: ps.leap, rid1: ps.ref_id, rdl1: ps.root_delay, rds1: ps.root_disp },
-                tk2 ? { epoch2: ps.epoch, ok2: ps_ok, off2: ps.offset, dly2: ps.delay, dsp2: ps.disp, jit2: ps.jitter, t42: ps.t4, str2: ps.stratum, lp2: ps.leap, rid2: ps.ref_id, rdl2: ps.root_delay, rds2: ps.root_disp },
-                tk3 ? { epoch3: ps.epoch, ok3: ps_ok, off3: ps.offset, dly3: ps.delay, dsp3: ps.disp, jit3: ps.jitter, t43: ps.t4, str3: ps.stratum, lp3: ps.leap, rid3: ps.ref_id, rdl3: ps.root_delay, rds3: ps.root_disp },
+                take ? dly.at(pk): ps.delay,
+                take ? dsp.at(pk): ps.disp,
+                take ? t4.at(pk): ps.t4,
+                take ? rid.at(pk): ps.ref_id,
+                take ? rdl.at(pk): ps.root_delay,
+                take ? rds.at(pk): ps.root_disp,
+                tk0 ? { epoch0: ps.epoch, ok0: ps_ok, off0: ps.offset, jit0: ps.jitter, str0: ps.stratum, lp0: ps.leap },
+                tk1 ? { epoch1: ps.epoch, ok1: ps_ok, off1: ps.offset, jit1: ps.jitter, str1: ps.stratum, lp1: ps.leap },
+                tk2 ? { epoch2: ps.epoch, ok2: ps_ok, off2: ps.offset, jit2: ps.jitter, str2: ps.stratum, lp2: ps.leap },
+                tk3 ? { epoch3: ps.epoch, ok3: ps_ok, off3: ps.offset, jit3: ps.jitter, str3: ps.stratum, lp3: ps.leap },
                 // Distances.
                 d0 ? { rd0: rd_sat, el0: el_new },
                 d1 ? { rd1: rd_sat, el1: el_new },

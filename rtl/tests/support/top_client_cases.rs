@@ -572,19 +572,21 @@ struct TxFrame {
     sfd_tick: u64,
 }
 
-/// Registers of the design read by the tests.
+include!("peer_word.rs");
+
+/// Registers and per-peer memory words read by the tests.
 struct Probes {
     acc: Reg<U<96>>,
     warp: Option<Reg<U<96>>>,
     m_fl: txhdl::comp::Mem<U<11>, 4>,
     m_t1: txhdl::comp::Mem<U<64>, 4>,
-    rid0: Reg<U<32>>,
-    rid1: Reg<U<32>>,
+    rid0: PeerWord<U<32>>,
+    rid1: PeerWord<U<32>>,
     str0: Reg<U<8>>,
     off0: Reg<U<64>>,
-    dly0: Reg<U<64>>,
-    t40: Reg<U<64>>,
-    t41: Reg<U<64>>,
+    dly0: PeerWord<U<64>>,
+    t40: PeerWord<U<64>>,
+    t41: PeerWord<U<64>>,
     servo_stp: Reg<U<96>>,
     servo_st: Reg<U<3>>,
     ua_st: Reg<U<1>>,
@@ -623,13 +625,13 @@ fn probes<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(c: &CoreW<R, T, C, K>)
         warp,
         m_fl: c.client.m_fl.clone(),
         m_t1: c.client.m_t1.clone(),
-        rid0: c.sync.selection.rid0.clone(),
-        rid1: c.sync.selection.rid1.clone(),
+        rid0: PeerWord(c.sync.selection.rid.clone(), 0),
+        rid1: PeerWord(c.sync.selection.rid.clone(), 1),
         str0: c.sync.selection.str0.clone(),
         off0: c.sync.selection.off0.clone(),
-        dly0: c.sync.selection.dly0.clone(),
-        t40: c.sync.selection.t40.clone(),
-        t41: c.sync.selection.t41.clone(),
+        dly0: PeerWord(c.sync.selection.dly.clone(), 0),
+        t40: PeerWord(c.sync.selection.t4.clone(), 0),
+        t41: PeerWord(c.sync.selection.t4.clone(), 1),
         servo_stp: c.sync.servo.stp.clone(),
         servo_st: c.sync.servo.st.clone(),
         ua_st: c.uarb4.st.clone(),

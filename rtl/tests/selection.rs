@@ -1117,6 +1117,44 @@ fn peer_switches_one_unit_past_hysteresis_threshold() {
 }
 
 #[test]
+fn selected_metadata_stays_with_the_winning_peer_under_backpressure() {
+    const NOW: u64 = 20 << 32;
+    let rows = [0, 1, 2, 3].map(|peer| Stat {
+        peer,
+        valid: 1,
+        reach: 1,
+        stratum: 2 + peer,
+        delay: (1 << 29) + peer,
+        disp: 100 + peer,
+        jitter: 1000,
+        ref_id: 0x5445_5300 + peer,
+        root_delay: 1000 + peer,
+        root_disp: 2000 + peer,
+        t4: NOW - (peer << 32),
+        ..Stat::default()
+    });
+    // Load in reverse order, then lose the best peer one by one.
+    // The third output must wait with a full result channel.
+    let lost = |s: Stat| Stat { reach: 0, ..s };
+    let events = [
+        rows[3], rows[2], rows[1], rows[0], lost(rows[0]), lost(rows[1]),
+        lost(rows[2]), lost(rows[3]),
+    ].map(|s| (NOW, s));
+    let got = drive(4, &events, true, |_| 0, |t| t > 3000 && t % 401 == 0);
+    for (g, expected) in got.iter().zip([None, None, Some(1), Some(0), Some(1), Some(2), Some(3), None]) {
+        let s = g.sel;
+        if let Some(i) = expected {
+            let r = rows[i];
+            assert_eq!((s.valid, s.peer), (1, r.peer));
+            assert_eq!((s.ref_id, s.root_delay, s.root_disp), (r.ref_id, r.root_delay, r.root_disp));
+            assert_eq!((s.delay, s.disp, s.t4), (r.delay, r.disp, r.t4));
+        } else {
+            assert_eq!(s, Sel::default());
+        }
+    }
+}
+
+#[test]
 fn selection_fails_over_then_recovers_with_one_source() {
     const NOW: u64 = 20 << 32;
     let primary = Stat {
