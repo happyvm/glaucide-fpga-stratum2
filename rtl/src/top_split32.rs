@@ -37,6 +37,7 @@ use crate::net50::rx_layers32::{
 use crate::net50::tx_arb32::TxArb32 as TxArbOf;
 use crate::net50::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
 use crate::net50::udp6_tx32::{Udp6Tx32 as Udp6Tx, Udp6TxReq};
+use crate::net50::udp_rx32::UdpRx32Of;
 use crate::net50::udp_arb32::{MetaArb32 as MetaArb, UdpArb432 as UdpArb4, UdpArb632 as UdpArb6};
 use crate::ntp_types::Sample;
 use crate::split_clock::{ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed};
@@ -71,9 +72,8 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub udp4_rx: UdpDatagrams32<false, true>,
     pub ipv6_rx: Ipv6Rx,
     pub icmp6: Icmpv6,
-    pub udp6_rx: UdpDatagrams32<true, true>,
+    pub udp6_rx: UdpRx32Of<true>,
     pub unreachable6: Icmp6Unreachable32<true>,
-    pub icmp6_arb: IpArb6,
     pub demux4: NtpDemux,
     pub demux6: NtpDemux,
     pub cmerge: MetaArb,
@@ -125,7 +125,6 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit
             icmp6: Default::default(),
             udp6_rx: Default::default(),
             unreachable6: Default::default(),
-            icmp6_arb: Default::default(),
             demux4: Default::default(),
             demux6: Default::default(),
             cmerge: Default::default(),
@@ -268,7 +267,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (i6p_tx, i6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (u6m_tx, u6m_rx) = chan::<IpDesc32, DefaultClock>();
         let (u6p_tx, u6p_rx) = chan::<FrameWord32, DefaultClock>();
-        let (open6m_tx, open6m_rx) = chan::<IpDesc32, DefaultClock>();
+        let (open6m_tx, open6m_rx) = chan::<Meta, DefaultClock>();
         let (open6p_tx, open6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n4m_tx, n4m_rx) = chan::<Meta, DefaultClock>();
         let (n4p_tx, n4p_rx) = chan::<FrameWord32, DefaultClock>();
@@ -307,8 +306,6 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (ut4p_tx, ut4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ie6r_tx, ie6r_rx) = chan::<Ip6TxReq, DefaultClock>();
         let (ie6p_tx, ie6p_rx) = chan::<FrameWord32, DefaultClock>();
-        let (err6r_tx, err6r_rx) = chan::<Ip6TxReq, DefaultClock>();
-        let (err6p_tx, err6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ic6r_tx, ic6r_rx) = chan::<Ip6TxReq, DefaultClock>();
         let (ic6p_tx, ic6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ut6r_tx, ut6r_rx) = chan::<Ip6TxReq, DefaultClock>();
@@ -479,8 +476,14 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             ),
                             join2(
                                 join2(
-                                    self.unreachable6.run((u6m_rx, u6p_rx), (open6m_tx, open6p_tx, err6r_tx, err6p_tx)),
-                                    self.udp6_rx.run((open6m_rx, open6p_rx), (n6m_tx, n6p_tx)),
+                                    self.unreachable6.run(
+                                        (u6m_rx, u6p_rx, ie6r_rx, ie6p_rx),
+                                        (open6m_tx, open6p_tx, ic6r_tx, ic6p_tx),
+                                    ),
+                                    self.udp6_rx.run(
+                                        (open6m_rx, open6p_rx, tie(U::<16>::from(123u16))),
+                                        (n6m_tx, n6p_tx),
+                                    ),
                                 ),
                                 self.demux4
                                     .run((n4m_rx, n4p_rx), (s4m_tx, s4p_tx, c4m_tx, c4p_tx)),
@@ -602,10 +605,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx), (a4r_tx, a4p_tx)),
                         ),
                         join2(
-                            join2(
-                                self.icmp6_arb.run((ie6r_rx, ie6p_rx, err6r_rx, err6p_rx), (ic6r_tx, ic6p_tx)),
-                                self.arb6.run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
-                            ),
+                            self.arb6.run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
                             join2(
                                 self.ipv4_tx
                                     .run((a4r_rx, a4p_rx, local_ip4_d), (h1_tx, p1_tx)),

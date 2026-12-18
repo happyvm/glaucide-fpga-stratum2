@@ -714,8 +714,13 @@ limiteur ICMPv6. Le profil scindé réserve les ports dynamiques 49152–65535
 aux réponses amont provenant du port 123, conformément à son admission UDP
 existante. [RFC 4443 §2.4](https://www.rfc-editor.org/rfc/rfc4443.html#section-2.4)
 
+Un test de concurrence bloque temporairement l’émission pendant une rafale
+qui combine erreur de port, écho ICMPv6, découverte de voisins et NTP dans
+les deux familles. Il vérifie les adresses et chaque octet des réponses de
+contrôle, ainsi que l’absence de perte ou de doublon NTP.
+
 ```sh
-cargo test --release -p ntp_fpga --test top_native32 --test top_split32 -- rfc4443_s3_1 rfc4443_s2_4
+cargo test --release -p ntp_fpga --test top_native32 --test top_split32 -- rfc4443_s3_1 rfc4443_s2_4 gigabit_icmp6_error_echo_and_nd
 ```
 
 ## Distinction entre T2 et T3 côté client

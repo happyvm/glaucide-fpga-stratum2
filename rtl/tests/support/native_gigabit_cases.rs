@@ -962,6 +962,34 @@ fn rfc4443_s3_1_closed_ipv6_udp_port_returns_port_unreachable() {
 }
 
 #[test]
+fn gigabit_icmp6_error_echo_and_nd_keep_their_own_headers_during_tx_stalls() {
+    let remote = 0x2001_0db8_1200_3456_7800_90ab_cdef_5432;
+    let peer_mac = 0x0200_0000_0042;
+    let requests = giga_requests(&[true, false], 4);
+    let (echo, reply) = giga_echo_pair(true, 255, 0xabcd);
+    let mut option = vec![1, 1];
+    option.extend_from_slice(&mac6(UP6_MAC));
+    let ns = giga_ns(LL, UP6, sn_addr(LL), giga_solicited_mac(LL), &option);
+    let na = giga_na(LL, UP6, UP6_MAC, true);
+    for (first, size) in [(true, 119), (false, 1201)] {
+        let payload: Vec<_> = (0..size).map(|i| (i * 43) as u8).collect();
+        let closed = udp6_frame(MAC, peer_mac, remote, Test::LOCAL_GUA, 12345, 99, &payload);
+        let mut msg = vec![1, 4, 0, 0, 0, 0, 0, 0];
+        msg.extend_from_slice(&closed[14..closed.len().min(14 + 1232)]);
+        let mut error = icmp6_frame(peer_mac, MAC, Test::LOCAL_GUA, remote, msg);
+        error[21] = 64;
+
+        let (a, b) = if first { (&closed, &echo) } else { (&echo, &closed) };
+        let frames = [a, &requests[0], b, &requests[1], &ns, &requests[2], &requests[3]];
+        let (replies, dropped) = run_giga_with::<GigaCfg<false>, DisciplinedClock>(
+            frames.map(|q| with_fcs(q)), 5000, &[], |_| {},
+        );
+        assert!(!dropped);
+        giga_check_mixed_replies(&requests, replies, vec![reply.clone(), error, na.clone()]);
+    }
+}
+
+#[test]
 fn rfc4443_s2_4_closed_udp_errors_require_valid_input_and_are_rate_limited() {
     let requests = giga_requests(&[true], 2);
     let valid = udp6_frame(MAC, UP6_MAC, UP6, LL, 53535, 124, &[1, 2, 3, 4, 5]);
