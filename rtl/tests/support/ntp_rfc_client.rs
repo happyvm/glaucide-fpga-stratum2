@@ -553,31 +553,102 @@ fn rfc5905_s8_t3_equality_uses_all_bits_and_only_accepted_samples() {
     }
 }
 
+struct InterleavedPeer;
+
+impl ConfigSet for InterleavedPeer {
+    const UPSTREAM_XLEAVE: bool = true;
+    const LOCAL_MAC: u64 = Board::LOCAL_MAC;
+    const LOCAL_IP4: u32 = Board::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = Board::GATEWAY_IP4;
+    const NETMASK4: u32 = Board::NETMASK4;
+    const GATEWAY_IP6: u128 = Board::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = Board::LOCAL_GUA;
+    const GUA_ENABLED: bool = Board::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = Board::UPSTREAM;
+    const POLL_LOG2: u8 = Board::POLL_LOG2;
+    const PRECISION_LOG2: i8 = Board::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = Board::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = Board::KOD_ENABLE;
+    const RATE_SECRET: u64 = Board::RATE_SECRET;
+    const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
+}
+
 #[test]
-#[ignore = "the upstream client implements basic mode; enable when interleaved mode is available"]
 fn rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps() {
-    let observed = [false, true].map(|v6| {
-        let (mut b, first, _) = rfc_poll(v6);
+    for v6 in [false, true] {
+        let peer = if v6 { PEER6 } else { PEER4 as u128 };
+        let mut b = bench_config::<true, true, InterleavedPeer>();
+        b.poll.set(U::from(4u8));
+        b.rnd.set(U::from(0x1357_9bdf_8246_aaceu64));
+        b.slot(0, peer, v6, true);
+        b.until_reqs(1, 300);
+        let first = b.reqs[0].clone();
         assert_eq!(&first.bytes[24..40], &[0; 16]);
-        assert_ne!(first.t1(), T0, "wire nonce must differ from measured T1");
+        assert_ne!(first.t1(), T0);
+        b.confirm(first.t1(), T0);
 
         let reply = rfc_time_reply(&first, T0);
         let remote_receive = u64::from_be_bytes(reply.pay[32..40].try_into().unwrap());
+        let remote_transmit = u64::from_be_bytes(reply.pay[40..48].try_into().unwrap());
         let local_receive = reply.rx_ts;
         b.feed(reply);
         assert_eq!(b.samples_got.len(), 1);
-        assert!(b.misses.is_empty());
 
         b.advance(2 * SEC, 1, 300);
-        let next = &b.reqs[1];
+        let next = b.reqs[1].clone();
         let origin = u64::from_be_bytes(next.bytes[24..32].try_into().unwrap());
         let receive = u64::from_be_bytes(next.bytes[32..40].try_into().unwrap());
-        let transmit = next.t1();
-        assert_ne!(transmit, receive);
-        ((origin, receive, transmit), (remote_receive, local_receive, T0))
-    });
-    let (actual, expected): (Vec<_>, Vec<_>) = observed.into_iter().unzip();
-    assert_eq!(actual, expected, "interleaved request timestamps on IPv4 and IPv6");
+        assert_eq!(origin, remote_receive);
+        assert_ne!(receive, 0);
+        assert_ne!(receive, local_receive, "the wire token must not expose T4");
+        assert_ne!(next.t1(), receive);
+        b.confirm(next.t1(), T0 + 2 * SEC);
+
+        // A basic-to-interleaved transition may return the same T3 as before.
+        // T2 on the wire is new, while the measurement uses the previous T2.
+        let mut answer = rfc_time_reply(&next, T0 + 2 * SEC);
+        answer.pay[24..32].copy_from_slice(&receive.to_be_bytes());
+        answer.pay[40..48].copy_from_slice(&remote_transmit.to_be_bytes());
+        let mut wrong = answer.clone();
+        wrong.pay[31] ^= 1;
+        b.feed(wrong);
+        assert_eq!(b.samples_got.len(), 1);
+        b.feed(answer);
+        assert_eq!(b.samples_got.len(), 2);
+        let first_sample = b.samples_got[0].0;
+        let interleaved = b.samples_got[1].0;
+        assert_eq!(interleaved.t4.raw(), local_receive as u128);
+        assert_eq!(interleaved.offset, first_sample.offset);
+        assert_eq!(interleaved.delay, first_sample.delay);
+        assert!(b.misses.is_empty());
+
+        // The server can respond in basic mode after dropping its xleave cache.
+        b.advance(2 * SEC, 1, 300);
+        let fallback = b.reqs[2].clone();
+        b.confirm(fallback.t1(), T0 + 4 * SEC);
+        let response = rfc_time_reply(&fallback, T0 + 4 * SEC);
+        let new_t4 = response.rx_ts;
+        b.feed(response);
+        assert_eq!(b.samples_got.len(), 3);
+        assert_eq!(b.samples_got[2].0.t4.raw(), new_t4 as u128);
+
+        b.advance(2 * SEC, 1, 300);
+        let retry = b.reqs[3].clone();
+        assert_ne!(&retry.bytes[24..32], &[0; 8]);
+        b.confirm(retry.t1(), T0 + 6 * SEC);
+        b.advance(16 * SEC, 1, 300);
+        let lost = b.reqs[4].clone();
+        assert_eq!(&lost.bytes[24..32], &retry.bytes[24..32], "reuse the server cookie after loss");
+        assert_ne!(&lost.bytes[32..40], &retry.bytes[32..40], "do not reuse the wire receive token");
+        b.confirm(lost.t1(), T0 + 22 * SEC);
+        b.advance(16 * SEC, 1, 300);
+        let basic = b.reqs[5].clone();
+        assert_eq!(&basic.bytes[24..40], &[0; 16], "bound retries of the old cookie");
+        b.confirm(basic.t1(), T0 + 38 * SEC);
+        b.feed(rfc_time_reply(&basic, T0 + 38 * SEC));
+        assert_eq!(b.samples_got.len(), 4);
+        assert_eq!(b.misses.len(), 2);
+    }
 }
 
 #[test]

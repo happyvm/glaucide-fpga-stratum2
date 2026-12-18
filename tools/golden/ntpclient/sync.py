@@ -6,6 +6,7 @@ the formulas and roundings are those of the module header of sync_state.rs
 delay / dispersion in 16.16.
 """
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 PHI_Q32 = 64425                 # 15 ppm in 2^-32 s per second (rtl/src/ntp_types.rs)
@@ -29,6 +30,7 @@ class Selected:
     disp: int = 0
     t4: int = 0
     offset: int = 0            # signed 32.32, optionally packed into 64 bits
+    leap: int = 0
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,12 @@ def root_disp_of(sel: Selected, now: int, precision: int) -> int:
     return sat32(sel.root_disp + sat32(ceil48(total)))
 
 
+def leap_window(now: int) -> bool:
+    seconds = (now >> 32) & M32
+    date = datetime(2000, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=(seconds - 3155673600) & M32)
+    return (date + timedelta(days=1)).month != date.month
+
+
 def outputs(state: State, now: int, servo_synced: bool, precision: int, peer_refs) -> (Out, State):
     """Steady-state outputs and the new held values (ref_id, ref_ts, roots)."""
     ok = state.v and servo_synced and fresh(state, now)
@@ -123,6 +131,6 @@ def outputs(state: State, now: int, servo_synced: bool, precision: int, peer_ref
                        root_delay=root_delay_of(s),
                        root_disp=root_disp_of(s, now, precision))
         return Out(True, s.stratum + 1, held.ref_id, held.ref_ts, held.root_delay,
-                   held.root_disp, 0), held
+                   held.root_disp, s.leap if s.leap in (1, 2) and leap_window(now) else 0), held
     return Out(False, 16, state.ref_id, state.ref_ts, state.root_delay,
                state.root_disp, 3), state

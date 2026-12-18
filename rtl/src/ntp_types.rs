@@ -148,7 +148,7 @@ pub struct Selected {
     pub jitter: U<64>,
     /// Root distance of the system peer (32.32).
     pub root_dist: U<64>,
-    /// Of the system peer: stratum, leap, ref id, root delay/dispersion
+    /// System peer stratum and reference data, plus the surviving peers' leap vote.
     /// (16.16), delay (32.32) and filter dispersion (32.32), and the time
     /// (our clock) of its last sample.
     pub stratum: U<8>,

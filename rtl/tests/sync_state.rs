@@ -74,7 +74,7 @@ fn bench_for_epoch<const TAGGED: bool>() -> Bench {
             tie(U::<32>::from(REFS[2])),
             tie(U::<32>::from(REFS[3])),
         ),
-        (synced_o, stratum_o, ref_id_o, ref_ts_o, rd_o, rs_o, leap_o),
+        (synced_o, stratum_o, ref_id_o, ref_ts_o, rd_o, rs_o, leap_o, signal::<U<32>, DefaultClock>().0),
     ));
     let b = Bench {
         sim: Running::new(fut),
@@ -220,12 +220,14 @@ fn rfc5905_s7_3_current_sync_state_suppresses_leap_warnings() {
 }
 
 #[test]
-#[ignore = "the server does not yet publish calendar-qualified leap announcements"]
 fn rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day() {
     const DAY: u64 = 86_400;
     let observed = [
         (3_644_697_600u64, 1u8), // 2015-07-01 00:00 UTC, insertion
         (4_044_470_400u64, 2u8), // 2028-03-01 00:00 UTC, synthetic deletion
+        (1_963_904u64, 1u8), // 2036-03-01, after the NTP era rollover
+        (2_021_563_904u64, 2u8), // 2100-03-01, a non-leap century year
+        (2_147_794_304u64, 1u8), // 2104-03-01
     ].map(|(month_start, warning)| {
         let mut b = bench();
         let times = [
@@ -243,6 +245,7 @@ fn rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day() {
                 t4: U::from(time),
                 ..sel()
             });
+            b.run(32);
             let state = b.settle();
             assert_eq!((state.synced, state.stratum), (true, 2));
             state.leap
@@ -251,6 +254,93 @@ fn rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day() {
     });
     let (actual, expected): (Vec<_>, Vec<_>) = observed.into_iter().unzip();
     assert_eq!(actual, expected, "leap announcement at the UTC month boundary");
+}
+
+#[test]
+fn rfc5905_s7_3_leap_clock_command_is_one_second_and_fires_once() {
+    use ntp_fpga::client_sync::LeapApply;
+    const BOUNDARY: u32 = 3_644_697_600;
+    for warning in [1u8, 2u8] {
+        let (time, time_i) = signal::<U<96>, DefaultClock>();
+        let (li, li_i) = signal::<U<2>, DefaultClock>();
+        let (status_o, status) = signal::<U<8>, DefaultClock>();
+        let (step_o, step) = signal::<U<96>, DefaultClock>();
+        let (pulse_o, pulse) = signal::<Bit, DefaultClock>();
+        let mut dut = LeapApply::<true>::default();
+        let mut sim = Running::new(dut.run(
+            (time_i, tie(U::from(2u8)), li_i, tie(U::from(BOUNDARY)),
+                tie(U::<96>::from(0u8)), tie(Bit::Zero)),
+            (status_o, step_o, pulse_o),
+        ));
+        let target = BOUNDARY - u32::from(warning == 2);
+        time.set(U::new(((target - 1) as u128) << 64));
+        li.set(U::from(warning));
+        for _ in 0..4 { sim.cycle(); }
+        assert_eq!(status.get().raw(), (2 | (warning << 6)) as u128);
+        time.set(U::new((target as u128) << 64));
+        let mut observed = vec![];
+        for _ in 0..8 {
+            sim.cycle();
+            if pulse.get().to_bool() {
+                observed.push(step.get().raw());
+            }
+        }
+        let expected = if warning == 1 { (1u128 << 96) - (1u128 << 64) } else { 1u128 << 64 };
+        assert_eq!(observed, [expected]);
+        // In the insertion case the clock repeats the previous second.
+        time.set(U::new(((target - 1) as u128) << 64));
+        for _ in 0..4 { sim.cycle(); assert!(!pulse.get().to_bool()); }
+        time.set(U::new((target as u128) << 64));
+        for _ in 0..4 { sim.cycle(); assert!(!pulse.get().to_bool()); }
+        assert_eq!(status.get().raw(), 2);
+    }
+}
+
+#[test]
+fn leap_step_changes_the_real_accumulator_by_exactly_one_second() {
+    use ntp_fpga::client_sync::LeapApply;
+    use ntp_fpga::clock::{DisciplinedClock, ACC_MOD, INCR};
+    use txhdl::comp::join2;
+    const BOUNDARY: u32 = 3_644_697_600;
+    for warning in [1u8, 2u8] {
+        let (time_o, time) = signal::<U<96>, DefaultClock>();
+        let time_feedback = time.clone();
+        let (bootstrap, bootstrap_i) = signal::<U<96>, DefaultClock>();
+        let (bootstrap_en, bootstrap_en_i) = signal::<Bit, DefaultClock>();
+        let (status_o, _) = signal::<U<8>, DefaultClock>();
+        let (step_o, step) = signal::<U<96>, DefaultClock>();
+        let (step_en_o, step_en) = signal::<Bit, DefaultClock>();
+        let (stepped_o, stepped) = signal::<Bit, DefaultClock>();
+        let mut controller = LeapApply::<true>::default();
+        let mut clock = DisciplinedClock::default();
+        let mut sim = Running::new(join2(
+            controller.run(
+                (time_feedback, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
+                    bootstrap_i, bootstrap_en_i),
+                (status_o, step_o, step_en_o),
+            ),
+            clock.run((tie(U::from(0u32)), step, step_en), (time_o, stepped_o)),
+        ));
+        let target = BOUNDARY - u32::from(warning == 2);
+        let start = ((target as u128) << 64) - 24 * INCR;
+        bootstrap.set(U::new(start));
+        bootstrap_en.set(Bit::One);
+        sim.cycle();
+        bootstrap_en.set(Bit::Zero);
+        let mut last = time.get().raw();
+        let mut events = 0;
+        for _ in 0..80 {
+            sim.cycle();
+            let current = time.get().raw();
+            if stepped.get().to_bool() && last > (1u128 << 64) {
+                let delta = if warning == 1 { ACC_MOD - (1u128 << 64) } else { 1u128 << 64 };
+                assert_eq!(current, (last + INCR + delta) % ACC_MOD);
+                events += 1;
+            }
+            last = current;
+        }
+        assert_eq!(events, 1);
+    }
 }
 
 #[test]

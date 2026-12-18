@@ -13,6 +13,11 @@ use std::marker::PhantomData;
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
+#[lower]
+fn peer_key(slot: U<2>, k0: U<128>, k1: U<128>, k2: U<128>, k3: U<128>) -> U<128> {
+    mux(slot.bit(1), mux(slot.bit(0), k3, k2), mux(slot.bit(0), k1, k0))
+}
+
 /// UDP port of NTP (our source port and the server's).
 pub const NTP_PORT: u16 = 123;
 /// Request length, bytes.
@@ -137,6 +142,15 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     /// Per-peer T1 read while receiving the payload, before CHK arithmetic.
     pub rx_t1: Reg<U<64>>,
     pub rx_confirmed: Reg<Bit>,
+    pub sample_t4: Reg<U<64>>,
+    pub xleave_origin: Reg<U<64>>,
+    pub xleave_receive: Reg<U<64>>,
+    pub xleave_token: Mem<U<64>, 4, DefaultClock>,
+    /// Confirmed T1, remote T2 and local T4 of the last accepted exchange.
+    pub xleave_t1: Mem<U<64>, 4, DefaultClock>,
+    pub xleave_t2: Mem<U<64>, 4, DefaultClock>,
+    pub xleave_t4: Mem<U<64>, 4, DefaultClock>,
+    pub xleave_attempts: Mem<U<2>, 4, DefaultClock>,
     pub stamp_wait: Reg<U<5>>,
     /// Bit i is set from emitting the nonce until TX confirmation or expiry.
     pub awaiting_tx: Reg<U<4>>,
@@ -256,6 +270,14 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             rxts: Default::default(),
             rx_t1: Default::default(),
             rx_confirmed: Default::default(),
+            sample_t4: Default::default(),
+            xleave_origin: Default::default(),
+            xleave_receive: Default::default(),
+            xleave_token: Default::default(),
+            xleave_t1: Default::default(),
+            xleave_t2: Default::default(),
+            xleave_t4: Default::default(),
+            xleave_attempts: Default::default(),
             stamp_wait: Default::default(),
             awaiting_tx: Default::default(),
             tx_anchor: Default::default(),
@@ -323,18 +345,19 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
 }
 
 impl<const TAGGED: bool, C: ConfigSet> NtpClient32Of<TAGGED, C> {
-    const AUTH: bool = C::CMAC_KEY_ID != 0;
-    const KEYS: [u128; 11] = schedule(C::CMAC_KEY);
-    const SUBKEY: u128 = subkey(Self::KEYS);
-    const SUBKEY_PARTIAL: u128 =
-        (Self::SUBKEY << 1) ^ if Self::SUBKEY >> 127 != 0 { 0x87 } else { 0 };
-    const LENGTH: u8 = if Self::AUTH { CMAC_LEN } else { REQ_LEN as u8 };
-    const TX_ADJ: u64 = if Self::AUTH {
+    const AUTH: bool = C::UPSTREAM_CMAC[0].0 != 0 || C::UPSTREAM_CMAC[1].0 != 0
+        || C::UPSTREAM_CMAC[2].0 != 0 || C::UPSTREAM_CMAC[3].0 != 0;
+    const KEYS: [[u128; 11]; 4] = [
+        schedule(C::UPSTREAM_CMAC[0].1), schedule(C::UPSTREAM_CMAC[1].1),
+        schedule(C::UPSTREAM_CMAC[2].1), schedule(C::UPSTREAM_CMAC[3].1),
+    ];
+    const SUBKEYS: [u128; 4] = [
+        subkey(Self::KEYS[0]), subkey(Self::KEYS[1]),
+        subkey(Self::KEYS[2]), subkey(Self::KEYS[3]),
+    ];
+    const TX_ADJ: u64 =
         (CMAC_TX_CYCLES * super::CLOCK_PERIOD_PS * (1u64 << 32) + 500_000_000_000)
-            / 1_000_000_000_000
-    } else {
-        0
-    };
+            / 1_000_000_000_000;
 }
 
 #[lower]
@@ -517,7 +540,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let is_sign = Bit::from(st == S_SIGN);
             let is_verify = Bit::from(st == S_VERIFY);
             let is_verify_done = Bit::from(st == S_VERIFY_DONE);
-            let cmac = Bit::from(Self::AUTH);
+            let xleave = Bit::from_bool(C::UPSTREAM_XLEAVE);
 
             // ------------------------------------------- slot cs wires
             let a0 = up0_addr.get();
@@ -536,6 +559,11 @@ impl<const TAGGED: bool, C: ConfigSet>
             let ix = mux(is_scan, self.sp.get(), cs);
             let c0 = ix.bit(0);
             let c1 = ix.bit(1);
+            // SCAN chooses the association before RX or TX begins. The slot
+            // remains fixed until the packet (including its MAC) completes.
+            let key_id = mux(c1, mux(c0, U::<32>::from(C::UPSTREAM_CMAC[3].0), U::<32>::from(C::UPSTREAM_CMAC[2].0)), mux(c0, U::<32>::from(C::UPSTREAM_CMAC[1].0), U::<32>::from(C::UPSTREAM_CMAC[0].0)));
+            let cmac = Bit::from(key_id != 0u8);
+            let length = mux(cmac, U::<7>::from(CMAC_LEN), U::<7>::from(REQ_LEN));
             let s_addr = mux(c1, mux(c0, a3, a2), mux(c0, a1, a0));
             let s_v6 = mux(c1, mux(c0, v3, v2), mux(c0, v1, v0));
             let s_en = mux(c1, mux(c0, e3, e2), mux(c0, e1, e0));
@@ -791,7 +819,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let auth_length = within_auth & Bit::from(auth_next == auth_len)
                 & Bit::from(b.keep == 15u8) & !self.cmac_partial.get()
                 & Bit::from(self.ext_left.get() == 0u8) & !self.ext_bad.get()
-                & Bit::from(self.cmac_wire_id.get() == C::CMAC_KEY_ID);
+                & Bit::from(self.cmac_wire_id.get() == key_id);
             let rx_ok = !b.err & self.hit.get()
                 & mux(cmac, auth_length & f_out & self.oke.get(), plain_length);
             let d64 = data.zext::<64>();
@@ -807,18 +835,33 @@ impl<const TAGGED: bool, C: ConfigSet>
             let reply_t1 = self.rx_t1.get();
             let r_org = self.org.get();
             let org_eq = Bit::from(r_org == orgs);
+            let token = self.xleave_token.read(ix);
+            let xleave_eq = xleave & Bit::from(token != 0u8) & Bit::from(r_org == token);
+            let previous_t1 = self.xleave_t1.read(ix);
+            let previous_t2 = self.xleave_t2.read(ix);
+            let previous_t4 = self.xleave_t4.read(ix);
+            let attempts = self.xleave_attempts.read(ix);
             let t2 = self.t2.get();
             let t3 = self.t3.get();
             let unusable = Bit::from(r_st == U::<8>::from(0u8))
                 | Bit::from(r_st >= U::<8>::from(16u8))
                 | Bit::from(r_li == 3);
+            let interleaved = xleave_eq & !org_eq & Bit::from(r_vn == 4u8) & !unusable;
+            let response_mode_ok = org_eq | interleaved;
+            let last_t3 = self.m_last_t3.read(ix);
+            let duplicate = Bit::from(t3 == last_t3) & (!xleave | Bit::from(t2 == previous_t2));
+            // A reference timestamp from the current reply can be newer than the
+            // previous transmission returned by an interleaved server.
+            let reference = mux(interleaved, U::<64>::from(0u8), self.reference_time.get());
+            let times_ok = valid_server_times(t2, t3, reference, U::<64>::from(0u8))
+                & !duplicate & (!interleaved | !(t3 - previous_t2).bit(63));
             let late = reply_expired(self.rxts.get(), sent_s, U::<32>::from(DEADLINE_S));
             let candidate = f_out
                 & Bit::from(request_epoch == epoch)
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
-                & self.oke.get()
-                & (unusable | valid_server_times(t2, t3, self.reference_time.get(), self.m_last_t3.read(ix)));
+                & self.oke.get() & response_mode_ok
+                & (unusable | times_ok);
             // The confirmation may still be crossing the clock boundary.
             // Bound the wait so a failed TX cannot block the other peers.
             // On exhaustion leave the poll open for its normal deadline.
@@ -840,10 +883,13 @@ impl<const TAGGED: bool, C: ConfigSet>
             let bo = w_rate & Bit::from(ecur < U::<8>::from(KOD_POLL_MAX));
             let enew = (ecur + U::<8>::from(1u8)).slice::<0, 4>();
             let rxts = self.rxts.get();
-            let c_a = t2 - reply_t1;
-            let c_b = t3 - rxts;
-            let c_d1 = rxts - reply_t1;
-            let c_d2 = t3 - t2;
+            let measure_t1 = mux(interleaved, previous_t1, reply_t1);
+            let measure_t2 = mux(interleaved, previous_t2, t2);
+            let measure_t4 = mux(interleaved, previous_t4, rxts);
+            let c_a = measure_t2 - measure_t1;
+            let c_b = t3 - measure_t4;
+            let c_d1 = measure_t4 - measure_t1;
+            let c_d2 = t3 - measure_t2;
 
             // ------------------------------------------- C2
             let ra = self.ra.get();
@@ -875,7 +921,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     offset: ra,
                     delay: mux(rb < rho, rho, rb),
                     disp,
-                    t4: rxts,
+                    t4: mux(xleave, self.sample_t4.get(), rxts),
                     stratum: r_st,
                     leap: r_li,
                     ref_id: hdr.slice::<0, 32>(),
@@ -939,7 +985,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     dst_ip: ip4,
                     sport: source_port,
                     dport: U::<16>::from(NTP_PORT),
-                    len: U::<16>::from(Self::LENGTH),
+                    len: length.zext::<16>(),
                 });
             }
             if send_q6.to_bool() {
@@ -949,7 +995,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     src_ip: src6,
                     sport: source_port,
                     dport: U::<16>::from(NTP_PORT),
-                    len: U::<16>::from(Self::LENGTH),
+                    len: length.zext::<16>(),
                 });
             }
             let t1p = self.t1p.get();
@@ -957,24 +1003,43 @@ impl<const TAGGED: bool, C: ConfigSet>
             // The Transmit Timestamp sent (Origin nonce, F3): T1's seconds,
             // T1's fraction XOR 32 random bits sampled in cycle S.
             let nonce_lo = t1p.slice::<0, 32>() ^ rnd.get().slice::<0, 32>();
-            let nonce = wire_timestamp(t1p.slice::<32, 32>().concat::<32, 64>(nonce_lo));
+            let classic_nonce = wire_timestamp(t1p.slice::<32, 32>().concat::<32, 64>(nonce_lo));
+            let random_nonce = wire_timestamp(t1p ^ rnd.get());
+            let x_origin = self.xleave_origin.get();
+            let x_receive = self.xleave_receive.get();
+            let distinct_nonce = mux(random_nonce == x_receive,
+                mux(random_nonce == U::<64>::from(u64::MAX), U::<64>::from(1u8), random_nonce + 1u8),
+                random_nonce);
+            let nonce = mux(xleave, distinct_nonce, classic_nonce);
+            let history_age = now.slice::<64, 32>() - previous_t4.slice::<32, 32>();
+            let offer_xleave = xleave & Bit::from(previous_t2 != 0u8)
+                & Bit::from(request_epoch == epoch) & Bit::from(attempts < 2u8)
+                & Bit::from(history_age < 2048u16);
+            let random_receive = wire_timestamp(rnd.get());
+            let receive_token = mux(random_receive == token,
+                mux(random_receive == U::<64>::from(u64::MAX), U::<64>::from(1u8), random_receive + 1u8),
+                random_receive);
             let at40 = Bit::from(k == 40);
-            let ts_b = mux(at40, t1p.slice::<32, 32>(), t1r.slice::<32, 32>());
+            let ts_b = mux(at40, nonce.slice::<32, 32>(), t1r.slice::<32, 32>());
+            let extension_word = mux(k == 24u8, x_origin.slice::<32, 32>(),
+                mux(k == 28u8, x_origin.slice::<0, 32>(),
+                    mux(k == 32u8, x_receive.slice::<32, 32>(),
+                        mux(k == 36u8, x_receive.slice::<0, 32>(), U::<32>::from(0u8)))));
             let first_word = (U::<32>::from(REQ_B0) << 24u32)
                 | (mux(backed_off, kxw, poll_log2.get()).zext::<32>() << 8u32)
                 | precision.get().zext::<32>();
             let ntp_word = mux(
                 Bit::from(k >= 40u8),
                 ts_b,
-                mux(Bit::from(k == 0u8), first_word, U::<32>::from(0u8)),
+                mux(Bit::from(k == 0u8), first_word, extension_word),
             );
             let tag_word = word(self.aes_state.get(), (k - U::<7>::from(52u8)).slice::<2, 2>());
             let pb = mux(
                 cmac & Bit::from(k >= 48u8),
-                mux(Bit::from(k == 48u8), U::<32>::from(C::CMAC_KEY_ID), tag_word),
+                mux(Bit::from(k == 48u8), key_id, tag_word),
                 ntp_word,
             );
-            let p_last = Bit::from(k == Self::LENGTH - 4u8);
+            let p_last = Bit::from(k == length - 4u8);
             let send_p4 = is_pay & !s_v6 & pay4.ready();
             let send_p6 = is_pay & s_v6 & pay6.ready();
             let fb = FrameWord32 {
@@ -1005,18 +1070,21 @@ impl<const TAGGED: bool, C: ConfigSet>
             let block_last = Bit::from(block == mux(is_sign, U::<7>::from(2u8), last_rx_block));
             let block_end = round_last & column_last;
             let aes_done = aes_run & block_end & block_last;
-            let rk0 = U::<128>::from(Self::KEYS[0]);
+            let rk0 = peer_key(ix, U::<128>::from(Self::KEYS[0][0]), U::<128>::from(Self::KEYS[1][0]), U::<128>::from(Self::KEYS[2][0]), U::<128>::from(Self::KEYS[3][0]));
             let zero = U::<128>::from(0u8);
-            let rk = mux(round == 1u8, U::<128>::from(Self::KEYS[1]), zero)
-                | mux(round == 2u8, U::<128>::from(Self::KEYS[2]), zero)
-                | mux(round == 3u8, U::<128>::from(Self::KEYS[3]), zero)
-                | mux(round == 4u8, U::<128>::from(Self::KEYS[4]), zero)
-                | mux(round == 5u8, U::<128>::from(Self::KEYS[5]), zero)
-                | mux(round == 6u8, U::<128>::from(Self::KEYS[6]), zero)
-                | mux(round == 7u8, U::<128>::from(Self::KEYS[7]), zero)
-                | mux(round == 8u8, U::<128>::from(Self::KEYS[8]), zero)
-                | mux(round == 9u8, U::<128>::from(Self::KEYS[9]), zero)
-                | mux(round_last, U::<128>::from(Self::KEYS[10]), zero);
+            let rk =
+                mux(round == 1u8, peer_key(ix, U::<128>::from(Self::KEYS[0][1]), U::<128>::from(Self::KEYS[1][1]), U::<128>::from(Self::KEYS[2][1]), U::<128>::from(Self::KEYS[3][1])), zero)
+                | mux(round == 2u8, peer_key(ix, U::<128>::from(Self::KEYS[0][2]), U::<128>::from(Self::KEYS[1][2]), U::<128>::from(Self::KEYS[2][2]), U::<128>::from(Self::KEYS[3][2])), zero)
+                | mux(round == 3u8, peer_key(ix, U::<128>::from(Self::KEYS[0][3]), U::<128>::from(Self::KEYS[1][3]), U::<128>::from(Self::KEYS[2][3]), U::<128>::from(Self::KEYS[3][3])), zero)
+                | mux(round == 4u8, peer_key(ix, U::<128>::from(Self::KEYS[0][4]), U::<128>::from(Self::KEYS[1][4]), U::<128>::from(Self::KEYS[2][4]), U::<128>::from(Self::KEYS[3][4])), zero)
+                | mux(round == 5u8, peer_key(ix, U::<128>::from(Self::KEYS[0][5]), U::<128>::from(Self::KEYS[1][5]), U::<128>::from(Self::KEYS[2][5]), U::<128>::from(Self::KEYS[3][5])), zero)
+                | mux(round == 6u8, peer_key(ix, U::<128>::from(Self::KEYS[0][6]), U::<128>::from(Self::KEYS[1][6]), U::<128>::from(Self::KEYS[2][6]), U::<128>::from(Self::KEYS[3][6])), zero)
+                | mux(round == 7u8, peer_key(ix, U::<128>::from(Self::KEYS[0][7]), U::<128>::from(Self::KEYS[1][7]), U::<128>::from(Self::KEYS[2][7]), U::<128>::from(Self::KEYS[3][7])), zero)
+                | mux(round == 8u8, peer_key(ix, U::<128>::from(Self::KEYS[0][8]), U::<128>::from(Self::KEYS[1][8]), U::<128>::from(Self::KEYS[2][8]), U::<128>::from(Self::KEYS[3][8])), zero)
+                | mux(round == 9u8, peer_key(ix, U::<128>::from(Self::KEYS[0][9]), U::<128>::from(Self::KEYS[1][9]), U::<128>::from(Self::KEYS[2][9]), U::<128>::from(Self::KEYS[3][9])), zero)
+                | mux(round == 10u8, peer_key(ix, U::<128>::from(Self::KEYS[0][10]), U::<128>::from(Self::KEYS[1][10]), U::<128>::from(Self::KEYS[2][10]), U::<128>::from(Self::KEYS[3][10])), zero);
+            let subkey = peer_key(ix, U::<128>::from(Self::SUBKEYS[0]), U::<128>::from(Self::SUBKEYS[1]), U::<128>::from(Self::SUBKEYS[2]), U::<128>::from(Self::SUBKEYS[3]));
+            let partial_subkey = (subkey << 1u32) ^ mux(subkey.bit(127), U::<128>::from(0x87u8), zero);
             let aes_word = if Self::AUTH {
                 round_column(self.aes_state.get(), rk, column, round_last)
             } else {
@@ -1024,13 +1092,14 @@ impl<const TAGGED: bool, C: ConfigSet>
             };
             let result = self.aes_cols.get().concat::<32, 128>(aes_word);
             let cmac_tx0 = self.cmac_tx_first.get().zext::<128>() << 96u32;
-            let cmac_tx2 = self.cmac_tx_nonce.get().zext::<128>();
+            let cmac_tx1 = x_origin.zext::<128>();
+            let cmac_tx2 = x_receive.concat::<64, 128>(self.cmac_tx_nonce.get());
             let next_index = block + 1u8;
             let rx_read_index = mux(is_verify, next_index, U::<7>::from(0u8));
             let rx_subkey = mux(covered_len.slice::<0, 4>() == 0u8,
-                U::<128>::from(Self::SUBKEY), U::<128>::from(Self::SUBKEY_PARTIAL));
+                subkey, partial_subkey);
             let next_rx = self.cmac_rx_block.get() ^ mux(next_index == last_rx_block, rx_subkey, zero);
-            let next_tx = mux(block == 0u8, zero, cmac_tx2 ^ U::<128>::from(Self::SUBKEY));
+            let next_tx = mux(block == 0u8, cmac_tx1, cmac_tx2 ^ subkey);
             let next_block = mux(is_sign, next_tx, next_rx);
             let authenticated = Bit::from(self.aes_state.get() == self.cmac_wire_tag.get());
 
@@ -1132,9 +1201,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             let is_pay_c = Bit::from(st == S_PAY);
             let m_path = self.m_path.get();
             // Anti-spoofing (F3): a reply is used only if it is mode 4, version 3 or 4, answers the
-            // outstanding request (Origin = the nonce sent, recomputed in CHK: the registered
-            // comparison `oke` is still valid) and is not a KoD, an alarm or stratum 16+.
-            check!(!to_c2 | (f_out & Bit::from(r_mode == 4u8) & (Bit::from(r_vn == 3u8) | Bit::from(r_vn == 4u8)) & org_eq), "a reply is used only if it is mode 4, version 3 or 4, and its Origin is the nonce sent for the outstanding request (F3)");
+            // outstanding request using its transmit nonce or interleaved receive token.
+            check!(!to_c2 | (f_out & Bit::from(r_mode == 4u8) & (Bit::from(r_vn == 3u8) | Bit::from(r_vn == 4u8)) & response_mode_ok), "a sample requires a matching origin for the outstanding request");
             check!(
                 !to_c2
                     | (Bit::from(r_st >= 1u8) & Bit::from(r_st <= 15u8) & !Bit::from(r_li == 3u8)),
@@ -1191,14 +1259,14 @@ impl<const TAGGED: bool, C: ConfigSet>
             cover!(is_miss & self.kr.get(), "a RATE KoD is applied");
 
             with!(self <= {
-                oke: org_eq,
+                oke: org_eq | xleave_eq,
                 to_c2 ? m_path: Bit::One,
                 send_s | send_x | take_m ? m_path: Bit::Zero,
                 pt0: (U::<32>::from(0u8) - (poll_secs(pe0) << 6u32)).slice::<7, 17>(),
                 pt1: (U::<32>::from(0u8) - (poll_secs(pe1) << 6u32)).slice::<7, 17>(),
                 pt2: (U::<32>::from(0u8) - (poll_secs(pe2) << 6u32)).slice::<7, 17>(),
                 pt3: (U::<32>::from(0u8) - (poll_secs(pe3) << 6u32)).slice::<7, 17>(),
-                t1p: now.slice::<32, 64>() + (mux(s_v6, tx_latency6.get(), tx_latency4.get()) + U::<64>::from(Self::TX_ADJ)),
+                t1p: now.slice::<32, 64>() + (mux(s_v6, tx_latency6.get(), tx_latency4.get()) + mux(cmac, U::<64>::from(Self::TX_ADJ), U::<64>::from(0u8))),
                 t1_epoch: epoch,
                 scan_action: action_n,
                 w_rebase ? rebased: self.rebased.get() | slot_bit,
@@ -1223,7 +1291,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     kd: Bit::Zero,
                 },
                 scan_decide & !sc_act ? sp: ix + U::<2>::from(1u8),
-                take_b & Bit::from(pos < Self::LENGTH) ? pos: mux(Bit::from(rx_length > Self::LENGTH), U::<7>::from(Self::LENGTH), rx_length),
+                take_b & Bit::from(pos < length) ? pos: mux(Bit::from(rx_length > length), length, rx_length),
                 take_b & extension & !cmac ? { ext_left: ext_left, ext_short: ext_short, ext_bad: ext_bad },
                 auth_take & extension & covered ? {
                     ext_left: ext_left, ext_bad: ext_bad | complement,
@@ -1256,6 +1324,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     kr: auth & k_rate,
                     kd: auth & k_deny,
                     st: mux(auth, mux(unusable, U::<4>::from(S_MISS), U::<4>::from(S_C2)), U::<4>::from(S_SCAN)),
+                    sample_t4: measure_t4,
                     ra: c_a,
                     rb: c_b,
                     rd1: c_d1,
@@ -1278,6 +1347,8 @@ impl<const TAGGED: bool, C: ConfigSet>
                 send_q4 | send_q6 ? {
                     st: U::<4>::from(S_PAY),
                     k: U::<7>::from(0u8),
+                    xleave_origin: mux(offer_xleave, previous_t2, U::<64>::from(0u8)),
+                    xleave_receive: mux(offer_xleave, receive_token, U::<64>::from(0u8)),
                 },
                 send_p ? k: k + U::<7>::from(4u8),
                 cmac & send_p & Bit::from(k == 0u8) ? cmac_tx_first: first_word,
@@ -1307,6 +1378,17 @@ impl<const TAGGED: bool, C: ConfigSet>
                 write_t1 ? m_t1.at(t1_slot): t1_value,
                 w_t40 ? request_epoch.at(ix): self.t1_epoch.get().zext::<1>(),
                 w_t40 ? m_org.at(ix): nonce,
+                xleave & w_t40 ? xleave_token.at(ix): x_receive,
+                xleave & w_t40 & Bit::from(x_receive != 0u8) ?
+                    xleave_attempts.at(ix): attempts + 1u8,
+                xleave & (send_s | w_dis | w_rebase | w_kod) ? {
+                    xleave_attempts.at(ix): U::<2>::from(0u8),
+                    xleave_t2.at(ix): mux(send_s, t2, U::<64>::from(0u8)),
+                },
+                xleave & send_s ? {
+                    xleave_t1.at(ix): reply_t1,
+                    xleave_t4.at(ix): rxts,
+                },
                 send_s | w_dis | w_rebase ? m_last_t3.at(ix): mux(send_s, t3, U::<64>::from(0u8)),
                 // Per-slot KoD state: cleared when the slot is disabled.
                 w_dis & ix0 ? { kx0: U::<4>::from(0u8), dd0: Bit::Zero },

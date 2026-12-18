@@ -809,10 +809,10 @@ fn rfc5905_s11_2_1_alarm_and_unreachable_sources_cannot_count_towards_startup() 
         .map(|s| (NOW, s));
         let got = drive(4, &events, true, |_| 0, |t| t % 91 >= 63);
         assert!(got[..8].iter().all(|o| o.sel == Sel::default()));
-        for (i, leap) in [(8, 1), (9, 2)] {
+        for i in [8, 9] {
             assert_eq!(
                 (got[i].sel.valid, got[i].sel.peer, got[i].sel.leap),
-                (1, p, leap)
+                (1, p, 0)
             );
         }
         // After the initial quorum the two remaining usable peers suffice.
@@ -821,6 +821,40 @@ fn rfc5905_s11_2_1_alarm_and_unreachable_sources_cannot_count_towards_startup() 
             (1, 2, 0)
         );
         assert_ne!(got[10].sel.peer, p);
+    }
+}
+
+#[test]
+fn rfc8633_a4_leap_vote_requires_a_majority_of_configured_sources() {
+    const NOW: u64 = 70 << 32;
+    let source = Stat {
+        valid: 1,
+        reach: 1,
+        stratum: 1,
+        delay: 1 << 26,
+        jitter: 1 << 12,
+        t4: NOW,
+        ..Stat::default()
+    };
+    for warning in [1, 2] {
+        let lone = Stat { leap: warning, ..source };
+        assert_eq!(drive(1, &[(NOW, lone)], false, |_| 0, |_| true)[0].sel.leap, 0);
+        let other = 3 - warning;
+        let events = [
+            lone,
+            Stat { peer: 1, leap: warning, ..source },
+            Stat { peer: 2, leap: other, ..source },
+            Stat { peer: 3, leap: other, ..source },
+            Stat { peer: 2, leap: warning, ..source },
+            Stat { peer: 2, leap: warning, reach: 0, ..source },
+            Stat { peer: 2, leap: warning, offset: 10 << 32, ..source },
+            Stat { peer: 2, leap: warning, ..source },
+            Stat { peer: 3, leap: warning, ..source },
+        ].map(|stat| (NOW, stat));
+        let got = drive(4, &events, true, |_| 0, |tick| tick % 61 > 12);
+        assert!(got[2..].iter().all(|result| result.sel.valid == 1));
+        assert_eq!(got.into_iter().map(|result| result.sel.leap).collect::<Vec<_>>(),
+            [0, 0, 0, 0, warning, 0, 0, warning, warning]);
     }
 }
 

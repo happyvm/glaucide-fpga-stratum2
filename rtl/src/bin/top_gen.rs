@@ -141,8 +141,17 @@ fn main() {
     let upstream_count = [france, aconet, cmac].into_iter().filter(|&on| on).count();
     assert!(upstream_count <= 1, "select only one split-clock upstream profile");
     assert!(upstream_count == 0 || split, "upstream profiles require --split-clocks");
-    assert!(!cmac || (BoardChrony::CMAC_KEY_ID != 0 && BoardChrony::CMAC_KEY != 0),
-        "set a non-zero GLAUCIDE_CMAC_KEY and GLAUCIDE_CMAC_ID for the CMAC build");
+    if cmac {
+        let enabled = BoardChrony::UPSTREAM.iter().zip(BoardChrony::UPSTREAM_CMAC);
+        let mut signed = false;
+        for ((_, _, active), (id, key)) in enabled {
+            if *active {
+                assert_eq!(id == 0, key == 0, "each enabled upstream requires both CMAC ID and key, or neither");
+                signed |= id != 0;
+            }
+        }
+        assert!(signed, "configure at least one signed upstream for the CMAC build");
+    }
     assert!(
         !split || (native32 && with_client),
         "--split-clocks requires --with-client --native32"

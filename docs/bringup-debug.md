@@ -396,6 +396,26 @@ unset GLAUCIDE_CMAC_KEY
 vivado -mode batch -source tools/vivado/bringup_debug.tcl -tclargs out/cmac_rtl out/vivado_cmac
 ```
 
+Le profil accepte aussi une configuration distincte pour chaque association.
+Les slots 0 et 1 correspondent à `GLAUCIDE_CMAC_PEER4` et
+`GLAUCIDE_CMAC_PEER6`. Les slots 2 et 3 sont ajoutés avec
+`GLAUCIDE_UPSTREAM_ADDR2` et `GLAUCIDE_UPSTREAM_ADDR3` (8 chiffres
+hexadécimaux pour IPv4, 32 pour IPv6). Pour chaque slot `n`, définir
+`GLAUCIDE_CMAC_ID_n` et `GLAUCIDE_CMAC_KEY_n` pour provisionner une
+clé indépendante. Un identifiant `00000000` et une clé nulle sélectionnent
+le mode classique. Les deux premiers slots héritent des paramètres
+historiques `GLAUCIDE_CMAC_ID` et `GLAUCIDE_CMAC_KEY` s’ils sont
+omis. Les slots supplémentaires démarrent en mode classique.
+
+Pour tester le client entrelacé, définir `GLAUCIDE_UPSTREAM_XLEAVE=1`
+avant la génération de ce même profil. Le client démarre en classique,
+puis propose l’entrelacement avec le cookie de la dernière réponse valide.
+Il accepte une réponse classique si l’amont a perdu ce cookie. Après deux
+tentatives entrelacées sans réponse exploitable, il repart en classique.
+En entrelacé, le calcul associe le T3 fourni par l’amont aux T1, T2 et T4
+de l’échange précédent. Le SFD TX confirmé reste la source de T1.
+[RFC 9769 §2](https://www.rfc-editor.org/rfc/rfc9769.html#section-2)
+
 Le fichier de clés Chrony contient une ligne `30 AES128 HEX:<clé>` avec
 la même clé et un identifiant décimal égal à celui compilé dans le FPGA.
 Sur un serveur de banc, la directive `local stratum 1` permet de vérifier

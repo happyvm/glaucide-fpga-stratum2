@@ -94,9 +94,14 @@ use std::marker::PhantomData;
 pub trait ConfigSet {
     /// Use a distinct ephemeral port for each native upstream association.
     const RANDOMIZE_UPSTREAM_PORT: bool = false;
+    /// Offer RFC 9769 interleaving in the native upstream client.
+    const UPSTREAM_XLEAVE: bool = false;
     /// NTP symmetric authentication for the native client. Zero disables it.
     const CMAC_KEY_ID: u32 = 0;
     const CMAC_KEY: u128 = 0;
+    /// Key ID and AES-128 key for each upstream slot. ID zero selects plain NTP.
+    /// The legacy shared-key constants remain the default for existing profiles.
+    const UPSTREAM_CMAC: [(u32, u128); 4] = [(Self::CMAC_KEY_ID, Self::CMAC_KEY); 4];
     /// Enable mixed plain and AES-CMAC requests on the native server.
     const SERVER_CMAC: bool = false;
     /// Station MAC address, 48 bits, byte 0 in the top byte. Unicast.
@@ -152,9 +157,11 @@ pub trait ConfigSet {
 pub struct ServerCmac<C>(PhantomData<C>);
 impl<C: ConfigSet> ConfigSet for ServerCmac<C> {
     const RANDOMIZE_UPSTREAM_PORT: bool = C::RANDOMIZE_UPSTREAM_PORT;
+    const UPSTREAM_XLEAVE: bool = C::UPSTREAM_XLEAVE;
     const SERVER_CMAC: bool = true;
     const CMAC_KEY_ID: u32 = C::CMAC_KEY_ID;
     const CMAC_KEY: u128 = C::CMAC_KEY;
+    const UPSTREAM_CMAC: [(u32, u128); 4] = C::UPSTREAM_CMAC;
     const LOCAL_MAC: u64 = C::LOCAL_MAC;
     const LOCAL_IP4: u32 = C::LOCAL_IP4;
     const GATEWAY_IP4: u32 = C::GATEWAY_IP4;
@@ -276,9 +283,31 @@ const fn read_hex(input: Option<&str>, width: usize, fallback: u128) -> u128 {
     value
 }
 
+const fn upstream_auth(id: Option<&str>, key: Option<&str>, fallback_id: u32, fallback_key: u128) -> (u32, u128) {
+    let id = read_hex(id, 8, fallback_id as u128) as u32;
+    let key = read_hex(key, 32, if id == 0 { 0 } else { fallback_key });
+    (id, key)
+}
+
+const fn extra_upstream(address: Option<&str>) -> (bool, u128, bool) {
+    let Some(address) = address else { return (false, 0, false) };
+    let width = address.len();
+    assert!(width == 8 || width == 32, "upstream address must have 8 or 32 hexadecimal digits");
+    let value = read_hex(Some(address), width, 0);
+    assert!(value != 0, "upstream address must be non-zero");
+    (width == 32, value, true)
+}
+
 impl ConfigSet for BoardChrony {
+    const UPSTREAM_XLEAVE: bool = option_env!("GLAUCIDE_UPSTREAM_XLEAVE").is_some();
     const CMAC_KEY_ID: u32 = read_hex(option_env!("GLAUCIDE_CMAC_ID"), 8, 30) as u32;
     const CMAC_KEY: u128 = read_hex(option_env!("GLAUCIDE_CMAC_KEY"), 32, 0);
+    const UPSTREAM_CMAC: [(u32, u128); 4] = [
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_0"), option_env!("GLAUCIDE_CMAC_KEY_0"), Self::CMAC_KEY_ID, Self::CMAC_KEY),
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_1"), option_env!("GLAUCIDE_CMAC_KEY_1"), Self::CMAC_KEY_ID, Self::CMAC_KEY),
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_2"), option_env!("GLAUCIDE_CMAC_KEY_2"), 0, 0),
+        upstream_auth(option_env!("GLAUCIDE_CMAC_ID_3"), option_env!("GLAUCIDE_CMAC_KEY_3"), 0, 0),
+    ];
     const LOCAL_MAC: u64 = BoardAconet::LOCAL_MAC;
     const LOCAL_IP4: u32 = BoardAconet::LOCAL_IP4;
     const GATEWAY_IP4: u32 = BoardAconet::GATEWAY_IP4;
@@ -290,8 +319,8 @@ impl ConfigSet for BoardChrony {
         (false, read_hex(option_env!("GLAUCIDE_CMAC_PEER4"), 8, 0xc0a80020), true),
         (true, read_hex(option_env!("GLAUCIDE_CMAC_PEER6"), 32, 0),
             option_env!("GLAUCIDE_CMAC_PEER6").is_some()),
-        (false, 0, false),
-        (false, 0, false),
+        extra_upstream(option_env!("GLAUCIDE_UPSTREAM_ADDR2")),
+        extra_upstream(option_env!("GLAUCIDE_UPSTREAM_ADDR3")),
     ];
     const POLL_LOG2: u8 = 4;
     const PRECISION_LOG2: i8 = BoardAconet::PRECISION_LOG2;

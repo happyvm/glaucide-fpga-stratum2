@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! NTP discipline; its containing domain selects its clock.
 use super::clock_filter::ClockFilter;
-use super::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
+use super::comp::{chan, join2, mux, signal, tie, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::selection::Selection;
 use super::servo::ServoOf;
 use super::sync_state::SyncStateOf;
@@ -11,7 +11,52 @@ use crate::refid::refid_ipv6;
 use crate::top::{n_enabled, peer_ref};
 use std::marker::PhantomData;
 use txhdl::types::{Bit, U};
-use txhdl::{lower, Trace};
+use txhdl::{lower, with, Trace};
+/// Apply a qualified leap once at its UTC boundary. LI occupies the upper
+/// two bits of the internal stratum/status byte; it is decoded by the server.
+#[derive(Trace, Default)]
+pub struct LeapApply<const ENABLE: bool> {
+    pub armed: Reg<U<2>>,
+    pub armed_boundary: Reg<U<32>>,
+    pub consumed: Reg<Bit>,
+    pub consumed_boundary: Reg<U<32>>,
+}
+
+#[lower]
+impl<const ENABLE: bool> Unit<(In<U<96>>, In<U<8>>, In<U<2>>, In<U<32>>, In<U<96>>, In<Bit>),
+    (Out<U<8>>, Out<U<96>>, Out<Bit>)> for LeapApply<ENABLE> {
+    async fn run(&mut self, (time, stratum, li, boundary, servo_step, servo_pulse):
+        (In<U<96>>, In<U<8>>, In<U<2>>, In<U<32>>, In<U<96>>, In<Bit>),
+        (status, step, pulse): (Out<U<8>>, Out<U<96>>, Out<Bit>)) {
+        loop {
+            DefaultClock::rising().await;
+            let seconds = time.get().slice::<64, 32>();
+            let armed = self.armed.get();
+            let at = self.armed_boundary.get();
+            let warning = li.get();
+            let available = Bit::from_bool(ENABLE) & (Bit::from(warning == 1u8) | Bit::from(warning == 2u8))
+                & (!self.consumed.get() | Bit::from(boundary.get() != self.consumed_boundary.get()));
+            let target = at - Bit::from(armed == 2u8).zext::<32>();
+            let due = Bit::from(armed != 0u8) & Bit::from(seconds == target)
+                & !servo_pulse.get()
+                & (Bit::from(warning == armed) | (Bit::from(armed == 1u8) & Bit::from(warning == 0u8)));
+            let withdrawn = Bit::from(warning == 3u8)
+                | (Bit::from(warning == 0u8) & Bit::from(seconds != target));
+            with!(self <= {
+                available ? { armed: warning, armed_boundary: boundary.get() },
+                withdrawn & !available ? armed: U::<2>::from(0u8),
+                due ? { armed: U::<2>::from(0u8), consumed: Bit::One, consumed_boundary: at },
+            });
+            let delta = mux(armed == 1u8, U::<96>::from(0xffff_ffff_0000_0000_0000_0000u128),
+                U::<96>::from(1u128 << 64));
+            step.set(mux(due, delta, servo_step.get()));
+            pulse.set(due | servo_pulse.get());
+            let announce = available & !due;
+            status.set(stratum.get() | (mux(announce, warning, U::<2>::from(0u8)).zext::<8>() << 6u32));
+        }
+    }
+}
+
 /// Selected fan-out: one `Selected` in, the same to two consumers. Takes
 /// an element only when both outputs have room and sends it to both in
 /// that cycle (no element is duplicated or lost; a stalled consumer stalls
@@ -85,6 +130,7 @@ pub struct ClientSync<C: ConfigSet, const TAGGED: bool = false> {
     pub fork: ForkSelected,
     pub servo: ServoOf<TAGGED>,
     pub state: SyncStateOf<TAGGED>,
+    pub leap_apply: LeapApply<TAGGED>,
     pub glue: ClientGlue,
     _c: PhantomData<C>,
 }
@@ -97,6 +143,7 @@ impl<C: ConfigSet, const TAGGED: bool> Default for ClientSync<C, TAGGED> {
             fork: Default::default(),
             servo: Default::default(),
             state: Default::default(),
+            leap_apply: Default::default(),
             glue: Default::default(),
             _c: PhantomData,
         }
@@ -171,7 +218,12 @@ impl<C: ConfigSet, const TAGGED: bool>
         let (state_o, _state) = signal::<U<3>, DefaultClock>();
         let (ssync_o, ssync) = signal::<Bit, DefaultClock>();
         let (corrected_o, corrected_at) = signal::<U<64>, DefaultClock>();
-        let (leap_o, _leap) = signal::<U<2>, DefaultClock>();
+        let (leap_o, leap) = signal::<U<2>, DefaultClock>();
+        let (boundary_o, boundary) = signal::<U<32>, DefaultClock>();
+        let (raw_stratum_o, raw_stratum) = signal::<U<8>, DefaultClock>();
+        let (servo_step_o, servo_step) = signal::<U<96>, DefaultClock>();
+        let (servo_pulse_o, servo_pulse) = signal::<Bit, DefaultClock>();
+        let time_leap = time.clone();
         let time_b = time.clone();
         let time_c = time.clone();
         join2(
@@ -202,9 +254,11 @@ impl<C: ConfigSet, const TAGGED: bool>
                 ),
             ),
             join2(
-                self.servo.run(
+                self.leap_apply.run((time_leap, raw_stratum, leap, boundary, servo_step, servo_pulse),
+                    (stratum, step, step_en)),
+                join2(self.servo.run(
                     (sv_rx, poll_log2, time_b),
-                    (trim, step, step_en, state_o, ssync_o, corrected_o),
+                    (trim, servo_step_o, servo_pulse_o, state_o, ssync_o, corrected_o),
                 ),
                 self.state.run(
                     (
@@ -219,9 +273,9 @@ impl<C: ConfigSet, const TAGGED: bool>
                         tie(U::<32>::new(peer_ref::<C>(3) as u128)),
                     ),
                     (
-                        synced, stratum, ref_o, ref_ts, root_delay, root_disp, leap_o,
+                        synced, raw_stratum_o, ref_o, ref_ts, root_delay, root_disp, leap_o, boundary_o,
                     ),
-                ),
+                )),
             ),
         )
         .await;

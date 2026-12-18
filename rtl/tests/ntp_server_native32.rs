@@ -1,5 +1,6 @@
 use ntp_fpga::ntp_server::{rl_index, rl_mult, NtpReplyMeta};
-use ntp_fpga::ntp_server32::NtpServer32;
+use ntp_fpga::ntp_server32::NtpServer32Of;
+use ntp_fpga::config::Board;
 use ntp_fpga::stream::Meta;
 use ntp_fpga::stream32::FrameWord32;
 use std::collections::VecDeque;
@@ -8,6 +9,15 @@ use txhdl::types::{Bit, U};
 const SECRET: u64 = 0x539d_21f4_87ab_361d;
 const NOW: u64 = 0x12345678_90000000;
 const LAT: u64 = 1000;
+
+#[test]
+fn rfc5905_s7_3_native_server_publishes_qualified_leap_bits() {
+    for warning in [1u8, 2u8] {
+        let status = ReplyStatus { stratum: 2 | (warning << 6), ..ReplyStatus::default() };
+        let requests = vec![req(0), req(1)];
+        assert_eq!(exercise_status_profile::<true>(requests, 0, true, SECRET, true, status).len(), 2);
+    }
+}
 
 #[test]
 fn rfc7822_s3_plain_server_charges_only_valid_tails_to_the_normal_quota() {
@@ -266,6 +276,17 @@ fn exercise_with_status(
     kod_enabled: bool,
     status: ReplyStatus,
 ) -> Vec<usize> {
+    exercise_status_profile::<false>(requests, limit, stalls, secret, kod_enabled, status)
+}
+
+fn exercise_status_profile<const XL: bool>(
+    requests: Vec<Request>,
+    limit: u16,
+    stalls: bool,
+    secret: u64,
+    kod_enabled: bool,
+    status: ReplyStatus,
+) -> Vec<usize> {
     let (m4t, m4) = chan::<Meta, DefaultClock>();
     let (p4t, p4) = chan::<FrameWord32, DefaultClock>();
     let (m6t, m6) = chan::<Meta, DefaultClock>();
@@ -273,7 +294,7 @@ fn exercise_with_status(
     let (mt, mr) = chan::<NtpReplyMeta, DefaultClock>();
     let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let (time, time_in) = signal::<U<96>, DefaultClock>();
-    let mut dut = NtpServer32::default();
+    let mut dut = NtpServer32Of::<Board, XL>::default();
     let mut want = Vec::new();
     let mut buckets = [(0u32, 0u16); 4096];
     for r in &requests {
@@ -300,7 +321,15 @@ fn exercise_with_status(
                 *count += 1;
             }
             if !kod || kod_enabled {
-                want.push((r.clone(), expected(r, kod, status)));
+                let mut wire_status = status;
+                if XL {
+                    wire_status.stratum &= 0x3f;
+                }
+                let mut reply = expected(r, kod, wire_status);
+                if XL && !kod && wire_status.synced && (1..=15).contains(&wire_status.stratum) {
+                    reply[0] |= status.stratum & 0xc0;
+                }
+                want.push((r.clone(), reply));
             }
         }
     }

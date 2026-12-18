@@ -82,9 +82,10 @@ impl ConfigSet for CliCfg {
 /// [`CliCfg`] with the IPv4 upstream only (the synchronisation test: one
 /// peer, no request queued behind another).
 #[derive(Default)]
-struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0, const RANDOM: bool = false, const DUPLICATE: bool = false, const SEED: u64 = { CliCfg::ENTROPY_SEED }>;
-impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32, const RANDOM: bool, const DUPLICATE: bool, const SEED: u64> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID, RANDOM, DUPLICATE, SEED> {
+struct CliCfg4<const POLL_LOG2: u8 = { CliCfg::POLL_LOG2 }, const KEY: u128 = 0, const ID: u32 = 0, const RANDOM: bool = false, const DUPLICATE: bool = false, const SEED: u64 = { CliCfg::ENTROPY_SEED }, const XLEAVE: bool = false>;
+impl<const POLL_LOG2: u8, const KEY: u128, const ID: u32, const RANDOM: bool, const DUPLICATE: bool, const SEED: u64, const XLEAVE: bool> ConfigSet for CliCfg4<POLL_LOG2, KEY, ID, RANDOM, DUPLICATE, SEED, XLEAVE> {
     const RANDOMIZE_UPSTREAM_PORT: bool = RANDOM;
+    const UPSTREAM_XLEAVE: bool = XLEAVE;
     const CMAC_KEY: u128 = KEY;
     const CMAC_KEY_ID: u32 = ID;
     const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;

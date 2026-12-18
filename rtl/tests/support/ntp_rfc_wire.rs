@@ -797,7 +797,7 @@ fn rfc9769_s6_identical_authenticated_replay_gets_basic_then_xleave_resumes() {
             let mut h = build_request(6, 0xec, TX);
             h[24..32].copy_from_slice(&cookie.to_be_bytes());
             h[32..40].copy_from_slice(&RX.to_be_bytes());
-            let p = signed_request(&h, 1, CMAC_KEY);
+            let p = auth_extension_message(&h, 1, CMAC_KEY, &[20, 28]);
             (rfc_request_from_port(v6, 53535, &p), 64)
         };
         let mut replay = None;

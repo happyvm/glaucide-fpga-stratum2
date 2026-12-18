@@ -1,5 +1,75 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Extensions authentifiées AES-CMAC côté serveur, 18 décembre 2026
+
+Vivado 2026.1 a routé le même profil Arty A7-100T à quatre amonts que
+la mesure précédente, avec deux amonts signés et deux classiques, xleave,
+1 024 clés de banc côté serveur et les compteurs UART. Les marges intègrent
+50 ps d’incertitude de hold.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +0,912 ns | +23 ps |
+| Réseau, 50 MHz | +1,858 ns | +14 ps |
+| Synchronisation, 25 MHz | +16,743 ns | +32 ps |
+| Ensemble du design, traversées incluses | +0,912 ns | +14 ps |
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 42 676 | 42 343 (66,79 %) | −333 |
+| Bascules | 46 281 | 46 502 | +221 |
+| BRAM équivalentes de 36 Kib | 54,5 | 56,5 | +2 |
+| DSP | 4 | 4 | 0 |
+
+Les 77 975 nets sont intégralement routés. La nouvelle mémoire de blocs
+CMAC représente deux BRAM36. Le rapport CDC classe les chemins analysés
+comme sûrs. Les écarts de LUT incluent les effets de synthèse et de placement.
+Les 1 089 tests Rust réussissent, trois restent ignorés, et les bancs MII
+valident le CMAC des extensions jusqu’à la MTU, le rejet avant limitation,
+la coexistence avec les requêtes courtes et le rejeu xleave. Le débit sous
+charge sur carte reste à mesurer pour ce profil.
+
+## AES-CMAC par association amont, 18 décembre 2026
+
+Vivado 2026.1 a routé un profil Arty A7-100T à quatre amonts :
+deux signés avec des clés distinctes et deux classiques (IPv4 et IPv6),
+avec xleave, les secondes intercalaires, 1 024 clés de banc côté serveur
+et les compteurs UART. Les marges incluent les 50 ps d’incertitude de hold.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +0,778 ns | +40 ps |
+| Réseau, 50 MHz | +1,791 ns | +18 ps |
+| Synchronisation, 25 MHz | +16,963 ns | +31 ps |
+| Ensemble du design, traversées incluses | +0,778 ns | +8 ps |
+
+Le design utilise 42 676 LUT (67,31 %), 46 281 bascules (36,50 %),
+54,5 tuiles BRAM (40,37 %) et 4 DSP. Les 78 579 nets sont intégralement
+routés. Le bitstream de banc a été généré avec des adresses et des clés
+de test. La suite Rust compte 1 089 tests réussis, aucun échec et trois
+scénarios ignorés. La validation physique de ce profil reste à effectuer.
+
+## Secondes intercalaires, 18 décembre 2026
+
+Vivado 2026.1 a routé le profil Arty A7-100T aux quatre amonts
+français avec les compteurs de charge et les 1 024 clés de banc.
+Les marges incluent 50 ps d’incertitude de hold sur les trois
+horloges MMCM.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,266 ns | +17 ps |
+| Réseau, 50 MHz | +2,164 ns | +24 ps |
+| Synchronisation, 25 MHz | +13,893 ns | +26 ps |
+| Ensemble du design, traversées incluses | +1,203 ns | +10 ps |
+
+Le design utilise 39 298 LUT (61,98 %), 52,5 tuiles BRAM et 4 DSP.
+Les 72 419 nets sont intégralement routés. La simulation du chemin
+de correction 25/100 MHz observe un saut de −1 s après 349 ns pour
+LI 1 et de +1 s après 329 ns pour LI 2. La mesure physique du délai
+et la reprise après une coupure d’alimentation à la frontière restent
+à qualifier.
+
 ## Extensions AES-CMAC côté client amont, 17 décembre 2026
 
 Vivado 2026.1 a routé le profil Arty A7-100T avec authentification du

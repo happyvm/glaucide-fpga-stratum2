@@ -17,7 +17,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 | Horloge, config, top | `clock` (`DisciplinedClock`), `config` (statique, sans DHCP), `top`, `top_client`, `ip_arb`, `udp_arb` |
 
 **Vérification**
-- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 268 tests nommés sur 33 RFC, dont 265 actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
+- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 273 tests nommés sur 33 RFC, dont 272 actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Preuves formelles (SymbiYosys) : voir `docs/formal-report.md`.
 - Estimation de ressources : `docs/resources.md` (serveur seul ≈ 31 % des LUT et 12 % des bascules ; carte stratum 2 avec client ≈ 62 % des LUT, 24 % des bascules, 12 DSP).
 
@@ -33,7 +33,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 - Les caches ARP et voisins ne vieillissent pas (`flush` possible).
 - Le client du profil scindé utilise le T1 confirmé au SFD TX. Le profil français choisit un port local dans la plage dynamique à la première émission de chaque association et le conserve pour les sondages suivants. Le port distant reste 123.
 - Le client écarte les réponses horaires dont la date de référence est postérieure à T3. La sélection et l’état publié prennent en compte le signe du délai racine.
-- Le chemin natif 32 bits valide les longueurs des champs d’extension. Le client amont avec clé vérifie le tag AES-CMAC sur l’en-tête et les extensions en IPv4 et IPv6. Le serveur mixte utilise deux formats fixes de 48 et 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
+- Le chemin natif 32 bits valide les longueurs des champs d’extension. Le client amont avec clé vérifie le tag AES-CMAC sur l’en-tête et les extensions en IPv4 et IPv6. Le serveur mixte vérifie également les extensions signées en IPv4 et IPv6 et émet des réponses de 48 ou 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
 - Le profil scindé a été placé, routé et chargé en SRAM sur l'Arty A7-100T. Les marges dépendent de l’image, du profil d’instrumentation et des contraintes. Voir [les rapports Vivado](timing.md) et [la mise en service](bringup-debug.md).
 
 ## Image avec validation des extensions et ports amont dynamiques

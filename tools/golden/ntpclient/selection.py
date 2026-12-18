@@ -282,6 +282,9 @@ class Selection:
         var = jsum // den + jit[s] * jit[s]
         assert var < (1 << 70)
         ps = self.peers[s]
+        leap_quorum = max(2, self.n_en // 2 + 1)
+        agreed_leaps = [warning for warning in (1, 2)
+                        if sum(self.peers[i].leap == warning for i in surv) >= leap_quorum]
         return Selected(
             valid=1,
             peer=s,
@@ -289,7 +292,7 @@ class Selection:
             jitter=math.isqrt(var),
             root_dist=rd[s],
             stratum=ps.stratum,
-            leap=ps.leap,
+            leap=agreed_leaps[0] if len(agreed_leaps) == 1 else 0,
             ref_id=ps.ref_id,
             root_delay=ps.root_delay,
             root_disp=ps.root_disp,
@@ -598,9 +601,8 @@ N_RANDOM_EN = 120
 
 
 def all_scenarios():
-    """[(name, n_en, [(now, PeerStat)])]: the pre-F4 scenarios run with n_en = 1
-    (exactly their earlier results), then the start-up scenarios and random
-    scenarios with 2 to 4 enabled slots."""
+    """Replay the pre-F4 cases with n_en = 1, then cover start-up and
+    random cases with two to four enabled slots."""
     old = [(n, 1, evs) for n, evs in directed() + random_scenarios(random.Random(SEED), N_RANDOM)]
     rng = random.Random(SEED_EN)
     en = [("random_en_%03d" % k, rng.choice([2, 3, 4]), evs) for k, (_, evs) in

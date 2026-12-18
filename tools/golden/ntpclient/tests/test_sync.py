@@ -36,6 +36,16 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(out.synced)
         self.assertEqual((out.stratum, out.leap, out.ref_id, out.ref_ts), (2, 0, REFS[1], NOW))
 
+    def test_leap_warning_window(self):
+        for boundary in (3644697600, 4044470400, 1963904, 2021563904, 2147794304):
+            for warning in (1, 2):
+                for seconds, expected in ((boundary - 86401, 0), (boundary - 86400, warning),
+                                          (boundary - 1, warning), (boundary, 0)):
+                    now = seconds << 32
+                    state = sync.pop(State(), sel(leap=warning, t4=now), now)
+                    out, _ = sync.outputs(state, now, True, 0xE8, REFS)
+                    self.assertEqual(out.leap, expected)
+
     def test_ref_ts_rounded_down_to_the_second(self):
         # F10: the published reference timestamp has no fraction.
         for frac in (0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678):

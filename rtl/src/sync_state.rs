@@ -51,9 +51,9 @@
 //! # Outputs, with `ok` the value computed as above
 //!
 //! Let `age = max(0, now - S.t4)` (64-bit, 32.32 seconds).
-//! * `synced = ok`; `leap = 0` if `ok` else 3. v1 does not propagate leap
-//!   seconds (`Selected.leap` is not used: a usable peer has LI < 3 by the
-//!   clock filter and we announce no pending leap second).
+//! * `synced = ok`; a qualified leap vote is published only on the last UTC
+//!   day of a month. LI is 3 while out of sync. The calendar unfolds NTP
+//!   seconds relative to 2000, including the 2036 era rollover.
 //! * `stratum = S.stratum + 1` (2..=15 by `usable`) if `ok`, else 16. The
 //!   `+ 1` is fixed by the protocol (RFC 5905 §7.3: a server is one stratum
 //!   above its source), not a setting: there is no `STRATUM_OFFSET` in
@@ -203,6 +203,16 @@ fn rds_ref(rds: U<32>, hi: U<128>, lo: U<128>) -> U<32> {
 
 #[derive(Trace, Default)]
 pub struct SyncStateOf<const TAGGED: bool> {
+    pub leap_vote: Reg<U<2>>,
+    pub calendar_second: Reg<U<32>>,
+    pub calendar_valid: Reg<Bit>,
+    pub calendar_stage: Reg<U<5>>,
+    pub calendar_remainder: Reg<U<32>>,
+    pub calendar_day: Reg<U<11>>,
+    pub calendar_divisor: Reg<U<32>>,
+    pub calendar_mask: Reg<U<11>>,
+    pub calendar_boundary: Reg<U<32>>,
+    pub calendar_window: Reg<Bit>,
     pub stored_epoch: Reg<Bit>,
     // ---- S: the last usable Selected ----
     pub v: Reg<Bit>,
@@ -311,6 +321,7 @@ impl<const TAGGED: bool>
             Out<U<32>>,
             Out<U<32>>,
             Out<U<2>>,
+            Out<U<32>>,
         ),
     > for SyncStateOf<TAGGED>
 {
@@ -327,7 +338,7 @@ impl<const TAGGED: bool>
             In<U<32>>,
             In<U<32>>,
         ),
-        (synced, stratum, ref_id, ref_ts, root_delay, root_disp, leap): (
+        (synced, stratum, ref_id, ref_ts, root_delay, root_disp, leap, leap_boundary): (
             Out<Bit>,
             Out<U<8>>,
             Out<U<32>>,
@@ -335,6 +346,7 @@ impl<const TAGGED: bool>
             Out<U<32>>,
             Out<U<32>>,
             Out<U<2>>,
+            Out<U<32>>,
         ),
     ) {
         loop {
@@ -466,7 +478,76 @@ impl<const TAGGED: bool>
                 self.x2_plo.get().zext::<128>(),
             );
             let o_stratum = mux(o_ok, self.o_st.get(), U::<8>::from(16u8));
-            let o_leap = mux(o_ok, U::<2>::from(0u8), U::<2>::from(3u8));
+            // Unfold the 32-bit NTP seconds in the deployment interval
+            // 2000–2136. Gregorian 2100 omits the otherwise expected February 29.
+            let seconds = now.slice::<32, 32>();
+            let since_2000 = seconds - U::<32>::from(3155673600u32);
+            let calendar_input = since_2000 + mux(since_2000 >= 3160771200u32,
+                U::<32>::from(86400u32), U::<32>::from(0u8));
+            let new_calendar = !self.calendar_valid.get() | Bit::from(seconds != self.calendar_second.get());
+            let calendar_stage = self.calendar_stage.get();
+            let calendar_busy = self.calendar_valid.get() & Bit::from(calendar_stage != 31u8);
+            let cycle_stage = Bit::from(calendar_stage >= 11u8);
+            let divisor = self.calendar_divisor.get();
+            let remainder = self.calendar_remainder.get();
+            let reduce = Bit::from(remainder >= divisor);
+            let reduced = mux(reduce, remainder - divisor, remainder);
+            let day = self.calendar_day.get() | mux(!cycle_stage & reduce,
+                self.calendar_mask.get(), U::<11>::from(0u8));
+            let calendar_done = calendar_busy & Bit::from(calendar_stage == 0u8);
+            let month_end = Bit::from(day == 30u16) |
+                Bit::from(day == 59u16) |
+                Bit::from(day == 90u16) |
+                Bit::from(day == 120u16) |
+                Bit::from(day == 151u16) |
+                Bit::from(day == 181u16) |
+                Bit::from(day == 212u16) |
+                Bit::from(day == 243u16) |
+                Bit::from(day == 273u16) |
+                Bit::from(day == 304u16) |
+                Bit::from(day == 334u16) |
+                Bit::from(day == 365u16) |
+                Bit::from(day == 396u16) |
+                Bit::from(day == 424u16) |
+                Bit::from(day == 455u16) |
+                Bit::from(day == 485u16) |
+                Bit::from(day == 516u16) |
+                Bit::from(day == 546u16) |
+                Bit::from(day == 577u16) |
+                Bit::from(day == 608u16) |
+                Bit::from(day == 638u16) |
+                Bit::from(day == 669u16) |
+                Bit::from(day == 699u16) |
+                Bit::from(day == 730u16) |
+                Bit::from(day == 761u16) |
+                Bit::from(day == 789u16) |
+                Bit::from(day == 820u16) |
+                Bit::from(day == 850u16) |
+                Bit::from(day == 881u16) |
+                Bit::from(day == 911u16) |
+                Bit::from(day == 942u16) |
+                Bit::from(day == 973u16) |
+                Bit::from(day == 1003u16) |
+                Bit::from(day == 1034u16) |
+                Bit::from(day == 1064u16) |
+                Bit::from(day == 1095u16) |
+                Bit::from(day == 1126u16) |
+                Bit::from(day == 1154u16) |
+                Bit::from(day == 1185u16) |
+                Bit::from(day == 1215u16) |
+                Bit::from(day == 1246u16) |
+                Bit::from(day == 1276u16) |
+                Bit::from(day == 1307u16) |
+                Bit::from(day == 1338u16) |
+                Bit::from(day == 1368u16) |
+                Bit::from(day == 1399u16) |
+                Bit::from(day == 1429u16) |
+                Bit::from(day == 1460u16);
+            let boundary = self.calendar_second.get() + U::<32>::from(86400u32) - reduced;
+            let until_boundary = self.calendar_boundary.get() - seconds;
+            let window = self.calendar_window.get()
+                & Bit::from(until_boundary != 0u8) & Bit::from(until_boundary <= 86400u32);
+            let o_leap = mux(o_ok, mux(window, self.leap_vote.get(), U::<2>::from(0u8)), U::<2>::from(3u8));
             let x1_ok = self.x1_ok.get();
             let x2_ok = self.x2_ok.get();
             let x3_ok = self.x3_ok.get();
@@ -552,7 +633,7 @@ impl<const TAGGED: bool>
                     | (Bit::from(o_stratum == self.x3_sst.get() + U::<8>::from(1u8))
                         & Bit::from(o_stratum >= 2)
                         & Bit::from(o_stratum <= 15)
-                        & Bit::from(o_leap == 0)),
+                        & Bit::from(o_leap != 3)),
                 "synced: stratum = stratum of the source + 1, in 2..=15, LI 0"
             );
             check!(
@@ -602,7 +683,25 @@ impl<const TAGGED: bool>
             );
 
             with!(self <= {
-                pop ? v: usable,
+                pop ? { v: usable, leap_vote: mux(usable, s.leap, U::<2>::from(0u8)) },
+                new_calendar ? {
+                    calendar_second: seconds, calendar_valid: Bit::One,
+                    calendar_stage: U::<5>::from(16u8),
+                    calendar_remainder: calendar_input, calendar_day: U::<11>::from(0u8),
+                    calendar_divisor: U::<32>::from(126230400u32 << 5u32),
+                    calendar_mask: U::<11>::from(1u16 << 10u32),
+                },
+                calendar_busy & !new_calendar ? {
+                    calendar_stage: calendar_stage - 1u8,
+                    calendar_remainder: reduced,
+                    calendar_day: day,
+                    calendar_divisor: mux(calendar_stage == 11u8, U::<32>::from(86400u32 << 10u32), divisor >> 1u32),
+                    calendar_mask: mux(cycle_stage, self.calendar_mask.get(), self.calendar_mask.get() >> 1u32),
+                },
+                calendar_done & !new_calendar ? {
+                    calendar_boundary: boundary,
+                    calendar_window: month_end,
+                },
                 pop & usable ? {
                     stored_epoch: s.epoch,
                     peer: s.peer,
@@ -696,6 +795,7 @@ impl<const TAGGED: bool>
             root_delay.set(self.o_rdl.get());
             root_disp.set(self.o_rds.get());
             leap.set(o_leap);
+            leap_boundary.set(self.calendar_boundary.get());
         }
     }
 }

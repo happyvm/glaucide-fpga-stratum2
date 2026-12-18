@@ -138,7 +138,7 @@ fn auth_extension_message(header: &[u8], key_id: u32, key: u128, lengths: &[usiz
 }
 
 #[test]
-fn rfc7822_s3_mixed_server_rejects_unsupported_extensions_in_both_profiles() {
+fn rfc7822_s3_mixed_server_validates_signed_extensions_before_rate_limiting() {
     type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<true>>;
     for v6 in [false, true] {
         let nonce = 0x7318_a93a_f00d_0001;
@@ -153,25 +153,39 @@ fn rfc7822_s3_mixed_server_rejects_unsupported_extensions_in_both_profiles() {
             bare.extend(tail);
             frames.push((rfc_request_from_port(v6, 41000 + i as u16, &bare), 120));
         }
-        for lengths in [&[16][..], &[28], &[16, 28], &[16, 32], &[64, 124]] {
-            let extended = auth_extension_message(&h, 1, CMAC_KEY, lengths);
-            // Both a valid tag covering the extensions and an unsupported
-            // unsigned tail must fail in the fixed-size mixed profile.
-            frames.push((cmac_request_frame(v6, &extended), 120));
-            let bare = &extended[..extended.len() - 20];
-            frames.push((cmac_request_frame(v6, bare), 120));
-        }
         let mut expected = VecDeque::new();
         let limit = Test::RATE_LIMIT_PER_S;
+        for (i, lengths) in [&[16][..], &[20], &[24], &[28], &[16, 28], &[16, 32], &[64, 124]].into_iter().enumerate() {
+            let extended = auth_extension_message(&h, 1, CMAC_KEY, lengths);
+            let end = extended.len() - 20;
+            let mut corrupted = extended.clone();
+            corrupted[52] ^= 1;
+            let mut header_only = extended.clone();
+            header_only[end + 4..].copy_from_slice(&cmac48(&h));
+            let mut bad_length = extended[..end].to_vec();
+            bad_length[50..52].copy_from_slice(&12u16.to_be_bytes());
+            let tag = cmac_test_message(&bad_length, CMAC_KEY);
+            bad_length.extend_from_slice(&1u32.to_be_bytes());
+            bad_length.extend_from_slice(&tag);
+            let mut wrong_id = extended.clone();
+            wrong_id[end..end + 4].copy_from_slice(&2u32.to_be_bytes());
+            for packet in [&extended[..end], &corrupted, &header_only, &bad_length, &wrong_id, &extended[..extended.len()-1]] {
+                frames.push((cmac_request_frame(v6, packet), 120));
+            }
+            let port = 42000 + i as u16;
+            frames.push((rfc_request_from_port(v6, port, &extended), 120));
+            expected.push_back((port, true, i as u16 >= limit));
+        }
+        let accepted = expected.len() as u16;
         for i in 0..limit + 8 {
             let packet = if i % 2 == 0 { &h } else { &signed };
             frames.push((rfc_request_from_port(v6, 40000 + i, packet), 120));
-            expected.push_back((40000 + i, i % 2 != 0, i >= limit));
+            expected.push_back((40000 + i, i % 2 != 0, i + accepted >= limit));
         }
         let mut saw_rate = false;
         let sent = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
             &frames,
-            240_000,
+            600_000,
             &[U::from(CMAC_KEY)],
             |frame, _, _, _| {
                 let (port, auth, rate) = expected.pop_front().expect("unexpected reply");
@@ -211,7 +225,7 @@ fn mtu_auth_extension_lengths(v6: bool) -> [usize; 2] {
 }
 
 #[test]
-fn rfc8573_s3_mtu_extended_request_cannot_pollute_the_mixed_mii_server() {
+fn rfc8573_s3_mtu_extended_request_and_short_requests_coexist_on_mii() {
     type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
     const PORT: u16 = 41000;
     const BASE_NONCE: u64 = 0x7527_9133_1234_5678;
@@ -220,9 +234,14 @@ fn rfc8573_s3_mtu_extended_request_cannot_pollute_the_mixed_mii_server() {
         let extended = auth_extension_message(&header, 1, CMAC_KEY, &mtu_auth_extension_lengths(v6));
         let mtu_frame = rfc_request_from_port(v6, PORT, &extended);
         assert_eq!(mtu_frame.len(), 1514);
+        let mut corrupted = extended.clone();
+        let last_extension_byte = corrupted.len() - 21;
+        corrupted[last_extension_byte] ^= 1;
+        let bad_mtu = rfc_request_from_port(v6, PORT + 3, &corrupted);
         let plain = build_request(6, PREC, BASE_NONCE + 1);
         let signed = signed_request(&build_request(6, PREC, BASE_NONCE + 2), 1, CMAC_KEY);
         let frames = [
+            (bad_mtu, 12),
             (mtu_frame.clone(), 12),
             (rfc_request_from_port(v6, PORT + 1, &plain), 12),
             (mtu_frame, 12),
@@ -231,15 +250,15 @@ fn rfc8573_s3_mtu_extended_request_cannot_pollute_the_mixed_mii_server() {
         let mut origins = Vec::new();
         clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
             &frames,
-            60_000,
+            220_000,
             &[U::from(CMAC_KEY)],
             |frame, _, _, _| {
                 let eth = body(frame, frame.len() - 4, "MTU AES-CMAC server");
                 let off = if v6 { 62 } else { 42 };
                 let response = &eth[off..];
-                let index = origins.len() + 1;
-                assert!(index <= 2, "unexpected extra reply");
-                let port = PORT + index as u16;
+                let expected = [0u16, 1, 0, 2];
+                let index = expected[origins.len()];
+                let port = PORT + index;
                 assert_eq!(&eth[off - 6..off - 4], &port.to_be_bytes());
                 let origin = be64(&response[24..32]);
                 assert_eq!(origin, BASE_NONCE + index as u64);
@@ -254,7 +273,7 @@ fn rfc8573_s3_mtu_extended_request_cannot_pollute_the_mixed_mii_server() {
                 (vec![], false)
             },
         );
-        assert_eq!(origins, [BASE_NONCE + 1, BASE_NONCE + 2]);
+        assert_eq!(origins, [BASE_NONCE, BASE_NONCE + 1, BASE_NONCE, BASE_NONCE + 2]);
     }
 }
 
@@ -356,6 +375,141 @@ fn rfc8573_s3_upstream_authenticates_the_complete_extension_chain() {
     assert!(check_upstream_authenticates_the_complete_extension_chain::<Signed6>(
         true, &mtu_auth_extension_lengths(true),
     ));
+}
+
+struct PerPeerCmac<const LATE: bool, const MODE: u8>;
+
+impl<const LATE: bool, const MODE: u8> ConfigSet for PerPeerCmac<LATE, MODE> {
+    const LOCAL_MAC: u64 = CliCfg::LOCAL_MAC;
+    const LOCAL_IP4: u32 = CliCfg::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = CliCfg::GATEWAY_IP4;
+    const NETMASK4: u32 = CliCfg::NETMASK4;
+    const GATEWAY_IP6: u128 = CliCfg::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = CliCfg::LOCAL_GUA;
+    const GUA_ENABLED: bool = CliCfg::GUA_ENABLED;
+    const POLL_LOG2: u8 = 4;
+    const PRECISION_LOG2: i8 = CliCfg::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = CliCfg::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = false;
+    const RATE_SECRET: u64 = CliCfg::RATE_SECRET;
+    const ENTROPY_SEED: u64 = CliCfg::ENTROPY_SEED;
+    const UPSTREAM: [(bool, u128, bool); 4] = [
+        (false, UP4 as u128, !LATE), (true, UP6, !LATE),
+        (false, UP4 as u128, LATE), (true, UP6, LATE),
+    ];
+    const UPSTREAM_CMAC: [(u32, u128); 4] = {
+        let v4 = if MODE == 1 { (0, 0) } else { (CMAC_ID, CMAC_KEY) };
+        let v6 = if MODE == 2 { (0, 0) } else { (CMAC_ID, CMAC_KEY_LAST) };
+        if LATE { [(0, 0), (0, 0), v4, v6] } else { [v4, v6, (0, 0), (0, 0)] }
+    };
+}
+
+fn check_per_peer_cmac<const LATE: bool, const MODE: u8>() {
+    type C<const L: bool, const M: u8> = PerPeerCmac<L, M>;
+    let mut board = pins::<C<LATE, MODE>, WarpClock<1_000>>();
+    let mut pending = VecDeque::new();
+    let mut completed = [false; 2];
+    let deadline = board.n + 600_000;
+    while !completed.into_iter().all(|done| done) {
+        let frame = pending.pop_front().unwrap_or_else(|| {
+            board.next(deadline.saturating_sub(board.n)).unwrap_or_else(|| {
+                panic!("mixed upstream poll: late={LATE}, mode={MODE}, completed={completed:?}")
+            })
+        });
+        if answer_resolution(&mut board, &frame) {
+            continue;
+        }
+        let Kind::Req(v6, nonce) = kind(&frame.bytes) else { panic!("unexpected frame") };
+        let family = usize::from(v6);
+        let slot = if LATE { 2 } else { 0 } + family;
+        if completed[family] {
+            continue;
+        }
+        let (id, key) = C::<LATE, MODE>::UPSTREAM_CMAC[slot];
+        let offset = if v6 { 62 } else { 42 };
+        let request = &frame.bytes[offset..frame.bytes.len() - 4];
+        if id == 0 {
+            assert_eq!(request.len(), 48);
+        } else {
+            assert_eq!(request.len(), 68);
+            assert_eq!(&request[48..52], &id.to_be_bytes());
+            assert_eq!(&request[52..], &cmac48_with_key(&request[..48], key));
+        }
+        let t = board.up_time(frame.sfd_tick, 0);
+        let header = build_reply(1, u32::from_be_bytes(*b"GPS\0"), nonce, t, t + 1);
+        let wrong_key = if v6 { CMAC_KEY } else { CMAC_KEY_LAST };
+        let mut rejected = vec![signed_request(&header, CMAC_ID, wrong_key)];
+        if id != 0 {
+            rejected.push(header.clone());
+            rejected.push(signed_request(&header, id + 1, key));
+        }
+        for packet in rejected {
+            board.send(&client_upstream_frame(v6, &packet), 12);
+            pending.extend(board.run(750));
+            assert!(board.p.out(slot), "another association's credentials closed slot {slot}");
+        }
+        let accepted = if id == 0 { header } else { auth_extension_message(&header, id, key, &[20]) };
+        board.send(&client_upstream_frame(v6, &accepted), 12);
+        pending.extend(board.run(900));
+        assert!(!board.p.out(slot), "correct response did not complete slot {slot}");
+        completed[family] = true;
+    }
+}
+
+#[test]
+fn rfc8573_s3_upstream_keys_and_authentication_are_isolated_by_association() {
+    check_per_peer_cmac::<false, 0>();
+    check_per_peer_cmac::<false, 1>();
+    check_per_peer_cmac::<true, 0>();
+    check_per_peer_cmac::<true, 2>();
+}
+
+fn check_signed_upstream_xleave<C: ConfigSet + 'static>(v6: bool) {
+    let mut board = pins::<C, WarpClock<1_000>>();
+    let offset = if v6 { 62 } else { 42 };
+    let slot = usize::from(v6);
+    let first = next_upstream_poll(&mut board, v6, 60_000);
+    let request = &first.bytes[offset..offset + 68];
+    assert_eq!(&request[24..40], &[0; 16]);
+    assert_eq!(&request[52..], &cmac48(&request[..48]));
+    let t2 = board.up_time(first.sfd_tick, 0);
+    let t3 = t2 + 1;
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let header = build_reply(1, reference, be64(&request[40..48]), t2, t3);
+    board.send(&client_upstream_frame(v6, &signed_request(&header, CMAC_ID, CMAC_KEY)), 12);
+    assert!(board.run(1_500).is_empty());
+    assert!(!board.p.out(slot));
+    check_upstream_sample(&board.p, v6, reference);
+
+    let second = next_upstream_poll(&mut board, v6, 600_000);
+    let request = &second.bytes[offset..offset + 68];
+    assert_eq!(be64(&request[24..32]), t2);
+    assert_ne!(be64(&request[32..40]), 0);
+    assert_ne!(be64(&request[32..40]), be64(&request[40..48]));
+    assert_eq!(&request[52..], &cmac48(&request[..48]), "CMAC covers the request cookie and token");
+    let next_t2 = board.up_time(second.sfd_tick, 0);
+    let header = build_reply(1, reference, be64(&request[32..40]), next_t2, t3);
+    let valid = auth_extension_message(&header, CMAC_ID, CMAC_KEY, &[20]);
+    let mut corrupt = valid.clone();
+    corrupt[52] ^= 1;
+    board.send(&client_upstream_frame(v6, &corrupt), 12);
+    assert!(board.run(1_500).is_empty());
+    assert!(board.p.out(slot), "altered extension closed the interleaved poll");
+    board.send(&client_upstream_frame(v6, &valid), 12);
+    assert!(board.run(1_500).is_empty());
+    assert!(!board.p.out(slot), "valid interleaved reply did not complete the poll");
+
+    let third = next_upstream_poll(&mut board, v6, 600_000);
+    let request = &third.bytes[offset..offset + 68];
+    assert_eq!(be64(&request[24..32]), next_t2, "the validated reply feeds the next exchange");
+    assert_eq!(&request[52..], &cmac48(&request[..48]));
+}
+
+#[test]
+fn rfc9769_s2_upstream_interleaved_cmac_covers_the_timestamps_and_extensions() {
+    type Signed4X = CliCfg4<4, CMAC_KEY, CMAC_ID, false, false, { CliCfg::ENTROPY_SEED }, true>;
+    check_signed_upstream_xleave::<Signed4X>(false);
+    check_signed_upstream_xleave::<Signed6<false, true>>(true);
 }
 
 fn check_signed_upstream_checksum_complement<C: ConfigSet + 'static>(v6: bool) {

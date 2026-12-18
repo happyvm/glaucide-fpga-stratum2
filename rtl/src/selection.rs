@@ -430,6 +430,9 @@ pub struct Selection {
     pub bs: Reg<U<8>>,
     pub brd: Reg<U<33>>,
     pub sp: Reg<U<2>>,
+    pub leap_insert_votes: Reg<U<3>>,
+    pub leap_delete_votes: Reg<U<3>>,
+    pub leap_vote: Reg<U<2>>,
     pub prev_v: Reg<Bit>,
     pub prev_p: Reg<U<2>>,
     // ---- combine ----
@@ -822,6 +825,19 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 & sv_i
                 & (!bv | Bit::from(str_i < bs) | (Bit::from(str_i == bs) & Bit::from(rd_i < brd)));
             let sys_end = s_sys & Bit::from(ia == 3);
+            // Require a majority of configured sources, including at least
+            // two agreeing survivors after clustering.
+            let vote = pick2(ia, self.lp0.get(), self.lp1.get(), self.lp2.get(), self.lp3.get());
+            let vote_start = Bit::from(ia == 0u8);
+            let insert_votes = mux(vote_start, U::<3>::from(0u8), self.leap_insert_votes.get())
+                + (sv_i & Bit::from(vote == 1u8)).zext::<3>();
+            let delete_votes = mux(vote_start, U::<3>::from(0u8), self.leap_delete_votes.get())
+                + (sv_i & Bit::from(vote == 2u8)).zext::<3>();
+            let leap_quorum = mux(maj < 2u8, U::<3>::from(2u8), maj);
+            let leap_insert = Bit::from(insert_votes >= leap_quorum);
+            let leap_delete = Bit::from(delete_votes >= leap_quorum);
+            let agreed_leap = mux(leap_insert & !leap_delete, U::<2>::from(1u8),
+                mux(leap_delete & !leap_insert, U::<2>::from(2u8), U::<2>::from(0u8)));
             let str_o = pick8(
                 o,
                 self.str0.get(),
@@ -962,17 +978,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                         ),
                         U::<8>::from(0u8),
                     ),
-                    leap: mux(
-                        ok,
-                        pick2(
-                            sp,
-                            self.lp0.get(),
-                            self.lp1.get(),
-                            self.lp2.get(),
-                            self.lp3.get(),
-                        ),
-                        U::<2>::from(0u8),
-                    ),
+                    leap: mux(ok, self.leap_vote.get(), U::<2>::from(0u8)),
                     ref_id: mux(
                         ok,
                         pick32(
@@ -1333,8 +1339,12 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 clu2_end ? st: U::<5>::from(SYS),
                 // System peer.
                 better ? { bv: Bit::One, bi: ia, bs: str_i, brd: rd_i },
-                s_sys ? ia: ia + 1,
-                sys_end ? st: U::<5>::from(SYS2),
+                s_sys ? {
+                    ia: ia + 1,
+                    leap_insert_votes: insert_votes,
+                    leap_delete_votes: delete_votes,
+                },
+                sys_end ? { st: U::<5>::from(SYS2), leap_vote: agreed_leap },
                 s_sys2 ? {
                     sp: sp_new,
                     prev_v: Bit::One,
