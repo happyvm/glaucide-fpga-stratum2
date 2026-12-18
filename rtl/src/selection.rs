@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Clock selection, clustering and combining (task T4.4), RFC 5905 §11.2
 //! and Appendix A.5.5, for the `PEERS` = 4 upstream servers (`ntp_types`). Domain
-//! `DefaultClock` (`clk_sys`, 100 MHz).
+//! `DefaultClock` (25 MHz in the split-clock sync engine, 100 MHz standalone).
 //!
 //! The specification is the Python model
 //! `tools/golden/ntpclient/selection.py` (`Selection.process`): this unit is
@@ -30,14 +30,14 @@
 //!   majority of step 3b counts as `n` = 0), with no other input:
 //!   [`event_cycles`] gives the cycle (counted from T = 0) in which
 //!   `selected` is offered, at most [`MAX_EVENT_CYCLES`] = 545 cycles
-//!   (5.45 µs at 100 MHz).
+//!   (21.8 µs at 25 MHz or 5.45 µs at 100 MHz).
 //! * `selected` is offered from that cycle until taken (the channel's
 //!   `ready`); exactly one `Selected` per `PeerStat` taken, in order. The
 //!   next `PeerStat` is taken at the earliest in the cycle after the
 //!   `Selected` is sent (no overlap: a stalled consumer stalls `stats`).
-//! * After reset the 4 peers are empty (all zero: `valid` = 0, ineligible),
-//!   there is no previous system peer, and `ever` = 0 (no valid selection
-//!   yet, step 3b).
+//! * Reset invalidates all four peers and clears the previous system peer
+//!   and `ever` (step 3b). A fresh update overwrites the full metadata row
+//!   before the peer can be selected again. No RAM reset is required.
 //!
 //! # Arithmetic (all exact integers; Q32 = 2^-32 s)
 //!
@@ -171,9 +171,8 @@
 //!
 //! # Integration
 //!
-//! Inputs and output on registered channels (stream.rs, netlist note). To be
-//! added to `rtl/src/bin/gen_all.rs` / `tools/gen_verilog.sh` (`selection`)
-//! by the orchestrator (not done here: files outside this task).
+//! Inputs and output use registered channels. The split-clock Verilog
+//! replay bench is `rtl/hdl/tests/selection_tb.sv`.
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use super::ntp_types::{peer_id, PeerStat, Selected, PHI_Q32};
 use super::root_distance::{add_phi_sat, add_sat, clip, disp_sat, half_sat, jitter_sat};

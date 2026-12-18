@@ -1,5 +1,28 @@
 # Suivi des preuves formelles
 
+## Sélection des quatre amonts, 18 décembre 2026
+
+La preuve ciblée [selection_metadata.sh](../tools/formal/selection_metadata.sh)
+réussit par induction temporelle dans Yosys. Elle compare, pour chaque
+amont mis à jour depuis le dernier reset, les 288 bits des six champs en
+mémoire aux valeurs reçues sur le port d’entrée. Elle vérifie l’adresse
+du candidat pendant le calcul, celle du gagnant à l’émission et les
+données correspondantes, y compris si la sortie attend. La substitution
+du délai racine au RefID à l’écriture dans une copie de contrôle produit
+un contre-exemple dès le deuxième cycle.
+
+```sh
+cargo build --release -p ntp_fpga --bin formal_gen
+bash tools/formal/selection_metadata.sh target/release/formal_gen
+```
+
+Cette preuve porte sur le stockage et la lecture. La recherche bornée
+sur les 35 assertions du bloc complet à 20 cycles a dépassé 160 secondes
+sans conclure. Les propriétés arithmétiques et la borne de 545 cycles
+restent couvertes en simulation pour cette révision.
+
+## Suivi par module
+
 Légende : **Auteur** = propriétés écrites par l'auteur du RTL (avant la décision « Partage des rôles », voir `docs/formal.md`) ; **Revu** = relues et complétées par l'orchestrateur à partir du catalogue/RFC ; ✅ prouvé (k-induction non bornée) ; 🔶 partiel (voir note).
 
 | Module | Propriétés | Revue | Preuve | Notes |
