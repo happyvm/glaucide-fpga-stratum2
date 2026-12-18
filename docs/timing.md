@@ -1,5 +1,132 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Sélection et redémarrage du filtre, 18 décembre 2026
+
+Trois versions du même profil ont été routées avec Vivado 2026.1 sur
+l’Arty A7-100T. Les quatre amonts français, les 1 024 clés de banc CMAC,
+les 59 mots UART, le placement standard et les 50 ps d’incertitude
+supplémentaire en hold sont identiques.
+
+- `416155c` sert de référence, avec les métadonnées réseau réduites.
+- `1ff51bb` retire une place sur chacune des trois liaisons `Selected`
+  de 494 bits à 25 MHz. Les lecteurs gardent des registres distincts.
+  Les files du réseau et les traversées d’horloges restent inchangées.
+- `ce6cbcf` inclut aussi le correctif de redémarrage du filtre.
+  Le seul module modifié dans le Verilog entre les deux essais est
+  `arty_top_core_sync_engine_filter`.
+
+### Pourquoi une place suffit
+
+La sélection produit au plus un résultat tous les 168 cycles et le
+servo revient au repos en 61 cycles au plus. Le lecteur de l’état de
+synchronisation accepte toujours un résultat valide. Le [registre à une
+place](../rtl/hdl/arty_selected_channel.v) permet une lecture et une
+écriture simultanées et conserve le mot si le lecteur attend.
+Ces [bornes de traitement](formal-report.md#sélection-servo-et-redémarrage-du-filtre)
+sont à revérifier lors d’une modification des séquenceurs. La simulation
+Rust conserve les deux places de TxHDL.
+
+### Défaut de redémarrage reproduit
+
+Un reset à chaud peut laisser en mémoire les réponses précédentes.
+Avec le même bit de génération de l’horloge, le premier sondage sans
+réponse pouvait donc publier un amont valide avec `reach = 254`. Dans
+le banc du servo, les anciennes dates empêchaient alors la correction
+d’une seconde. Ce défaut se reproduisait aussi avec les files à deux
+places. Le [filtre](../rtl/src/clock_filter.rs) invalide désormais
+l’historique des quatre amonts par un masque de quatre bits. Le premier
+événement de chaque amont repart à vide, même en cas de perte.
+
+### Ressources et marges mesurées
+
+| Circuit complet | Référence | Sélection seule | Avec correctif | Écart final |
+|---|---:|---:|---:|---:|
+| LUT | 32 820 | 32 541 | 32 651 | −169 |
+| Bascules | 42 931 | 42 391 | 42 397 | −534 |
+| Slices occupées | 13 876 | 13 834 | 13 939 | +63 |
+| Slices libres | 1 974 | 2 016 | 1 911 | −63 |
+| BRAM / DSP | 54 / 4 | 54 / 4 | 54 / 4 | 0 / 0 |
+
+La réduction de profondeur seule libère 279 LUT, 540 bascules et
+42 slices. Le correctif ajoute 110 LUT et six bascules au total. Le
+filtre passe de 1 868 à 1 975 LUT selon le rapport hiérarchique.
+La version finale utilise moins de logique que la référence mais occupe
+**63 slices de plus**. Le regroupement des cellules change à chaque
+placement. L’occupation finale atteint **87,94 %** des 15 850 slices.
+
+Sur les trois liaisons, le rapport hiérarchique attribue 908 bascules
+à la version finale, contre 1 446 auparavant. Le gain de 538 bascules
+est inférieur aux 1 482 bits de stockage retirés du RTL, car Vivado
+éliminait déjà une partie des données inutilisées par chaque lecteur.
+
+| Ressources physiques des 126 canaux | Référence | Sélection seule | Avec correctif |
+|---|---:|---:|---:|
+| LUT | 8 645 | 8 556 | 8 556 |
+| Bascules | 21 685 | 21 147 | 21 147 |
+| Slices contenant des canaux | 6 351 | 6 304 | 6 310 |
+| Dont réservées aux canaux | 4 185 | 4 206 | 4 218 |
+| Dont partagées | 2 166 | 2 098 | 2 092 |
+
+| Domaine | Setup de référence | Setup final | Hold de référence | Hold final |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +2,727 ns | +2,635 ns | +25 ps | +27 ps |
+| Réseau, 50 MHz | +1,546 ns | +2,727 ns | +24 ps | +15 ps |
+| Synchronisation, 25 MHz | +17,539 ns | +17,304 ns | +14 ps | +16 ps |
+| Ensemble, traversées incluses | +1,546 ns | +2,635 ns | +14 ps | +8 ps |
+
+L’essai intermédiaire donne +1,282 ns en setup et +10 ps en hold.
+Sur la version finale, le chemin critique en setup va de
+`tx_path/store/ok2_reg` à la commande de capture de `stamp_reg[0]`.
+Le minimum de hold se situe entre la mémoire des échantillons à 50 MHz
+et le registre de `sync/a_chan` à 25 MHz. **Les 8 ps restants sont
+mesurés après application des 50 ps supplémentaires.** Cette marge est
+faible et devra être contrôlée à chaque nouveau routage.
+
+Sur les chemins déjà optimisés, la marge de setup atteint +4,731 ns
+pour le checksum IPv4, +4,937 ns pour le cookie TX et +2,771 ns pour
+le pointeur d’écriture TX. Le [rapport ciblé](../tools/vivado/report_ipv4_tx.tcl)
+confirme l’absence de chemin direct entre ce pointeur et le cookie.
+
+Les 66 289 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Les 2 662 points du rapport CDC sont classés sûrs.
+Les neuf avertissements DRC connus subsistent, un pour la tension de
+configuration et huit pour les registres des DSP.
+
+### Vérifications fonctionnelles et reproduction
+
+Les 1 120 tests Rust de `ntp_fpga` passent avec `--include-ignored`.
+Les 183 tests Python et les 355 tests actifs de TxHDL passent aussi. Les
+deux exemples de documentation de TxHDL marqués `ignore` échouent
+si on les force, car ils emploient `config!` et `regmap!` sans les
+importer. L’échec est reproduit sur une copie antérieure de la
+dépendance, qui reste inchangée.
+
+En simulation Rust, les trois rafales à 1 Gbit/s donnent 12 288 réponses
+sur 12 288. Les 38 mesures de débit et d’horodatage sont identiques à
+celles de `416155c`. Le T3 entrelacé reste entre +4,89 et +5,12 ns du
+SFD sous rafale ICMP, avec et sans CMAC en IPv4 et IPv6. Deux passages
+de 1 024 clients classiques et 1 024 signés donnent 4 096 réponses.
+
+Le [banc de discipline](../tools/mixed/check_selected.sh) compare les
+deux profondeurs cycle par cycle avec le filtre corrigé. Les profils
+public et français traitent chacun 432 événements, avec des pertes, des
+resets en cours de transfert et une correction d’une seconde. Sur le
+profil français, 324 résultats sont utilisables et le servo commande
+un saut. L’écart minimal entre résultats est de 168 cycles. Le banc MII
+retrouve les mêmes 3 244 demi-octets aux mêmes cycles pour les quatre
+options, puis les mêmes 1 104 demi-octets pour les sondages français
+comparés au profil TxHDL.
+
+Pour reproduire l’essai final, reprendre les
+[commandes de construction](#contrôles-et-reproduction) en remplaçant
+`out/opt-ip-cookie` par `out/opt-sel-reset`. Lancer ensuite le
+[comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
+À `1ff51bb`, `--full-selection-queues` régénère à l’octet près le RTL
+de `416155c`. À `ce6cbcf`, cette même option garde le filtre corrigé.
+Les [commandes de test](user-guide.md) utilisent le Verilog généré
+avant synthèse. Le bitstream est généré localement, sans programmation
+de la carte.
+
 ## Métadonnées IPv6 et NTP, 18 décembre 2026
 
 Comparaison de `6ffd3b0` et `364866c` sur Arty A7-100T, Vivado 2026.1.
@@ -112,7 +239,7 @@ Ces résultats portent sur la simulation. La carte conserve son image.
 Pour reproduire l’essai, utiliser les [commandes de construction](#contrôles-et-reproduction)
 en remplaçant `out/opt-ip-cookie` par `out/opt-meta`, puis lancer le
 [comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
-L’option `--full-metadata` dans un autre dossier reproduit à l’octet près
+Au commit `416155c`, l’option `--full-metadata` reproduit à l’octet près
 le Verilog de référence de `6ffd3b0`. Les preuves et le banc MII se
 lancent depuis le [guide utilisateur](user-guide.md).
 

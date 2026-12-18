@@ -1,7 +1,7 @@
 # Consommation de ressources (estimation)
 
 Pour le profil français à quatre amonts et 1 024 clés sur l’Arty A7-100T,
-voir les [mesures après routage avec Vivado](timing.md#métadonnées-ipv6-et-ntp-18-décembre-2026).
+voir les [mesures après routage avec Vivado](timing.md#sélection-et-redémarrage-du-filtre-18-décembre-2026).
 Les estimations Yosys ci-dessous concernent des versions antérieures.
 
 Cible : XC7A100T = **63 400 LUT**, 126 800 bascules, 135 BRAM36, 240 DSP.

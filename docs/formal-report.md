@@ -1,5 +1,44 @@
 # Suivi des preuves formelles
 
+## Sélection, servo et redémarrage du filtre
+
+Le [banc Yosys de la sélection](../tools/formal/selected_stages.sh)
+extrait les modules du Verilog à horloges séparées. Il vérifie par
+induction que le registre de 494 bits se comporte comme une file à une
+place. Les écritures, lectures et resets sont libres, y compris pendant
+un blocage prolongé ou un remplacement du mot pendant sa lecture.
+Une variante qui écrase le registre pendant un blocage échoue.
+
+La réduction de profondeur repose sur les propriétés suivantes des
+producteurs et lecteurs actuels à 25 MHz.
+
+- Un résultat accepté ou un reset ramène la sélection au repos au cycle
+  suivant. Elle y reste sans nouvelle statistique. Une fois la statistique
+  présentée, aucun résultat ne peut être émis des cycles 0 à 166 inclus.
+  Deux émissions sont donc espacées d’au moins 168 cycles.
+- Le servo accepte toute donnée présentée au repos. Il revient au repos
+  au plus tard 61 cycles après la lecture, même si le poll est hors plage.
+  L’autre lecteur, `SyncState`, accepte toute donnée valide.
+
+Ces vérifications portent sur les séquenceurs réels avec des décisions
+arithmétiques rendues libres. Les compteurs et transitions d’état sont
+conservés. Un reset vide les files et redémarre les deux séquenceurs.
+La [comparaison Icarus](../tools/mixed/check_selected.sh) vérifie cycle
+par cycle le chemin complet, du filtre aux sorties de discipline, avec
+une et deux places. Elle inclut une interruption par reset à chacun
+des deux étages. Une file à une place peut bloquer son producteur plus
+tôt qu’une file à deux places si un futur lecteur ralentit.
+
+Le [banc du filtre](../tools/formal/filter_restart.sh) vérifie sur une
+transition que le reset efface les quatre bits de validité et que le
+premier événement d’un amont remplace son historique de joignabilité
+et invalide son ancien résultat. La RAM initiale, les entrées et la
+décision de détection de boucle sont libres. Si le premier événement
+est une absence de réponse, les métadonnées et la génération publiée
+repassent à zéro. Neutraliser la détection du premier événement produit
+un contre-exemple. Le [test Rust](../rtl/tests/clock_filter.rs) compare
+le redémarrage à chaud au démarrage à froid sur les quatre amonts.
+
 ## Métadonnées IPv6 et NTP
 
 Le [banc Yosys](../tools/formal/arty_metadata.py) vérifie les 22 paires
@@ -35,14 +74,15 @@ les conditions suivantes.
   mot est identique dans les deux réalisations. Cet invariant permet
   de couvrir un blocage de durée arbitraire.
 
-Sur le profil français avec serveur CMAC, les 38 largeurs de 1 à 529 bits
-passent avec Yosys 0.71+243. Avant réduction, il y en avait 28.
+Sur le profil français avec serveur CMAC, les 37 largeurs de 1 à 529 bits
+des files à deux places passent avec Yosys 0.71+243. La largeur de 494 bits
+relève désormais de la preuve des files à une place ci-dessus.
 Sur une copie modifiée pour oublier le second
 mot lors d’une lecture à file pleine, Yosys trouve un contre-exemple dès
 la largeur de 1 bit.
 
 Le [banc MII](../tools/mixed/check_arty_channels.py) compare le cycle
-et la valeur de chaque demi-octet transmis par les trois réalisations.
+et la valeur de chaque demi-octet transmis par les quatre réalisations.
 Le scénario mixte exige une écriture dans chacune des 22 files. Il
 vérifie six réponses NTP avec et sans AES-CMAC en IPv4 et IPv6, dont
 deux sur l’adresse locale au lien. Il vérifie aussi la découverte des

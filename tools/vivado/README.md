@@ -20,18 +20,21 @@ correspondant dans [le suivi de timing](../../docs/timing.md).
 ## Occupation des canaux
 
 Comparer les points de contrôle routés du même profil avec et sans
-`--full-metadata` pour mesurer la réduction de largeur. L’option
+`--full-selection-queues` pour isoler le coût de la deuxième place sur
+les trois liaisons `Selected`. Comparer ensuite `--full-selection-queues`
+et `--full-metadata` pour isoler la réduction de largeur. L’option
 `--stock-channels` rétablit aussi la file TxHDL d’origine.
 Le script lit les cellules placées du circuit et
 écrit `channels.csv` dans le dossier de rapports.
 
 ```sh
 vivado -mode batch -source tools/vivado/report_channels.tcl \
-  -tclargs out/opt-meta/vivado/post_route.dcp out/opt-meta/channel-reports
+  -tclargs out/opt-sel-reset/vivado/post_route.dcp out/opt-sel-reset/channel-reports
 ```
 
 Le comptage couvre les primitives placées directement dans les instances
-de `arty_top_txhdl_chan` que Vivado conserve après synthèse. Deux sorties
+de `arty_top_txhdl_chan` et `arty_top_txhdl_chan_selected` que Vivado conserve
+après synthèse. Deux sorties
 O5 et O6 d’une LUT physique comptent pour un seul emplacement. Chaque
 slice qui héberge au moins une primitive de canal compte une fois, même
 si elle contient plusieurs canaux. Une slice partagée contient aussi de

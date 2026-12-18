@@ -163,7 +163,13 @@ réduit de 48,4 % les LUT des canaux et de 21,0 % les slices qui les
 hébergent. Seule la tête doit revenir à zéro à vide. Le bit de validité
 protège le mot de réserve. Le débit, la profondeur et le comportement
 face aux blocages restent identiques par [preuve d’équivalence](formal-report.md#canaux-arty-à-deux-entrées).
-Une réduction de la profondeur reste une piste distincte.
+
+**Suivi R5, 18 décembre 2026.** Les [trois liaisons de sélection](timing.md#sélection-et-redémarrage-du-filtre-18-décembre-2026)
+à 25 MHz passent à une place chacune. Le servo et l’état serveur
+conservent leurs registres et leurs acquittements indépendants.
+Les [bornes de traitement](formal-report.md#sélection-servo-et-redémarrage-du-filtre)
+justifient cette réduction pour ces trois liaisons uniquement. Les files
+`Sample`, les traversées d’horloges et le réseau gardent leur profondeur.
 
 ## Priorité 3 — Débit, latence et évolution gigabit
 
