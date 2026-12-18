@@ -256,6 +256,7 @@ read_verilog $sources
 read_constraints $root $script_dir
 read_xdc [file join $script_dir bringup_debug.xdc]
 synth_design -top arty_top_board -part xc7a100tcsg324-1 -flatten_hierarchy rebuilt
+source [file join $script_dir reset_distribution.tcl]
 write_checkpoint -force [file join $outdir post_synth.dcp]
 
 set clocks [get_clocks {clkout0_sys clkout1_25 clkout2_net}]

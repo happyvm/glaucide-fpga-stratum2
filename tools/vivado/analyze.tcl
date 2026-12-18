@@ -66,6 +66,7 @@ set synth_args [list -top $opt(top) -part $opt(part) -directive $opt(synth_direc
 if {$opt(retiming)} { lappend synth_args -retiming }
 log "synth_design $synth_args"
 synth_design {*}$synth_args
+source [file join $script_dir reset_distribution.tcl]
 write_checkpoint -force [file join $outdir post_synth.dcp]
 rpt synth_reports {
     report_utilization -file [file join $rptdir utilization_synth.rpt]
