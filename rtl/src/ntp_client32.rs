@@ -166,11 +166,12 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     /// Bytes 0..15, byte 0 in bits 127..120 once complete.
     pub hdr: Reg<U<128>>,
     pub reference_time: Reg<U<64>>,
-    pub org: Reg<U<64>>,
-    /// `org` == the nonce of slot `ix`, registered every cycle (task F3:
-    /// the 64-bit compare ends at a register; in `CHK` it holds the
-    /// comparison of the last `RX` cycle, whose operands are final).
+    /// Origin arrives high word first. Keep the two matching paths
+    /// independent so a hybrid of a nonce and an xleave token cannot pass.
+    pub nonce_hi: Reg<Bit>,
+    pub token_hi: Reg<Bit>,
     pub oke: Reg<Bit>,
+    pub token_ok: Reg<Bit>,
     /// Monitor (check!/cover! only): an authentic, usable reply is being turned into a Sample.
     pub m_path: Reg<Bit>,
     pub t2: Reg<U<64>>,
@@ -185,7 +186,6 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub cmac_wire_id: Reg<U<32>>,
     pub cmac_partial: Reg<Bit>,
     pub cmac_tx_first: Reg<U<32>>,
-    pub cmac_tx_nonce: Reg<U<64>>,
     pub aes_state: Reg<U<128>>,
     pub aes_cols: Reg<U<96>>,
     pub aes_block: Reg<U<7>>,
@@ -202,8 +202,6 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub mac: Reg<U<48>>,
     /// Payload byte offset.
     pub k: Reg<U<7>>,
-    /// T1 bytes 41..47, shifted left after each.
-    pub t1r: Reg<U<64>>,
     /// `(time >> 32) + latency` of the previous cycle.
     pub t1p: Reg<U<64>>,
     pub t1_epoch: Reg<Bit>,
@@ -215,16 +213,12 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub kx1: Reg<U<4>>,
     pub kx2: Reg<U<4>>,
     pub kx3: Reg<U<4>>,
-    /// Regular poll interval of slot i as a tick mask: the ticks count `T`
-    /// = `2^max(clamp(poll_log2), kx<i>) * 64` = 2^k with k in 10..=23 is
-    /// kept as bits 7..23 of `-T` mod 2^32 (the bits at and above k), so
-    /// that `since >= T` is `since[31:24] != 0 | (since[23:7] & pt) != 0`
-    /// (no carry chain); registered every cycle (one cycle behind its
-    /// inputs).
-    pub pt0: Reg<U<17>>,
-    pub pt1: Reg<U<17>>,
-    pub pt2: Reg<U<17>>,
-    pub pt3: Reg<U<17>>,
+    /// Register the four effective poll exponents, then decode only the
+    /// scanned one. This preserves the one-cycle delay after a KoD.
+    pub pt0: Reg<U<5>>,
+    pub pt1: Reg<U<5>>,
+    pub pt2: Reg<U<5>>,
+    pub pt3: Reg<U<5>>,
     /// The authentic reply checked in `CHK` was a RATE / a DENY or RSTR KoD
     /// (registered; its effect is applied in `MISS`, which follows).
     pub kr: Reg<Bit>,
@@ -238,8 +232,9 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     #[distributed]
     pub m_t1: Mem<U<64>, 4, DefaultClock>,
     /// Full nonce as sent. Its seconds can differ from the actual SFD
-    /// if TX is queued over a second boundary.
-    #[distributed]
+    /// if TX is queued over a second boundary. All four entries must be
+    /// readable in parallel for single-cycle, out-of-order SFD matching.
+    #[ram_style("registers")]
     pub m_org: Mem<U<64>, 4, DefaultClock>,
     /// Only a committed sample updates this slot's duplicate check.
     #[distributed]
@@ -288,8 +283,10 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             m_port: Default::default(),
             hdr: Default::default(),
             reference_time: Default::default(),
-            org: Default::default(),
+            nonce_hi: Default::default(),
+            token_hi: Default::default(),
             oke: Default::default(),
+            token_ok: Default::default(),
             m_path: Default::default(),
             t2: Default::default(),
             t3: Default::default(),
@@ -303,7 +300,6 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             cmac_wire_id: Default::default(),
             cmac_partial: Default::default(),
             cmac_tx_first: Default::default(),
-            cmac_tx_nonce: Default::default(),
             aes_state: Default::default(),
             aes_cols: Default::default(),
             aes_block: Default::default(),
@@ -317,7 +313,6 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             phi: Default::default(),
             mac: Default::default(),
             k: Default::default(),
-            t1r: Default::default(),
             t1p: Default::default(),
             t1_epoch: Default::default(),
             request_epoch: Default::default(),
@@ -645,15 +640,15 @@ impl<const TAGGED: bool, C: ConfigSet>
             // Start the actual four-packet burst on the first transmission.
             let resolving = tagged & !f_sent & Bit::from(f_burst < 7u8);
             let in_burst = resolving | Bit::from(f_burst < U::<3>::from(IBURST_COUNT));
-            // Interval in ticks: 2 s in the iburst, else the slot's registered
-            // regular interval `pt` (2^max(clamp(poll_log2), kx) s, the RATE
-            // back-off of F9; a 4:1 register multiplexer in parallel with the
-            // RAM read and `since`).
-            let pt_s = mux(
+            // T = 2^exponent seconds, 64 ticks/s. Bits 7..23 of -T (ticks)
+            // are the mask for the threshold comparison with since.
+            let exponent = mux(
                 c1,
                 mux(c0, self.pt3.get(), self.pt2.get()),
                 mux(c0, self.pt1.get(), self.pt0.get()),
             );
+            let ticks = poll_secs(exponent.zext::<8>()) << 6u32;
+            let pt_s = (U::<32>::from(0u8) - ticks).slice::<7, 17>();
             // Iburst: 2 s = 2^7 ticks, every bit from 7 up.
             let ival_m = mux(in_burst, U::<17>::from(0x1_FFFFu32), pt_s);
             let pcl = poll_clamp(poll_log2.get());
@@ -820,8 +815,10 @@ impl<const TAGGED: bool, C: ConfigSet>
                 & Bit::from(b.keep == 15u8) & !self.cmac_partial.get()
                 & Bit::from(self.ext_left.get() == 0u8) & !self.ext_bad.get()
                 & Bit::from(self.cmac_wire_id.get() == key_id);
+            let org_eq = self.oke.get();
+            let xleave_eq = self.token_ok.get();
             let rx_ok = !b.err & self.hit.get()
-                & mux(cmac, auth_length & f_out & self.oke.get(), plain_length);
+                & mux(cmac, auth_length & f_out & (org_eq | xleave_eq), plain_length);
             let d64 = data.zext::<64>();
 
             // ------------------------------------------- CHK
@@ -833,10 +830,9 @@ impl<const TAGGED: bool, C: ConfigSet>
             let r_prec = hdr.slice::<96, 8>();
             // Match Origin independently of T1, including across second/era boundaries.
             let reply_t1 = self.rx_t1.get();
-            let r_org = self.org.get();
-            let org_eq = Bit::from(r_org == orgs);
             let token = self.xleave_token.read(ix);
-            let xleave_eq = xleave & Bit::from(token != 0u8) & Bit::from(r_org == token);
+            let origin_hi = take_b & Bit::from(pos == 24u8) & Bit::from(b.keep == 15u8);
+            let origin_lo = take_b & Bit::from(pos == 28u8) & Bit::from(b.keep == 15u8);
             let previous_t1 = self.xleave_t1.read(ix);
             let previous_t2 = self.xleave_t2.read(ix);
             let previous_t4 = self.xleave_t4.read(ix);
@@ -860,7 +856,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                 & Bit::from(request_epoch == epoch)
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
-                & self.oke.get() & response_mode_ok
+                & response_mode_ok
                 & (unusable | times_ok);
             // The confirmation may still be crossing the clock boundary.
             // Bound the wait so a failed TX cannot block the other peers.
@@ -999,7 +995,6 @@ impl<const TAGGED: bool, C: ConfigSet>
                 });
             }
             let t1p = self.t1p.get();
-            let t1r = self.t1r.get();
             // The Transmit Timestamp sent (Origin nonce, F3): T1's seconds,
             // T1's fraction XOR 32 random bits sampled in cycle S.
             let nonce_lo = t1p.slice::<0, 32>() ^ rnd.get().slice::<0, 32>();
@@ -1020,7 +1015,9 @@ impl<const TAGGED: bool, C: ConfigSet>
                 mux(random_receive == U::<64>::from(u64::MAX), U::<64>::from(1u8), random_receive + 1u8),
                 random_receive);
             let at40 = Bit::from(k == 40);
-            let ts_b = mux(at40, nonce.slice::<32, 32>(), t1r.slice::<32, 32>());
+            // The slot stays fixed through PAY and SIGN. The accepted word
+            // at byte 40 has already committed the entire nonce to m_org.
+            let ts_b = mux(at40, nonce.slice::<32, 32>(), orgs.slice::<0, 32>());
             let extension_word = mux(k == 24u8, x_origin.slice::<32, 32>(),
                 mux(k == 28u8, x_origin.slice::<0, 32>(),
                     mux(k == 32u8, x_receive.slice::<32, 32>(),
@@ -1093,7 +1090,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let result = self.aes_cols.get().concat::<32, 128>(aes_word);
             let cmac_tx0 = self.cmac_tx_first.get().zext::<128>() << 96u32;
             let cmac_tx1 = x_origin.zext::<128>();
-            let cmac_tx2 = x_receive.concat::<64, 128>(self.cmac_tx_nonce.get());
+            let cmac_tx2 = x_receive.concat::<64, 128>(orgs);
             let next_index = block + 1u8;
             let rx_read_index = mux(is_verify, next_index, U::<7>::from(0u8));
             let rx_subkey = mux(covered_len.slice::<0, 4>() == 0u8,
@@ -1259,13 +1256,21 @@ impl<const TAGGED: bool, C: ConfigSet>
             cover!(is_miss & self.kr.get(), "a RATE KoD is applied");
 
             with!(self <= {
-                oke: org_eq | xleave_eq,
+                take_m ? { nonce_hi: Bit::Zero, token_hi: Bit::Zero, oke: Bit::Zero, token_ok: Bit::Zero },
+                origin_hi ? {
+                    nonce_hi: Bit::from(data == orgs.slice::<32, 32>()),
+                    token_hi: xleave & Bit::from(token != 0u8) & Bit::from(data == token.slice::<32, 32>()),
+                },
+                origin_lo ? {
+                    oke: self.nonce_hi.get() & Bit::from(data == orgs.slice::<0, 32>()),
+                    token_ok: self.token_hi.get() & Bit::from(data == token.slice::<0, 32>()),
+                },
                 to_c2 ? m_path: Bit::One,
                 send_s | send_x | take_m ? m_path: Bit::Zero,
-                pt0: (U::<32>::from(0u8) - (poll_secs(pe0) << 6u32)).slice::<7, 17>(),
-                pt1: (U::<32>::from(0u8) - (poll_secs(pe1) << 6u32)).slice::<7, 17>(),
-                pt2: (U::<32>::from(0u8) - (poll_secs(pe2) << 6u32)).slice::<7, 17>(),
-                pt3: (U::<32>::from(0u8) - (poll_secs(pe3) << 6u32)).slice::<7, 17>(),
+                pt0: pe0.slice::<0, 5>(),
+                pt1: pe1.slice::<0, 5>(),
+                pt2: pe2.slice::<0, 5>(),
+                pt3: pe3.slice::<0, 5>(),
                 t1p: now.slice::<32, 64>() + (mux(s_v6, tx_latency6.get(), tx_latency4.get()) + mux(cmac, U::<64>::from(Self::TX_ADJ), U::<64>::from(0u8))),
                 t1_epoch: epoch,
                 scan_action: action_n,
@@ -1315,7 +1320,6 @@ impl<const TAGGED: bool, C: ConfigSet>
                 take_b & Bit::from(pos < 16) ? hdr: (hdr << 32u32) | data.zext::<128>(),
                 take_b & Bit::from(pos >= 16) & Bit::from(pos < 24) ?
                     reference_time: (self.reference_time.get() << 32u32) | d64,
-                take_b & Bit::from(pos >= 24) & Bit::from(pos < 32) ? org: (self.org.get() << 32u32) | d64,
                 take_b & Bit::from(pos >= 32) & Bit::from(pos < 40) ? t2: (t2 << 32u32) | d64,
                 take_b & Bit::from(pos >= 40) & Bit::from(pos < 48) ? t3: (t3 << 32u32) | d64,
                 rx_done ? st: mux(rx_ok, mux(cmac, U::<4>::from(S_VERIFY), U::<4>::from(S_CHK)), U::<4>::from(S_SCAN)),
@@ -1352,7 +1356,6 @@ impl<const TAGGED: bool, C: ConfigSet>
                 },
                 send_p ? k: k + U::<7>::from(4u8),
                 cmac & send_p & Bit::from(k == 0u8) ? cmac_tx_first: first_word,
-                cmac & w_t40 ? cmac_tx_nonce: nonce,
                 sign ? st: U::<4>::from(S_SIGN),
                 aes_done ? st: mux(is_sign, U::<4>::from(S_PAY), U::<4>::from(S_VERIFY_DONE)),
                 (sign | verify) ? {
@@ -1370,8 +1373,6 @@ impl<const TAGGED: bool, C: ConfigSet>
                     aes_state: mux(round_last & !block_last, result ^ next_block ^ rk0, result),
                 },
                 aes_run & block_end ? aes_block: next_index,
-                w_t40 ? t1r: nonce << 32u32,
-                send_p & Bit::from(k > 40) ? t1r: t1r << 32u32,
                 w_sent ? st: U::<4>::from(S_SCAN),
                 fl_we ? m_fl.at(ix): fl_wd,
                 tm_we ? m_tm.at(ix): tm_wd,

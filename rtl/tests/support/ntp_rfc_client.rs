@@ -574,6 +574,41 @@ impl ConfigSet for InterleavedPeer {
 }
 
 #[test]
+fn native_origin_cannot_mix_nonce_and_interleaved_token_halves() {
+    for v6 in [false, true] {
+        let mut b = bench_config::<true, true, InterleavedPeer>();
+        let start = T0 + SEC / 8;
+        b.set_ntp(start);
+        b.rnd_seq = true;
+        b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
+        b.until_reqs(1, 300);
+        let first = b.reqs[0].clone();
+        b.confirm(first.t1(), start);
+        b.feed(rfc_time_reply(&first, start));
+        b.advance(2 * SEC, 1, 300);
+        let q = b.reqs[1].clone();
+        let token = &q.bytes[32..40];
+        let nonce = &q.bytes[40..48];
+        assert_ne!(&token[..4], &nonce[..4]);
+        assert_ne!(&token[4..], &nonce[4..]);
+        b.confirm(q.t1(), start + 2 * SEC);
+        let reply = rfc_time_reply(&q, start + 2 * SEC);
+        for (high, low) in [(token, nonce), (nonce, token)] {
+            let mut mixed = reply.clone();
+            mixed.pay[24..28].copy_from_slice(&high[..4]);
+            mixed.pay[28..32].copy_from_slice(&low[4..]);
+            b.feed(mixed);
+            assert_eq!(b.samples_got.len(), 1);
+            assert!(b.misses.is_empty());
+        }
+        let current_t4 = reply.rx_ts;
+        b.feed(reply);
+        assert_eq!(b.samples_got.len(), 2);
+        assert_eq!(b.samples_got[1].0.t4.raw() as u64, current_t4);
+    }
+}
+
+#[test]
 fn rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };

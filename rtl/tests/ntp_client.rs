@@ -982,6 +982,34 @@ fn poll_interval_clamped() {
     }
 }
 
+#[test]
+fn native_regular_poll_decodes_all_exponents_at_the_exact_tick() {
+    let tick = SEC / 64;
+    for poll in (3u8..=18).chain([0, 255]) {
+        let mut b = bench_profile::<true, true>();
+        let v6 = poll % 2 != 0;
+        b.poll.set(U::from(poll));
+        b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
+        b.until_reqs(1, 300);
+        for i in 0..4 {
+            let q = b.reqs[i].clone();
+            let actual = b.ntp();
+            b.confirm(q.t1(), actual);
+            b.feed(rfc_time_reply(&q, actual));
+            if i < 3 {
+                b.advance(2 * SEC, 1, 300);
+            }
+        }
+        assert_eq!(b.samples_got.len(), 4);
+        let interval = SEC << poll.clamp(4, 17);
+        b.advance(interval - tick, 1, 300);
+        assert_eq!(b.reqs.len(), 4, "early poll for {poll}");
+        b.advance(tick, 1, 300);
+        assert_eq!(b.reqs.len(), 5, "late poll for {poll}");
+        assert!(b.misses.is_empty());
+    }
+}
+
 // ------------------------------------------------------------ addressing
 
 fn first_request<const WIDE: bool>(
