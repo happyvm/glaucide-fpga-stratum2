@@ -435,3 +435,62 @@ le saut est appliqué à 100 MHz. Il faut vider l'historique du filtre et
 écarter les mesures et sélections encore en file qui portent l'ancienne
 époque. Le servo doit conserver la correction déjà appliquée et reprendre
 sur les mesures acquises après le saut.
+
+
+## Diagnostic par association et export Prometheus
+
+Le profil `--load-test` émet désormais 59 mots hexadécimaux par ligne
+UART à 115 200 bauds, une fois par seconde. Le décodeur
+`tools/ntpperf/uart_load.py` accepte les captures historiques de 23 et 44
+mots ainsi que le nouveau format. Les six compteurs supplémentaires
+sont insérés après les compteurs xleave.
+
+| Compteur | Événement |
+|---|---|
+| `upstream_rx_reject` | Réponse rejetée au décodage (format, source, longueur ou intégrité du datagramme). |
+| `upstream_cmac_reject` | Échec de la comparaison du tag AES-CMAC après calcul. |
+| `upstream_candidate_reject` | Réponse incompatible avec le sondage ou les règles NTP (origine, mode, version, époque, horodatages). |
+| `upstream_stamp_reject` | Confirmation du SFD TX manquante après le délai d’attente. |
+| `upstream_late_reject` | Réponse reçue après la limite temporelle du sondage. |
+| `upstream_unusable` | Réponse corrélée avec une strate ou un LI inutilisable, dont les KoD. |
+
+Les neuf mots d’état supplémentaires sont placés après les trois
+enregistrements de mesure et avant les drapeaux de discipline.
+Chaque pair possède un mot contenant l’époque (bit 19), la validité
+(bit 18), le reach (bits 17–10), la strate (bits 9–2) et le LI (bits 1–0),
+puis un mot d’âge en secondes. L’âge est mesuré depuis la dernière
+transaction de mesure acceptée, avec une résolution d’une seconde.
+La valeur `ffffffff` indique l’absence de mesure. Le neuvième mot
+indique le pair sélectionné (bits 1–0), sa validité (bit 2) et son époque
+(bit 3). Le monitor invalide cet état au changement d’époque.
+
+Le collecteur HTTP peut être exécuté sur le PC relié à l’UART avec
+Python et pyserial. Le port série ne peut être ouvert que par un lecteur
+à la fois.
+
+```sh
+python tools/ntpperf/uart_exporter.py --port COM4 --listen 9812
+```
+
+Le collecteur expose `/metrics` sur 127.0.0.1:9812 par défaut. Pour
+le serveur Prometheus de lab1, utiliser `--bind` avec l’adresse
+du PC accessible depuis lab1. Exemple de configuration Prometheus :
+
+```yaml
+scrape_configs:
+  - job_name: glaucide
+    scrape_interval: 1s
+    static_configs:
+      - targets: ["192.168.0.32:9812"]
+```
+
+Les métriques `glaucide_peer_reach`, `glaucide_peer_age_seconds`,
+`glaucide_peer_valid`, `glaucide_selected_peer`, les compteurs de rejet,
+les compteurs MII et les dernières mesures d’offset, de délai et de jitter
+peuvent être corrélés avec les métriques Chrony. `glaucide_uart_up` tombe
+à zéro si aucune capture valide n’a été reçue depuis cinq secondes.
+
+Importer le tableau `tools/ntpperf/grafana-peer-diagnostics.json` dans
+Grafana et choisir la source Prometheus qui collecte le FPGA. Les panneaux
+présentent les quatre associations, la sélection, les rejets, le trafic,
+les erreurs MII/FCS, l’offset, le délai et la gigue.

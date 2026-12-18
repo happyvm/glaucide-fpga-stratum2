@@ -16,6 +16,8 @@ COUNTERS = (
     "ntp_unsynced",
 )
 XLEAVE = ("xleave_hit", "xleave_fallback", "xleave_eviction", "xleave_expired")
+REJECTS = ("upstream_rx_reject", "upstream_cmac_reject", "upstream_candidate_reject",
+           "upstream_stamp_reject", "upstream_late_reject", "upstream_unusable")
 RECORDS = (
     ("raw", ("offset", "delay")),
     ("filtered", ("offset", "delay", "jitter")),
@@ -24,9 +26,11 @@ RECORDS = (
 SEQ_MASK = (1 << 28) - 1
 OLD_WORDS = len(COUNTERS) + 1
 NEW_WORDS = OLD_WORDS + len(XLEAVE) + sum(1 + 2 * len(values) for _, values in RECORDS)
+PEER_WORDS = 9
+DIAG_WORDS = NEW_WORDS + len(REJECTS) + PEER_WORDS
 SNAPSHOT = re.compile(
     r"^(?:(?P<stamp>.*?)\s+)?D (?P<phy>[0-7])"
-    rf"(?P<words>(?: [0-9a-fA-F]{{8}}){{{OLD_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{NEW_WORDS-OLD_WORDS}}})?)$"
+    rf"(?P<words>(?: [0-9a-fA-F]{{8}}){{{OLD_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{NEW_WORDS-OLD_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{DIAG_WORDS-NEW_WORDS}}})?)?)$"
 )
 
 
@@ -34,6 +38,27 @@ def measurement_fields():
     for stage, values in RECORDS:
         for field in ("new", "epoch", "valid", "peer", *(f"{v}_ns" for v in values)):
             yield f"{stage}_{field}"
+
+
+def diagnostic_fields():
+    for peer in range(4):
+        for field in ("epoch", "valid", "reach", "stratum", "leap", "age_seconds"):
+            yield f"peer{peer}_{field}"
+    yield from ("selected_epoch", "selected_valid", "selected_peer")
+
+
+def decode_peers(data):
+    result = {}
+    for peer in range(4):
+        word, age = next(data), next(data)
+        values = (word >> 19 & 1, word >> 18 & 1, word >> 10 & 255,
+                  word >> 2 & 255, word & 3, None if age == 0xffffffff else age)
+        for field, value in zip(("epoch", "valid", "reach", "stratum", "leap", "age_seconds"), values):
+            result[f"peer{peer}_{field}"] = value
+    selected = next(data)
+    result.update(selected_epoch=selected >> 3 & 1, selected_valid=selected >> 2 & 1,
+                  selected_peer=selected & 3)
+    return result
 
 
 def snapshots(lines):
@@ -46,10 +71,12 @@ def snapshots(lines):
         if size is not None and size != len(words):
             raise ValueError("Mixed UART formats, use one capture per boot")
         size = len(words)
-        end = len(COUNTERS) + (len(XLEAVE) if size == NEW_WORDS else 0)
+        end = len(COUNTERS) + (len(XLEAVE) if size >= NEW_WORDS else 0)
+        if size == DIAG_WORDS:
+            end += len(REJECTS)
         data = iter(words[end:-1])
         samples = {}
-        if size == NEW_WORDS:
+        if size >= NEW_WORDS:
             for stage, names in RECORDS:
                 header = next(data)
                 sample = {"seq": header & SEQ_MASK, "epoch": header >> 31,
@@ -60,6 +87,8 @@ def snapshots(lines):
                         value -= 1 << 64
                     sample[name] = value * 1_000_000_000 / (1 << 32)
                 samples[stage] = sample
+            if size == DIAG_WORDS:
+                samples["diagnostic"] = decode_peers(data)
         yield match["stamp"] or "", match["phy"], words[-1], words[:end], samples
 
 
@@ -74,7 +103,12 @@ def decode(lines, output, summary=False):
             if not summary:
                 fields = ["timestamp", "phy", "synced", "flags", *COUNTERS]
                 if samples:
-                    fields.extend((*XLEAVE, *measurement_fields()))
+                    fields.extend(XLEAVE)
+                    if "diagnostic" in samples:
+                        fields.extend(REJECTS)
+                    fields.extend(measurement_fields())
+                    if "diagnostic" in samples:
+                        fields.extend(diagnostic_fields())
                 writer.writerow(fields)
         else:
             old_counts, old_samples = previous
@@ -94,6 +128,8 @@ def decode(lines, output, summary=False):
                         if summary and fresh:
                             key = (stage, sample["peer"], sample["epoch"], name)
                             series.setdefault(key, []).append(value)
+            if "diagnostic" in samples:
+                row.extend(samples["diagnostic"][name] for name in diagnostic_fields())
             if not summary:
                 writer.writerow(row)
         previous = counts, samples

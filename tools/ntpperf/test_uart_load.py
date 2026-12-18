@@ -2,6 +2,8 @@
 """Run with python3 -m unittest discover tools/ntpperf."""
 import csv
 import io
+import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +11,7 @@ import tempfile
 import unittest
 
 import uart_load as uart
+from uart_exporter import Telemetry
 
 
 def line(seq, *, valid=True, offset=-1, counts=None):
@@ -60,6 +63,46 @@ class LoadSnapshots(unittest.TestCase):
         sample = line(1)
         self.assertEqual(len(sample) + 1, 400)
         self.assertFalse(uart.decode([sample[:-9], sample + " 00000000", sample[:-1]], io.StringIO()))
+
+    def test_peer_diagnostics_and_exporter(self):
+        old = line(1).split()
+        new_words = [int(x, 16) for x in old[2:]]
+        new_words[26:26] = [1, 2, 3, 4, 5, 6]
+        new_words[-1:-1] = [0x4d406, 7, 0, 0xffffffff, 0, 0xffffffff, 0, 0xffffffff, 4]
+        new_line = "D 7 " + " ".join(f"{word:08X}" for word in new_words)
+        _, _, _, counts, samples = next(uart.snapshots([new_line]))
+        self.assertEqual(counts[-6:], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(samples["diagnostic"]["peer0_reach"], 0x35)
+        self.assertEqual(samples["diagnostic"]["peer0_age_seconds"], 7)
+        self.assertIsNone(samples["diagnostic"]["peer1_age_seconds"])
+        decoded, = rows([new_line, new_line])
+        self.assertEqual(decoded["peer0_stratum"], "1")
+        self.assertEqual(decoded["selected_valid"], "1")
+        telemetry = Telemetry()
+        self.assertIn("glaucide_uart_up 0", telemetry.metrics())
+        self.assertTrue(telemetry.ingest(new_line))
+        metrics = telemetry.metrics()
+        self.assertIn('glaucide_peer_reach{peer="0"} 53', metrics)
+        self.assertIn("glaucide_upstream_cmac_reject_total 2", metrics)
+        self.assertNotIn('glaucide_peer_age_seconds{peer="1"}', metrics)
+        dashboard = json.loads((Path(__file__).parent / "grafana-peer-diagnostics.json").read_text(encoding="utf-8"))
+        exported = set(re.findall(r"^glaucide_\w+", metrics, re.MULTILINE))
+        # The synthetic line leaves the three measurement records valid.
+        used = {name for panel in dashboard["panels"] for target in panel["targets"]
+                for name in re.findall(r"\bglaucide_\w+", target["expr"])}
+        self.assertLessEqual(used, exported)
+        stamp, snapshot = telemetry.latest
+        telemetry.latest = (stamp - 6, snapshot)
+        self.assertEqual(telemetry.metrics(), "glaucide_uart_up 0\n")
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_peer_monitor_hdl(self):
+        hdl = Path(__file__).resolve().parents[2] / "rtl" / "hdl"
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "peers.vvp"
+            subprocess.run(["iverilog", "-g2012", "-o", image, hdl / "arty_debug_peers.v",
+                            hdl / "tests/arty_debug_peers_tb.v"], check=True)
+            self.assertIn("PASS", subprocess.check_output(["vvp", image], text=True, timeout=15))
 
     @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
     def test_full_verilog_serial_stream(self):

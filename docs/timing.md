@@ -1,6 +1,35 @@
 # Analyse temporelle et placements-routages FPGA
 
 
+## Diagnostic par association, 18 décembre 2026
+
+Le profil français à quatre amonts, 1 024 clés de banc et extensions
+AES-CMAC (RTL du commit `343bee0`) a été routé avec la télémétrie
+étendue à 59 mots UART. Vivado 2026.1 applique les mêmes 50 ps
+d’incertitude de hold que pour l’image précédente.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,765 ns | +23 ps |
+| Réseau, 50 MHz | +2,153 ns | +27 ps |
+| Synchronisation, 25 MHz | +16,540 ns | +23 ps |
+| Ensemble du design, traversées incluses | +1,096 ns | +10 ps |
+
+Le design utilise 39 468 LUT (62,25 %), 45 138 bascules, 54,5 tuiles
+BRAM et 4 DSP. L’écart par rapport au profil précédent est de +441 LUT
+et +1 102 bascules, dont le registre de sérialisation élargi.
+Les 73 683 connexions sont intégralement routées. Aucun endpoint CDC
+analysé n’est classé dangereux ou inconnu. Le bitstream a été généré.
+
+Les sept tests du décodeur UART et du moniteur HDL sont réussis sous
+Icarus, ainsi que les 110 tests Python du client NTP. Le collecteur
+HTTP a été vérifié avec un flux simulé de 59 mots et avec le port série
+physique de l’image de référence (44 mots). Les métriques spécifiques
+aux associations restent à vérifier sur la carte après chargement du
+nouveau profil. Rapports locaux dans `out/peer-diagnostics/vivado/reports/`.
+
+
+
 ## Image française et charge avec extensions signées, 18 décembre 2026
 
 Le commit `343bee0` a été généré avec les quatre amonts français, les
