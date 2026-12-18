@@ -18,6 +18,8 @@
 //! `--fr-upstream` selects four fixed French IPv4 sources on the prototype LAN.
 //! `--aconet-upstream` selects the fixed ACOnet IPv4 source for the split-clock build.
 //! `--cmac-server-keys=<file>` enables mixed plain and AES128-authenticated serving.
+//! Split-clock builds use the local two-entry Arty channel. Pass
+//! `--stock-channels` to emit the original TxHDL implementation for comparison.
 use ntp_fpga::config::{Board, BoardAconet, BoardChrony, BoardFrance, ConfigSet, ServerCmac};
 use ntp_fpga::ntp_server32::CMAC_CLIENTS;
 use ntp_fpga::top::{
@@ -28,6 +30,8 @@ use std::path::PathBuf;
 
 #[path = "top_gen/board_reset.rs"]
 mod board_reset;
+#[path = "top_gen/channel.rs"]
+mod channel;
 
 fn client_keys(contents: &str) -> Result<[u128; CMAC_CLIENTS], String> {
     let mut keys = [0; CMAC_CLIENTS];
@@ -132,6 +136,7 @@ fn main() {
     let transport32 = args.iter().any(|a| a == "--transport32");
     let udp32 = args.iter().any(|a| a == "--udp32");
     let split = args.iter().any(|a| a == "--split-clocks");
+    let stock_channels = args.iter().any(|a| a == "--stock-channels");
     let native32 = args.iter().any(|a| a == "--native32");
     let france = args.iter().any(|a| a == "--fr-upstream");
     let aconet = args.iter().any(|a| a == "--aconet-upstream");
@@ -199,7 +204,10 @@ fn main() {
     } else {
         fix_rst_clash(&ArtyBoard::verilog("arty_top"))
     };
-    let v = board_reset::split_clock_resets(&v);
+    let mut v = board_reset::split_clock_resets(&v);
+    if split && !stock_channels {
+        channel::use_arty_channel(&mut v);
+    }
     std::fs::write(out.join("arty_top.v"), &v).expect("write arty_top.v");
     let wrapper_name = if split {
         "rtl/hdl/arty_top_board_split32.v"
