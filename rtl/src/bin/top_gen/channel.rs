@@ -4,6 +4,7 @@
 
 const ORIGINAL: &str = include_str!("../../../hdl/tests/txhdl_channel_ref.v");
 const ARTY: &str = include_str!("../../../hdl/arty_channel.v");
+const SELECTED: &str = include_str!("../../../hdl/arty_selected_channel.v");
 const MODULE: &str = "module arty_top_txhdl_chan #(";
 
 pub fn use_arty_channel(netlist: &mut String) {
@@ -23,10 +24,80 @@ pub fn use_arty_channel(netlist: &mut String) {
     netlist.replace_range(start..start + expected.len(), &ARTY.replace("\r\n", "\n"));
 }
 
+/// Only the three stages carrying Selected can propagate ready back through
+/// the fork. Do not change the filter input, CDC paths or network queues.
+pub fn use_selected_stages(netlist: &mut String) {
+    use ntp_fpga::ntp_types::Selected;
+    use txhdl::types::Value;
+    let anchor = "module arty_top_core_sync_engine(\n";
+    let mut engines = netlist.match_indices(anchor);
+    let start = engines.next().expect("missing discipline engine").0;
+    assert!(engines.next().is_none(), "ambiguous discipline engine");
+    let body = netlist[start..].split_once("\nendmodule").unwrap().0;
+    let end = start + body.len();
+    let mut engine = body.to_owned();
+    for name in ["sel", "sv", "ss"] {
+        let expected = format!(
+            "  arty_top_txhdl_chan #(.W({})) {name}_chan(
+    .clk(clk_sync), .rst(rst_sync),
+    .tx_data({name}_tx_data), .tx_valid({name}_tx_valid), .tx_ready({name}_tx_ready),
+    .rx_data({name}_rx_data), .rx_valid({name}_rx_valid), .rx_ready({name}_rx_ready)
+  );",
+            Selected::WIDTH
+        );
+        assert_eq!(
+            engine.matches(&expected).count(),
+            1,
+            "unexpected {name} channel"
+        );
+        let stage = expected.replacen("txhdl_chan", "txhdl_chan_selected", 1);
+        engine = engine.replacen(&expected, &stage, 1);
+    }
+    netlist.replace_range(start..end, &engine);
+    netlist.push('\n');
+    netlist.push_str(&SELECTED.replace("\r\n", "\n"));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::{board_reset, split_top, Board};
+    use super::super::{board_reset, split_board, split_top, Board, Channels};
     use super::*;
+
+    #[test]
+    fn only_selected_links_change_in_the_discipline_engine() {
+        let full = split_board::<Board>(None, Channels::FullSelection);
+        let compact = split_board::<Board>(None, Channels::Compact);
+        let selected = SELECTED.replace("\r\n", "\n");
+        let stages = compact
+            .strip_suffix(&selected)
+            .unwrap()
+            .strip_suffix('\n')
+            .unwrap();
+        assert_eq!(stages.matches("arty_top_txhdl_chan_selected #(").count(), 3);
+        for name in ["sel", "sv", "ss"] {
+            assert!(stages.contains(&format!(
+                "arty_top_txhdl_chan_selected #(.W(494)) {name}_chan("
+            )));
+        }
+        assert_eq!(
+            stages.replace("arty_top_txhdl_chan_selected", "arty_top_txhdl_chan"),
+            full
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "unexpected sv channel")]
+    fn refuses_changed_servo_clock_or_handshake() {
+        let mut rtl = split_board::<Board>(None, Channels::FullSelection)
+            .replace(".rx_ready(sv_rx_ready)", ".rx_ready(1'b1)");
+        use_selected_stages(&mut rtl);
+    }
+
+    #[test]
+    #[should_panic(expected = "ambiguous discipline engine")]
+    fn refuses_multiple_engines() {
+        use_selected_stages(&mut "module arty_top_core_sync_engine(\n".repeat(2));
+    }
 
     #[test]
     fn split_clock_board_matches_the_proven_reference() {

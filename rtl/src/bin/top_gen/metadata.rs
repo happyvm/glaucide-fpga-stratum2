@@ -288,7 +288,7 @@ mod tests {
     fn keeps_channel_count_and_ipv4_namesake() {
         let full = split_board::<BoardFrance>(None, Channels::Full);
         let rtl = split_board::<BoardFrance>(None, Channels::Compact);
-        let count = |s: &str| s.matches("  arty_top_txhdl_chan #(").count();
+        let count = |s: &str| s.matches("  arty_top_txhdl_chan").count();
         assert_eq!(count(&rtl), count(&full));
         assert_eq!(full.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 2);
         assert_eq!(rtl.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 1);

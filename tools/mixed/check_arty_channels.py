@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compare stock, full-width Arty and compact Arty channels at the MII pins."""
+"""Compare stock and optimized Arty channels at the simulated MII pins."""
 import argparse
 from pathlib import Path
 import re
@@ -123,7 +123,8 @@ def simulate(generator, directory, *options):
     args = [generator, directory, "--with-client", "--native32", "--split-clocks",
             f"--cmac-server-keys={keys}", *options]
     subprocess.run(args, check=True)
-    subprocess.run(["iverilog", "-g2012", "-DCHECK_METADATA", "-s", "arty_channels_tb", "-o", "sim",
+    subprocess.run(["iverilog", "-g2012", "-DCHECK_METADATA", "-DCHECK_SELECTION",
+                    "-s", "arty_channels_tb", "-o", "sim",
                     "arty_top.v", TB], cwd=directory, check=True)
     scenario = "+all_slots" if "--fr-upstream" in options else "+cover_all"
     result = subprocess.run(["vvp", "sim", "+upstream", scenario], cwd=directory,
@@ -228,7 +229,7 @@ def run(generator):
         upstream(directory)
         reference = simulate(generator, directory, "--stock-channels")
         stock = (directory / "arty_top.v").read_bytes()
-        for options in [("--full-metadata",), ()]:
+        for options in [("--full-metadata",), ("--full-selection-queues",), ()]:
             candidate = simulate(generator, directory, *options)
             current = (directory / "arty_top.v").read_bytes()
             if stock == current:

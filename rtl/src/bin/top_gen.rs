@@ -21,6 +21,7 @@
 //! Split-clock builds use the local two-entry Arty channel. Pass
 //! `--stock-channels` to emit the original TxHDL implementation for comparison.
 //! `--full-metadata` keeps the Arty channel but disables packet compression.
+//! `--full-selection-queues` retains two slots on the three Selected links.
 use ntp_fpga::config::{Board, BoardAconet, BoardChrony, BoardFrance, ConfigSet, ServerCmac};
 use ntp_fpga::ntp_server32::CMAC_CLIENTS;
 use ntp_fpga::top::{
@@ -136,6 +137,7 @@ fn split_top<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>) -> String {
 enum Channels {
     Stock,
     Full,
+    FullSelection,
     Compact,
 }
 
@@ -144,8 +146,11 @@ fn split_board<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>, mode: Channels
     if !matches!(mode, Channels::Stock) {
         channel::use_arty_channel(&mut rtl);
     }
-    if matches!(mode, Channels::Compact) {
+    if matches!(mode, Channels::Compact | Channels::FullSelection) {
         metadata::compact::<C>(&mut rtl);
+    }
+    if matches!(mode, Channels::Compact) {
+        channel::use_selected_stages(&mut rtl);
     }
     rtl
 }
@@ -161,6 +166,8 @@ fn main() {
         Channels::Stock
     } else if args.iter().any(|a| a == "--full-metadata") {
         Channels::Full
+    } else if args.iter().any(|a| a == "--full-selection-queues") {
+        Channels::FullSelection
     } else {
         Channels::Compact
     };
