@@ -1,5 +1,24 @@
 # Suivi des preuves formelles
 
+## Métadonnées IPv6 et NTP
+
+Le [banc Yosys](../tools/formal/arty_metadata.py) vérifie les 22 paires
+d’encodage et de décodage extraites du Verilog généré. Il construit les
+mots admis dans l’ordre des champs d’origine, indépendamment des règles
+du générateur. Les adresses locales viennent du module de configuration.
+Les adresses distantes, les ports variables, les horodatages et les
+données à citer dans les erreurs ICMPv6 restent libres. La preuve accepte
+toutes les longueurs sur 16 bits avant validation UDP et toutes les valeurs
+sur 11 bits pour le corps reçu après validation.
+
+Pour chaque canal, le mot décodé doit égaler le mot émis quand la sortie
+est valide et zéro quand elle est vide. En remplaçant le bit 185 de
+`n6m_tx_data` par le bit 184 sur une copie du profil français, Yosys
+trouve un contre-exemple. Cette preuve suppose les contraintes des
+producteurs. La simulation vérifie ces contraintes à chaque écriture
+acceptée avec `CHECK_METADATA`. La preuve séquentielle du stockage et
+des blocages est décrite ci-dessous.
+
 ## Canaux Arty à deux entrées
 
 Le [banc Yosys](../tools/formal/arty_channel.sh) extrait le canal du
@@ -16,16 +35,26 @@ les conditions suivantes.
   mot est identique dans les deux réalisations. Cet invariant permet
   de couvrir un blocage de durée arbitraire.
 
-Sur le profil français avec serveur CMAC, les 28 largeurs de 1 à 529 bits
-passent avec Yosys 0.71+243. Sur une copie modifiée pour oublier le second
+Sur le profil français avec serveur CMAC, les 38 largeurs de 1 à 529 bits
+passent avec Yosys 0.71+243. Avant réduction, il y en avait 28.
+Sur une copie modifiée pour oublier le second
 mot lors d’une lecture à file pleine, Yosys trouve un contre-exemple dès
 la largeur de 1 bit.
 
-Le [banc MII](../tools/mixed/check_arty_channels.py) compare aussi les
-deux circuits complets avec le même train de quatre requêtes, séparées
-par 96 temps de bit. Il compare le cycle et la valeur de chaque
-demi-octet transmis et contrôle les quatre réponses NTP, les FCS, les
-checksums UDP et les deux signatures AES-CMAC. Les commandes sont dans
+Le [banc MII](../tools/mixed/check_arty_channels.py) compare le cycle
+et la valeur de chaque demi-octet transmis par les trois réalisations.
+Le scénario mixte exige une écriture dans chacune des 22 files. Il
+vérifie six réponses NTP avec et sans AES-CMAC en IPv4 et IPv6, dont
+deux sur l’adresse locale au lien. Il vérifie aussi la découverte des
+voisins, deux échos et la citation d’un datagramme UDP avec fragment
+atomique. Une adresse voisine et deux longueurs incohérentes ne doivent
+déclencher aucune réponse.
+
+Après cette séquence, le banc avance le temps vu par le client pour
+déclencher ses interrogations sans simuler les pauses entre amonts.
+Les horloges MII continuent de tourner. Le profil de test interroge un
+amont IPv4 et un IPv6 depuis le port 123 et reçoit deux réponses périmées.
+Le profil français utilise des ports éphémères. Les commandes sont dans
 le [guide utilisateur](user-guide.md).
 
 ## Checksum IPv4 et cookie TX, 18 décembre 2026

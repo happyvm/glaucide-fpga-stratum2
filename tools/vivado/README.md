@@ -20,12 +20,14 @@ correspondant dans [le suivi de timing](../../docs/timing.md).
 ## Occupation des canaux
 
 Comparer les points de contrôle routés du même profil avec et sans
-`--stock-channels`. Le script lit les cellules placées du circuit et
+`--full-metadata` pour mesurer la réduction de largeur. L’option
+`--stock-channels` rétablit aussi la file TxHDL d’origine.
+Le script lit les cellules placées du circuit et
 écrit `channels.csv` dans le dossier de rapports.
 
 ```sh
 vivado -mode batch -source tools/vivado/report_channels.tcl \
-  -tclargs out/opt-chan-clear/vivado/post_route.dcp out/opt-chan-clear/channel-reports
+  -tclargs out/opt-meta/vivado/post_route.dcp out/opt-meta/channel-reports
 ```
 
 Le comptage couvre les primitives placées directement dans les instances

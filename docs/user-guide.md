@@ -48,20 +48,29 @@ Un argument sans tiret remplace le dossier de sortie (`... --bin top_gen -- /che
 dossiers si vous voulez garder les deux.
 
 Avec `--with-client --native32 --split-clocks`, le générateur du projet
-utilise le [canal à deux entrées de l’Arty](../rtl/hdl/arty_channel.v).
-Les simulations Rust gardent le modèle TxHDL d’origine. Pour comparer
-les deux réalisations du circuit sur les mêmes données, lancer depuis
-la racine du dépôt les commandes suivantes.
+utilise le [canal à deux entrées de l’Arty](../rtl/hdl/arty_channel.v)
+et [réduit les métadonnées IPv6 et NTP](../rtl/src/bin/top_gen/metadata.rs)
+stockées dans 22 files. Les interfaces Rust restent à pleine largeur.
+Pour isoler l’effet de cette réduction, ajouter `--full-metadata`.
+Pour retrouver à la fois les largeurs et le canal d’origine de TxHDL,
+utiliser `--stock-channels`. Depuis la racine du dépôt, exécuter les
+commandes suivantes pour comparer les trois réalisations.
 
 ```sh
 cargo build --release -p ntp_fpga --bin top_gen
 target/release/top_gen out/split --with-client --native32 --split-clocks
+target/release/top_gen out/full --with-client --native32 --split-clocks --full-metadata
 target/release/top_gen out/stock --with-client --native32 --split-clocks --stock-channels
 bash tools/formal/arty_channel.sh out/split/arty_top.v
+python3 tools/formal/arty_metadata.py out/split/arty_top.v
 python3 -m tools.mixed.check_arty_channels target/release/top_gen
 ```
 
-Le test MII utilise Icarus Verilog, OpenSSL et des clés de test publiques.
+Les preuves utilisent Yosys. Le test MII utilise Icarus Verilog, OpenSSL et
+des clés de test publiques. Il active `-DCHECK_METADATA` pour contrôler
+chaque écriture des files réduites. En cas de changement des tailles
+de paquets NTP émis, des adresses admises ou des ports, mettre à jour
+les règles et [leur preuve](formal-report.md#métadonnées-ipv6-et-ntp).
 Les profils sans `--split-clocks` conservent les canaux d’origine.
 Après une mise à jour de TxHDL, toute différence avec le module de
 référence arrête la génération optimisée. Utiliser `--stock-channels`

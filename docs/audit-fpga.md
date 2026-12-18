@@ -151,12 +151,19 @@ et le découplage.
 | R10 | `server.rl` utilise déjà quatre BRAM36, `tx_path.store.mem` une. | Conserver ces inférences. Une file de deux mots de 400 bits demande de nombreux ports en parallèle. Préférer une réduction de largeur ou une sérialisation justifiée par la cadence à une conversion systématique en BRAM. |
 | R11 | Registres larges de données, reset et validation partagés. | Examiner les groupes de signaux de commande après placement. Éviter les remises à zéro de données inobservables si un bit valide suffit. Prouver l'absence de fuite de données anciennes ou indéfinies après reset, trame invalide et abandon. |
 
+**Suivi R2, 18 décembre 2026.** Les [22 files de métadonnées IPv6 et NTP](timing.md#métadonnées-ipv6-et-ntp-18-décembre-2026)
+stockent désormais 39,6 % de bits en moins par emplacement. La largeur
+des longueurs reçues ne change qu’après validation UDP. Le générateur
+conserve les horodatages et les adresses des correspondants en entier.
+Le [banc MII](formal-report.md#métadonnées-ipv6-et-ntp) vérifie que les
+22 producteurs respectent les valeurs représentables pendant ses scénarios.
+
 **Suivi R3 et R11, 18 décembre 2026.** Le [canal Arty à deux entrées](timing.md#canaux-arty-18-décembre-2026)
 réduit de 48,4 % les LUT des canaux et de 21,0 % les slices qui les
 hébergent. Seule la tête doit revenir à zéro à vide. Le bit de validité
 protège le mot de réserve. Le débit, la profondeur et le comportement
 face aux blocages restent identiques par [preuve d’équivalence](formal-report.md#canaux-arty-à-deux-entrées).
-Une réduction de la profondeur ou de la largeur reste une piste distincte.
+Une réduction de la profondeur reste une piste distincte.
 
 ## Priorité 3 — Débit, latence et évolution gigabit
 

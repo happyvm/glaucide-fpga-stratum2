@@ -1,5 +1,121 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Métadonnées IPv6 et NTP, 18 décembre 2026
+
+Comparaison de `6ffd3b0` et `364866c` sur Arty A7-100T, Vivado 2026.1.
+Le profil utilise quatre amonts français, les 1 024 clés de banc du
+serveur mixte et les 59 mots de diagnostic UART. Le placement standard,
+`phys_opt_design -directive Explore` et l’incertitude supplémentaire
+de **50 ps en hold** sont identiques dans les deux essais.
+
+### Largeurs stockées
+
+Le [générateur du projet](../rtl/src/bin/top_gen/metadata.rs) réduit
+la somme des largeurs des 22 files concernées de **7 932 à 4 789 bits**
+par emplacement, soit **−39,6 %**. Sur les 134 canaux enregistrés,
+le total passe de 18 818 à 15 675 bits, soit −16,7 %. Les deux places
+de chaque file, le débit d’un mot par cycle et les signaux de contrôle
+restent identiques. TxHDL reste à `cacb2413`.
+
+| Données transportées | Canaux | Bits avant | Bits après |
+|---|---|---:|---:|
+| ICMPv6 dans le récepteur IP | `ipv6_rx.i` | 529 | 330 |
+| ICMPv6 vers le traitement des messages | `i6m` | 401 | 266 |
+| UDP IPv6 avec citation ICMPv6 | `u6m` | 529 | 393 |
+| UDP IPv6 avant lecture des ports | `open6m` | 417 | 257 |
+| NTP reçu et client IPv4 | `n4m`, `c4m` | 417 | 187 |
+| NTP reçu et client IPv6 | `n6m`, `c6m` | 417 | 284 |
+| Serveur IPv4 / IPv6 | `s4m`, `s6m` | 417 | 171 / 268 |
+| Réponses reçues des amonts | `cm` | 417 | 285 |
+| Réponses du serveur | `rm` | 353 | 195 |
+| Envoi NTP IPv4 | `q4`, `cq4`, `uq4` | 128 | 97 / 97 / 113 |
+| Envoi NTP IPv6 | `q6`, `cq6`, `uq6` | 352 | 194 / 194 / 210 |
+| Envoi IP IPv6 | `ie6r`, `ic6r`, `ut6r`, `a6r` | 336 | 194 / 194 / 194 / 195 |
+
+Une fois la destination vérifiée, un bit distingue les deux adresses
+locales IPv6. Le drapeau multicast identifie le groupe sollicité.
+Les adresses distantes et les horodatages conservent tous leurs bits.
+La voie UDP conserve les en-têtes IPv6 et de fragment à citer en cas
+de port fermé. Les longueurs restent sur 16 bits jusqu’au contrôle UDP.
+Après ce contrôle, le corps reçu mesure au plus 1 510 octets, donc
+11 bits suffisent, extensions NTP comprises. À l’émission seulement,
+un bit distingue les messages NTP de 48 et 68 octets. Les ports
+éphémères restent sur 16 bits.
+
+### Résultats après routage
+
+Le circuit complet libère **905 LUT, 1 535 bascules et 222 slices**.
+Vivado supprimait déjà une partie des bits constants en synthèse,
+d’où un gain physique plus faible que la réduction de largeur du RTL.
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 33 725 | 32 820 | −2,68 % |
+| Bascules | 44 466 | 42 931 | −3,45 % |
+| Slices occupées | 14 098 | 13 876 | −1,57 % |
+| Slices libres | 1 752 | 1 974 | +222 |
+| BRAM / DSP | 54 / 4 | 54 / 4 | 0 / 0 |
+
+Le comptage des sites physiques couvre les 126 canaux que Vivado
+conserve dans les deux versions. Le total inclut les slices partagées.
+
+| Ressources des canaux | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT physiques | 9 095 | 8 645 | −450 |
+| Bascules | 23 079 | 21 685 | −1 394 |
+| Slices contenant des canaux | 6 567 | 6 351 | −216 |
+| Dont réservées aux canaux | 4 337 | 4 185 | −152 |
+| Dont partagées | 2 230 | 2 166 | −64 |
+
+Le détail hiérarchique montre les gains les plus nets sur `ipv6_rx.i`
+et `i6m` (660 à 406 bascules chacun), ainsi que sur `ie6r` et `ic6r`
+(646 à 390 chacun). Sur `u6m`, le nombre de bascules baisse seulement
+de 772 à 768 et les LUT attribuées à l’instance montent de 252 à 439.
+Ces chiffres hiérarchiques ne mesurent pas la place libérée sur la carte.
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +2,750 ns | +2,727 ns | +30 ps | +25 ps |
+| Réseau, 50 MHz | +2,113 ns | +1,546 ns | +9 ps | +24 ps |
+| Synchronisation, 25 MHz | +17,278 ns | +17,539 ns | +22 ps | +14 ps |
+| Ensemble, traversées incluses | +2,113 ns | +1,546 ns | +9 ps | +14 ps |
+
+La marge réseau en setup baisse de **567 ps**. Le chemin limitant
+relie la BRAM du limiteur `server/rl_reg_1` à `server/cmac_a_reg[12]`.
+Le minimum de hold se trouve dans le servo à 25 MHz, de `mag_lo` à
+`ma`. Ces marges incluent déjà les 50 ps d’incertitude de hold.
+Les chemins IPv4, cookie TX et pointeur d’écriture conservent
+respectivement +5,648 ns, +5,115 ns et +2,932 ns de marge en setup.
+Il n’existe toujours aucun chemin direct du pointeur vers le cookie.
+
+Les 67 058 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Les 2 663 points du rapport CDC sont classés sûrs.
+Les neuf avertissements DRC connus subsistent, un pour la tension
+de configuration et huit pour les registres des DSP.
+
+### Vérification et reproduction
+
+Les 1 116 tests Rust et les 183 tests Python passent sans échec ni test
+ignoré. Les [preuves Yosys](formal-report.md#métadonnées-ipv6-et-ntp)
+couvrent les 22 paires d’encodage et de décodage et les 38 largeurs de
+canal. Sur le Verilog complet, le banc MII retrouve 3 244 demi-octets
+identiques aux mêmes cycles sur le profil mixte, puis 1 104 sur les
+quatre interrogations du profil français et la résolution de passerelle.
+Il vérifie au moins une écriture dans chacune des 22 files.
+
+Le modèle Rust conserve les interfaces larges. Les trois rafales à
+1 Gbit/s donnent 12 288 réponses sur 12 288 et les 38 mesures de débit
+et d’horodatage sont inchangées. Le banc xleave obtient 4 096 réponses
+pour deux passages de 1 024 clients classiques et 1 024 clients signés.
+Ces résultats portent sur la simulation. La carte conserve son image.
+
+Pour reproduire l’essai, utiliser les [commandes de construction](#contrôles-et-reproduction)
+en remplaçant `out/opt-ip-cookie` par `out/opt-meta`, puis lancer le
+[comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
+L’option `--full-metadata` dans un autre dossier reproduit à l’octet près
+le Verilog de référence de `6ffd3b0`. Les preuves et le banc MII se
+lancent depuis le [guide utilisateur](user-guide.md).
+
 ## Canaux Arty, 18 décembre 2026
 
 Avec `54b3998`, le circuit complet libère **7 446 LUT et 938 slices**
@@ -102,7 +218,8 @@ Ces tests utilisent le modèle de canal TxHDL. La preuve d’équivalence
 et la comparaison MII portent directement sur le Verilog de la carte.
 
 Pour reproduire la construction, reprendre les commandes de la section
-suivante en remplaçant `out/opt-ip-cookie` par `out/opt-chan-clear`,
+suivante en remplaçant `out/opt-ip-cookie` par `out/opt-chan-clear`
+et en ajoutant `--full-metadata` à `top_gen` sur la version actuelle,
 puis lancer le [comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
 Utiliser un autre dossier et ajouter `--stock-channels` à `top_gen`
 pour la référence.
