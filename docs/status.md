@@ -19,10 +19,10 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 **Vérification**
 - Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 274 tests nommés sur 33 RFC, tous actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Preuves formelles (SymbiYosys) : voir `docs/formal-report.md`.
-- Estimation de ressources : `docs/resources.md` (serveur seul ≈ 31 % des LUT et 12 % des bascules ; carte stratum 2 avec client ≈ 62 % des LUT, 24 % des bascules, 12 DSP).
+- Les [mesures après routage Vivado](timing.md#sélection-ntp-et-chemin-ipv6-18-décembre-2026) couvrent le profil français avec le client, le serveur mixte et le diagnostic UART. Les [estimations historiques](resources.md) décrivent les anciens profils.
 
 ## Mesuré en simulation
-- Horodatage d'émission (T3) contre l'instant SFD réel sur les broches : **+5 à +10 ns** avec les vraies unités MII à 25 MHz (8 phases) ; réception (T2) : 0 à +5 ns. Hors latence propre du PHY, à mesurer sur carte.
+- Sur le MII simulé à 100 Mbit/s, l’écart absolu entre T3 et le SFD reste sous 20,03 ns sur les phases testées sans concurrence, avec et sans CMAC. En rafale ICMP, le T3 classique peut précéder le départ de 240,15 µs. Avec xleave, l’écart au SFD confirmé de la réponse précédente est de +4,89 à +5,12 ns. Ces mesures excluent le délai du PHY.
 - Servo (modèle fermé, poll 64 s, bruit 100 µs) : décalage de 50 ms absorbé sans saut, de 500 ms par un saut, dérive de 50 ppm apprise à 0,3 ppm, résiduel < 1 ms.
 - Synchronisation de bout en bout : après 4 réponses d'amont, le servo saute l'horloge réelle du montant commandé, et le serveur répond en stratum amont + 1, LI 0.
 - Débit : une requête de 48 octets traitée en 98 cycles, contre ≈ 917 disponibles au débit ligne.

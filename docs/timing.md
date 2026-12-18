@@ -1,5 +1,131 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Sélection NTP et chemin IPv6, 18 décembre 2026
+
+La référence est le commit `6960346` avec quatre amonts français, les
+1 024 clés de banc, la télémétrie UART de 59 mots et les erreurs ICMPv6.
+Les deux mesures utilisent Vivado 2026.1 sur XC7A100T-1, le même fichier
+de clés, le profil `--load-test` et 50 ps d’incertitude de hold sur les
+trois horloges du MMCM. Le script produit aussi un rapport hiérarchique
+`utilization_hier.rpt` pour identifier les ressources de chaque bloc.
+
+### Changements matériels
+
+- À 25 MHz, la sélection conserve six champs par amont dans des mémoires
+  distribuées de quatre lignes. Le calcul de distance lit le candidat en
+  cours. L’émission lit le gagnant sur le même port, y compris si le
+  consommateur attend. Les bits de validité sont remis à zéro au reset.
+  Les deux lectures simultanées des décalages et de la gigue restent en
+  registres. Le calcul conserve sa borne de 545 cycles.
+- À 50 MHz, le classificateur IPv6 conserve le descripteur en tête de file
+  jusqu’au premier mot UDP et envoie directement les métadonnées au
+  validateur UDP. Pour une erreur, il réutilise les adresses de réponse
+  dans la citation du paquet. L’arbitrage avec les échos et la découverte
+  des voisins conserve la priorité jusqu’au dernier mot accepté. Les
+  requêtes NTP restent indépendantes de cette émission.
+
+### Résultats après placement-routage
+
+| Ressource | Référence `6960346` | RTL `25423e7` | Écart |
+|---|---:|---:|---:|
+| LUT totales | 41 359 | 40 729 (64,24 %) | −630 |
+| dont LUT en mémoire | 1 749 | 1 941 | +192 |
+| Bascules | 48 367 | 45 724 (36,06 %) | −2 643 |
+| Slices occupées | 15 203 | 14 933 (94,21 %) | −270 |
+| BRAM équivalentes de 36 Kib | 55 | 55 | 0 |
+| DSP | 4 | 4 | 0 |
+
+Le bloc de sélection passe de 4 005 à 3 420 LUT et de 3 328 à
+2 180 bascules. Vivado y place les six mémoires dans 192 LUT. Les
+chiffres globaux incluent aussi les changements de répartition de la
+logique entre les modules après optimisation. Il reste 917 slices
+entièrement libres, en plus de la capacité disponible dans les slices
+partiellement occupées.
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,275 ns | +1,274 ns | +28 ps | +22 ps |
+| Réseau, 50 MHz | +2,368 ns | +1,961 ns | +20 ps | +6 ps |
+| Synchronisation, 25 MHz | +13,930 ns | +16,001 ns | +33 ps | +35 ps |
+| Ensemble, traversées incluses | +1,198 ns | +1,093 ns | +18 ps | +6 ps |
+
+Les marges de hold sont mesurées après application de l’incertitude de
+50 ps. Le chemin de setup le plus serré relie le maintien du reset au
+démarrage à une réplique du reset réseau. Celui de hold relie deux
+bascules du registre à décalage `debug_uart/remaining`. Un changement
+de l’instrumentation demande donc de revérifier ce chemin.
+
+Les 75 285 nets à router sont entièrement routés. La somme des
+violations de setup et de hold est nulle. Aucune extrémité interne
+n’est sans contrainte. Les 2 668 extrémités analysées par le rapport
+CDC sont classées sûres, y compris les quatre groupes MII signalés
+pour absence d’horloge primaire commune. Les neuf avertissements DRC
+sont identiques à la référence, avec un avertissement de configuration
+de la tension et huit sur les registres de pipeline des DSP.
+
+Vivado a généré `out/opt-network/vivado/arty_ntp_load.bit` et les
+rapports dans `out/opt-network/vivado/reports/`. Cette image de banc
+avec clés locales reste à qualifier sur carte.
+
+### Vérifications reproductibles
+
+La suite Rust réussit ses 1 097 tests, y compris celui de dérive à
+±500 ppm, avec `cargo test --release -p ntp_fpga -- --include-ignored`.
+Les 182 tests Python du client, du réseau et des outils de charge et
+de diagnostic réussissent également.
+
+Le banc Icarus rejoue les 1 994 événements de 473 scénarios sur le
+Verilog généré du profil scindé. Il conserve les mémoires entre les
+resets et bloque la sortie au-delà de 545 cycles une fois sur sept.
+La référence et le candidat produisent tous les résultats attendus.
+La [preuve par induction](formal-report.md#sélection-des-quatre-amonts-18-décembre-2026)
+vérifie la conservation et la lecture des métadonnées des quatre amonts.
+Le [banc OpenSSL](server-cmac.md#latence) vérifie séparément le démarrage
+à froid et la réutilisation du SFD après la purge du cache xleave.
+Le banc ICMPv6 compare chaque mot de 28 réponses avec le modèle Python.
+Il couvre les deux côtés de la limite de citation de 1 280 octets, en
+comptant les en-têtes, avec et sans fragment atomique. Il impose des
+pauses en réception, une trame de contrôle concurrente et une sortie
+disponible trois cycles sur sept.
+
+```sh
+iverilog -g2012 -s selection_tb -o out/selection.vvp \
+  out/opt-network/rtl/arty_top.v rtl/hdl/tests/selection_tb.sv
+vvp out/selection.vvp
+python3 -m tools.mixed.check_icmp6_unreachable out/opt-network/rtl/arty_top.v
+NATIVE32_STRESS_PACKETS=4096 cargo test --release -p ntp_fpga --test top_split32 -- \
+  --nocapture gigabit_offered_load gigabit_icmp6_error_echo_and_nd \
+  server_cmac_latency_at_mii server_t3_error_during_mixed_icmp \
+  server_xleave_uses_confirmed client_t1_uses_confirmed_sfd_during_icmp_bursts
+```
+
+Le débit logique offert de 1 Gbit/s donne 4 096 réponses sur 4 096
+requêtes classiques dans chacune des trois rafales IPv4, IPv6 et mixtes.
+La durée entre le premier et le dernier SFD de sortie atteint la valeur
+idéale en IPv4 et IPv6, et la dépasse de 280 ns sur toute la rafale mixte.
+Ces simulations utilisent un modèle de source et de puits à 1 Gbit/s.
+Le port MII de l’Arty reste à 100 Mbit/s.
+
+### Horodatage sur le MII simulé à 100 Mbit/s
+
+Les trois bancs de latence CMAC, de rafales ICMP et de xleave donnent
+les mêmes mesures sur `6960346` et `25423e7`. Sans extension et sans
+concurrence, la signature ajoute 6,60 à 6,64 µs entre les SFD de
+réception et d’émission. L’écart absolu entre T3 et le SFD reste sous
+20,03 ns pour les phases testées.
+
+| Rafale ICMP | T3 classique moins SFD courant, 8 réponses par ligne | T3 xleave moins SFD précédent confirmé |
+|---|---:|---:|
+| IPv4 classique | −125,31 à −112,98 µs | +4,89 ns |
+| IPv4 AES-CMAC | −118,51 à −106,34 µs | +4,89 ns |
+| IPv6 classique | −123,27 à −111,27 µs | +4,89 à +5,12 ns |
+| IPv6 AES-CMAC | −240,15 à −116,46 µs | +4,89 à +5,12 ns |
+
+Une trame déjà en cours d’émission peut retarder le départ d’une
+réponse dont le T3 classique est déjà écrit. Le mode entrelacé utilise
+le départ confirmé de l’échange précédent. Côté client, l’écart du T1
+confirmé est compris entre +4,89 et +5,12 ns dans les rafales testées.
+Ces valeurs excluent le délai du PHY.
 
 ## ICMPv6 Port Unreachable, 18 décembre 2026
 

@@ -271,6 +271,8 @@ report_timing_summary -delay_type min_max -report_unconstrained \
     -file [file join $reports timing_hold50.rpt]
 report_route_status -file [file join $reports route_status.rpt]
 report_utilization -file [file join $reports utilization.rpt]
+report_utilization -hierarchical -hierarchical_depth 8 -hierarchical_min_primitive_count 40 \
+    -file [file join $reports utilization_hier.rpt]
 report_cdc -summary -file [file join $reports cdc_summary.rpt]
 report_drc -ruledeck bitstream_checks -file [file join $reports bitstream_checks.rpt]
 set setup [worst_slack max]
