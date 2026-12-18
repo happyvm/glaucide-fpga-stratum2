@@ -271,13 +271,13 @@ fn rfc9769_s2_reset_requires_a_fresh_classic_exchange_with_or_without_late_tx() 
         let peer = if v6 { 0x2001_0db8_0000_0000_0000_0000_0000_0202 } else { IP };
         for pending in [false, true] {
             for wait_for_cache in [false, true] {
-                with_xleave_reset_control(LAT, v6, |cookie| cookie, |poll, _, reset| {
+                with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, reset| {
                     let first = 100 * SECOND;
                     let old_sfd = first + 55;
                     let completed = (!pending).then_some(old_sfd);
                     assert_eq!(poll(peer, first, 0, false, completed), (first, first + LAT, 0));
 
-                    reset.set(Some(XlReset {
+                    reset.set(Some(XlAction::Reset {
                         late_completion: pending.then_some((first, old_sfd)),
                         wait_for_cache,
                     }));
@@ -305,5 +305,62 @@ fn rfc9769_s2_reset_requires_a_fresh_classic_exchange_with_or_without_late_tx() 
                 });
             }
         }
+    }
+}
+
+#[test]
+fn rfc9769_s2_last_read_sees_tx_confirmation_after_the_cookie_comparison() {
+    for (v6, peer) in [(false, IP), (true, 0x2001_0db8_0001_0002_0003_0004_0005_0006)] {
+        with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+            let tx = SECOND + 53;
+            assert_eq!(poll(peer, SECOND, 0, false, None).2, 0);
+            next.set(Some(XlAction::ConfirmBeforeDecision(tx)));
+            assert_eq!(poll(peer, 2 * SECOND, SECOND, false, None), (2 * SECOND, tx, 8));
+            let now = 3 * SECOND;
+            assert_eq!(poll(peer, now, SECOND, false, None), (now, now + LAT, 4));
+        });
+    }
+}
+
+#[test]
+fn rfc9769_s2_tx_during_metadata_stall_is_usable_only_on_a_later_poll() {
+    for (v6, peer) in [(false, IP), (true, 0x2001_0db8_0001_0002_0003_0004_0005_0006)] {
+        with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+            let tx = SECOND + 57;
+            // Fill both slots of the metadata channel. The extra poll
+            // uses a different set and cannot supply the requested pair.
+            next.set(Some(XlAction::QueueMeta));
+            poll(peer ^ 1, SECOND / 2, 0, false, None);
+            next.set(Some(XlAction::QueueMeta));
+            poll(peer, SECOND, 0, false, None);
+            next.set(Some(XlAction::ConfirmDuringStall(tx)));
+            let now = 2 * SECOND;
+            assert_eq!(poll(peer, now, SECOND, false, Some(now + 83)), (now, now + LAT, 4));
+            // The late pair moved to the second way. Consuming it must
+            // still promote the confirmed primary exactly once.
+            assert_eq!(poll(peer, 3 * SECOND, SECOND, false, None), (3 * SECOND, tx, 8));
+            assert_eq!(poll(peer, 4 * SECOND, now, false, None), (4 * SECOND, now + 83, 8));
+            assert_eq!(poll(peer, 5 * SECOND, SECOND, false, None).2, 4);
+            assert_eq!(poll(peer, 6 * SECOND, now, false, None).2, 4);
+        });
+    }
+}
+
+#[test]
+fn rfc9769_s2_stalled_hit_preserves_the_other_way_and_cannot_replay() {
+    let pairs = [(IP, SECOND, SECOND + 61), (IP ^ 0x0001_0001, 2 * SECOND, 2 * SECOND + 73)];
+    for i in [0, 1] {
+        with_xleave_control(LAT, false, |cookie| cookie, |poll, _, next| {
+            for (peer, rx, tx) in pairs {
+                next.set(Some(XlAction::QueueMeta));
+                poll(peer, rx, 0, false, Some(tx));
+            }
+            let (peer, rx, tx) = pairs[i];
+            next.set(Some(XlAction::Stall));
+            assert_eq!(poll(peer, 3 * SECOND, rx, false, None), (3 * SECOND, tx, 8));
+            assert_eq!(poll(peer, 4 * SECOND, rx, false, None).2, 4);
+            let (other, rx, tx) = pairs[1 - i];
+            assert_eq!(poll(other, 5 * SECOND, rx, false, None), (5 * SECOND, tx, 8));
+        });
     }
 }

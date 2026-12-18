@@ -848,20 +848,26 @@ fn with_xleave_completion_cookie(
     completion_cookie: impl FnMut(u64) -> u64,
     test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>),
 ) {
-    with_xleave_reset_control(latency, v6, completion_cookie, |poll, sync, _| test(poll, sync));
+    with_xleave_control(latency, v6, completion_cookie, |poll, sync, _| test(poll, sync));
 }
 
 #[derive(Clone, Copy)]
-struct XlReset {
-    late_completion: Option<(u64, u64)>,
-    wait_for_cache: bool,
+enum XlAction {
+    Reset {
+        late_completion: Option<(u64, u64)>,
+        wait_for_cache: bool,
+    },
+    ConfirmBeforeDecision(u64),
+    ConfirmDuringStall(u64),
+    QueueMeta,
+    Stall,
 }
 
-fn with_xleave_reset_control(
+fn with_xleave_control(
     latency: u64,
     v6: bool,
     mut completion_cookie: impl FnMut(u64) -> u64,
-    test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>, &std::cell::Cell<Option<XlReset>>),
+    test: impl FnOnce(&mut XlPoll<'_>, &txhdl::comp::Out<Bit>, &std::cell::Cell<Option<XlAction>>),
 ) {
     use ntp_fpga::config::Board;
     use ntp_fpga::ntp_server32::{NtpServer32Of, XLEAVE_CACHE_SLOTS};
@@ -879,6 +885,8 @@ fn with_xleave_reset_control(
     let (tag, g) = signal::<U<12>, DefaultClock>();
     let mut dut = NtpServer32Of::<Board, true>::default();
     let events = dut.xl_events.clone();
+    let hash_step = dut.hs.clone();
+    let bucket_ready = dut.bucket_ready.clone();
     let mut sim = Running::new(dut.run(
         (
             m4, p4, m6, p6, t, sync_wire, tie(U::from(2u8)),
@@ -895,20 +903,21 @@ fn with_xleave_reset_control(
     const ORIGIN: u64 = 0x8765_4321_9876_5432;
     const CLIENT: u64 = 0x0123_4567_1011_1213;
     let slot = |ip| peer_slot(U::new(ip), Bit::from_bool(v6)).raw();
-    let reset_before_poll = std::cell::Cell::<Option<XlReset>>::new(None);
+    let next_action = std::cell::Cell::<Option<XlAction>>::new(None);
     let mut poll_at = |src: u128, ts: u64, cookie: u64, epoch: bool, sfd: Option<u64>| {
         let mut drain_after_reply = false;
-        if let Some(reset) = reset_before_poll.take() {
+        let action = next_action.take();
+        if let Some(XlAction::Reset { late_completion, wait_for_cache }) = action {
             txhdl::comp::set_reset(true);
             sim.cycle();
             txhdl::comp::set_reset(false);
-            if let Some((cookie, sfd)) = reset.late_completion {
+            if let Some((cookie, sfd)) = late_completion {
                 stamp.set(U::new((u128::from(cookie) << 64) | u128::from(sfd)));
                 tag.set(U::new(slot(src) | (1 << 11)));
                 sim.cycle();
                 tag.set(U::new(0));
             }
-            if reset.wait_for_cache {
+            if wait_for_cache {
                 for _ in 0..XLEAVE_CACHE_SLOTS {
                     sim.cycle();
                 }
@@ -925,7 +934,9 @@ fn with_xleave_reset_control(
         let mut pos = 0;
         let mut response = Vec::new();
         let mut flags = 0;
-        for _ in 0..200 {
+        let stall = matches!(action, Some(XlAction::Stall | XlAction::ConfirmDuringStall(_)));
+        let mut injected = false;
+        for cycle in 0..200 {
             if !sent && meta.ready().to_bool() {
                 meta.send(Meta {
                     family: Bit::from_bool(v6),
@@ -941,14 +952,42 @@ fn with_xleave_reset_control(
                 });
                 pos += 4;
             }
-            let _ = mr.recv();
+            let blocked = stall && cycle < 64;
+            if !blocked && !matches!(action, Some(XlAction::QueueMeta)) {
+                let _ = mr.recv();
+            }
             if let Some(w) = pr.recv() {
+                assert!(!blocked, "metadata channel did not backpressure the server");
                 response.extend_from_slice(&(w.data.raw() as u32).to_be_bytes());
             }
-            flags |= events.get().raw();
+            let pulse = events.get().raw();
+            assert_eq!(flags & pulse, 0, "repeated xleave event during one request");
+            flags |= pulse;
+            // Write the completion one cycle before the last synchronous
+            // BRAM read, or after the decision while META cannot advance.
+            let before_read =
+                pos == 48 && hash_step.get().raw() == 16 && !bucket_ready.get().to_bool();
+            let inject = match action {
+                Some(XlAction::ConfirmBeforeDecision(tx)) if before_read => Some(tx),
+                Some(XlAction::ConfirmDuringStall(tx)) if pulse & 4 != 0 => Some(tx),
+                _ => None,
+            };
+            if let Some(tx) = inject {
+                assert!(!injected);
+                injected = true;
+                stamp.set(U::new((u128::from(cookie) << 64) | u128::from(tx)));
+                tag.set(U::new(slot(src) | (1 << 11)));
+            }
             sim.cycle();
+            if inject.is_some() {
+                tag.set(U::new(0));
+            }
             if response.len() == 48 { break; }
         }
+        assert_eq!(
+            injected,
+            matches!(action, Some(XlAction::ConfirmBeforeDecision(_) | XlAction::ConfirmDuringStall(_)))
+        );
         assert_eq!(response.len(), 48);
         let org = u64::from_be_bytes(response[24..32].try_into().unwrap());
         let t2 = u64::from_be_bytes(response[32..40].try_into().unwrap());
@@ -969,7 +1008,7 @@ fn with_xleave_reset_control(
         (t2, t3, flags)
     };
     synced.set(Bit::One);
-    test(&mut poll_at, &synced, &reset_before_poll);
+    test(&mut poll_at, &synced, &next_action);
 }
 
 fn check_xleave_history(cold: bool) {

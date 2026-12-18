@@ -162,28 +162,32 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     /// Two ways per set. Slots 0..1023 are indexed by the peer IP,
     /// 1024..2047 by authenticated key ID. The newest entry waits for
     /// its own TX confirmation. Only confirmed entries can move to way 2.
-    /// Both ways retain {receive cookie, family, signed, key slot} and IP.
+    /// The set address already encodes the authentication mode and key.
+    /// Each way retains {valid, family, receive cookie} and the full IP.
     #[ram_style("block")]
-    pub xl_ctx: Mem<U<76>, XLEAVE_CACHE_SLOTS, DefaultClock>,
+    pub xl_ctx: Mem<U<66>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     #[ram_style("block")]
-    pub xl_peer: Mem<U<128>, 2048, DefaultClock>,
+    pub xl_peer: Mem<U<128>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     /// Confirmed {receive cookie, transmit SFD} from the wire.
     #[ram_style("block")]
     pub xl_stamps: Mem<U<128>, XLEAVE_CACHE_SLOTS, DefaultClock>,
-    pub xl_ctx_q: Reg<U<76>>,
+    pub xl_ctx_q: Reg<U<66>>,
     pub xl_peer_q: Reg<U<128>>,
     pub xl_stamps_q: Reg<U<128>>,
     #[ram_style("block")]
-    pub xl_old_ctx: Mem<U<76>, XLEAVE_CACHE_SLOTS, DefaultClock>,
+    pub xl_old_ctx: Mem<U<66>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     #[ram_style("block")]
-    pub xl_old_peer: Mem<U<128>, 2048, DefaultClock>,
+    pub xl_old_peer: Mem<U<128>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     #[ram_style("block")]
-    pub xl_old_tx: Mem<U<64>, 2048, DefaultClock>,
-    pub xl_old_ctx_q: Reg<U<76>>,
+    pub xl_old_tx: Mem<U<64>, XLEAVE_CACHE_SLOTS, DefaultClock>,
+    pub xl_old_ctx_q: Reg<U<66>>,
     pub xl_old_peer_q: Reg<U<128>>,
     pub xl_old_tx_q: Reg<U<64>>,
-    /// Clear cached cookies and completions through the existing BRAM write ports.
+    pub xl_main_match: Reg<Bit>,
+    pub xl_old_match: Reg<Bit>,
+    /// Invalidate both ways and completions through the existing BRAM write ports.
     pub xl_init: Reg<U<12>>,
+    pub xl_rows_ready: Reg<Bit>,
     pub xl_lookup_slot: Reg<U<11>>,
     pub xl_from_old: Reg<Bit>,
     /// Debug pulses, MSB first: hit, fallback, eviction, age expiry.
@@ -295,6 +299,9 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             xl_old_ctx_q: Default::default(),
             xl_old_peer_q: Default::default(),
             xl_old_tx_q: Default::default(),
+            xl_main_match: Default::default(),
+            xl_old_match: Default::default(),
+            xl_rows_ready: Default::default(),
             xl_from_old: Default::default(),
             xl_events: Default::default(),
             xl_init: Default::default(),
@@ -608,21 +615,28 @@ impl<C: ConfigSet, const XL: bool>
             let ctx = self.xl_ctx_q.get();
             let stamps = self.xl_stamps_q.get();
             let old = self.xl_old_ctx_q.get();
-            let client_key = mux(signed, self.key_slot.get(), U::<10>::from(0u8));
             let peer = self.m_src.get();
-            let ctx_key = sel6.zext::<12>() << 11u32 | signed.zext::<12>() << 10u32
-                | client_key.zext::<12>();
+            // The cookie ends at byte 31. Compare both ways while receiving
+            // the rest of the header (or verifying CMAC after the set change).
+            // Keep validity and the asynchronous TX completion live until WAIT.
+            let wanted = sel6.zext::<1>().concat::<64,65>(cookie);
+            let main_match = Bit::from(ctx.slice::<0,65>() == wanted)
+                & Bit::from(self.xl_peer_q.get() == peer);
+            let old_match = Bit::from(old.slice::<0,65>() == wanted)
+                & Bit::from(self.xl_old_peer_q.get() == peer);
+            // Ignore the synchronous read overlapping the last clear on reset.
+            let rows_ready = self.xl_rows_ready.get();
             // A zero SFD cannot supply historical time. Exclude it from
             // both the primary lookup and promotion to the second way.
-            let confirmed = Bit::from(ctx.slice::<12,64>() != 0u64)
+            let confirmed = rows_ready & ctx.bit(65)
                 & Bit::from(stamps.slice::<0,64>() != 0u64)
-                & Bit::from(stamps.slice::<64,64>() == ctx.slice::<12,64>());
-            let wanted = cookie.concat::<12,76>(ctx_key);
-            let main_hit = confirmed & Bit::from(ctx == wanted)
-                & Bit::from(self.xl_peer_q.get() == peer);
-            let old_hit = Bit::from(old == wanted) & Bit::from(self.xl_old_peer_q.get() == peer);
+                & Bit::from(stamps.slice::<64,64>() == ctx.slice::<0,64>());
+            let main_hit = confirmed & self.xl_main_match.get();
+            let old_hit = rows_ready & old.bit(65) & self.xl_old_match.get();
             let matching = Bit::from(cookie != 0u64) & (main_hit | old_hit);
             let previous_tx = mux(main_hit, stamps.slice::<0,64>(), self.xl_old_tx_q.get());
+            let distinct_tx = mux(main_hit, Bit::from(stamps.slice::<0,64>() != rx),
+                Bit::from(self.xl_old_tx_q.get() != rx));
             let floor = self.xl_floor.get();
             let monotonic = !self.xl_have_floor.get() | newer(rx, floor);
             let epoch = now.bit(0);
@@ -643,20 +657,19 @@ impl<C: ConfigSet, const XL: bool>
             let cache_ok = xl_on & !xl_initializing & self.xl_clock_ok.get() & !clock_step;
             let xl_reply = cache_ok & xl_version & go_n & monotonic & matching & fresh
                 & Bit::from(client_rx != org_now) & Bit::from(client_rx != 0u64)
-                & Bit::from(previous_tx != rx);
+                & distinct_tx;
             let origin = mux(xl_reply, client_rx, org_now);
             let n_rb = (n_rts.zext::<128>() << 64u32) | origin.zext::<128>();
             let n_rc = mux(go_k, org_now, rx);
-            let rx_ctx = rx.concat::<12,76>(ctx_key);
             let completion = tx_stamp.get();
             let tx_cookie = completion.slice::<64,64>();
             let tag = stamp_tag.get();
             let record_stamp = xl_on & !xl_initializing & tag.bit(11) & Bit::from(tx_cookie != 0u64);
             let lookup_slot = self.xl_lookup_slot.get();
-            let old_ctx_read = if XL {self.xl_old_ctx.read(lookup_slot)} else {U::<76>::from(0u8)};
+            let old_ctx_read = if XL {self.xl_old_ctx.read(lookup_slot)} else {U::<66>::from(0u8)};
             let old_peer_read = if XL {self.xl_old_peer.read(lookup_slot)} else {U::<128>::from(0u8)};
             let old_tx_read = if XL {self.xl_old_tx.read(lookup_slot)} else {U::<64>::from(0u8)};
-            let ctx_read = if XL {self.xl_ctx.read(lookup_slot)} else {U::<76>::from(0u8)};
+            let ctx_read = if XL {self.xl_ctx.read(lookup_slot)} else {U::<66>::from(0u8)};
             let peer_read = if XL {self.xl_peer.read(lookup_slot)} else {U::<128>::from(0u8)};
             let stamps_read = if XL {self.xl_stamps.read(lookup_slot)} else {U::<128>::from(0u8)};
 
@@ -765,6 +778,17 @@ impl<C: ConfigSet, const XL: bool>
                 "native32 limiter decision uses the completed synchronous BRAM read"
             );
             check!(
+                !(xl_on & done & valid) | (Bit::from(lookup_slot.bit(10) == signed)
+                    & (!signed | Bit::from(lookup_slot.slice::<0,10>() == self.key_slot.get()))),
+                "xleave set address encodes authentication mode and key"
+            );
+            check!(
+                !(xl_on & done & valid & rows_ready)
+                    | ((!ctx.bit(65) | Bit::from(self.xl_main_match.get() == main_match))
+                    & (!old.bit(65) | Bit::from(self.xl_old_match.get() == old_match))),
+                "xleave registered comparisons match both live ways at decision"
+            );
+            check!(
                 Bit::from(pos <= max_length),
                 "native32 request position saturates at the profile limit"
             );
@@ -779,15 +803,16 @@ impl<C: ConfigSet, const XL: bool>
             let lookup_next = self.xl_lookup.get().concat::<32,64>(data);
             let client_rx_next = self.xl_client_rx.get().concat::<32,64>(data);
             let consume = done & xl_reply;
-            let ctx_data = mux(save_ctx, rx_ctx, U::<76>::from(0u8));
             // Consume on decision. META can stall, so never recopy a primary
             // entry just consumed, even if its synchronous read is still live.
             let promote = save_ctx & confirmed & (!self.xl_used.get() | self.xl_from_old.get());
             let discard_old = consume & old_hit;
-            let old_data = mux(promote, ctx, U::<76>::from(0u8));
+            // Only the valid bit needs to change on a clear or consume.
+            let ctx_data = save_ctx.zext::<1>().concat::<1,2>(sel6.zext::<1>()).concat::<64,66>(rx);
+            let old_data = promote.zext::<1>().concat::<65,66>(ctx.slice::<0,65>());
             let attempt = xl_on & done & xl_version & go_n & Bit::from(cookie != 0u64)
                 & Bit::from(client_rx != 0u64) & Bit::from(client_rx != org_now);
-            let eviction = promote & !self.xl_from_old.get() & Bit::from(old.slice::<12,64>() != 0u64);
+            let eviction = promote & !self.xl_from_old.get() & rows_ready & old.bit(65);
             let events = consume.zext::<4>() << 3u32
                 | (attempt & !xl_reply).zext::<4>() << 2u32
                 | eviction.zext::<4>() << 1u32
@@ -799,6 +824,7 @@ impl<C: ConfigSet, const XL: bool>
                     xl_lookup: lookup_next,
                 xl_on ? {
                     xl_old_ctx_q: old_ctx_read, xl_old_peer_q: old_peer_read, xl_old_tx_q: old_tx_read,
+                    xl_main_match: main_match, xl_old_match: old_match, xl_rows_ready: !xl_initializing,
                     xl_events: events,
                 },
                 xl_on & take_m ? xl_lookup_slot: peer_slot(n_src, pick6),
@@ -808,12 +834,10 @@ impl<C: ConfigSet, const XL: bool>
                 done ? { xl_used: xl_reply, xl_t3: previous_tx, xl_from_old: xl_reply & old_hit },
                 xl_initializing ? xl_init: init + 1u8,
                 xl_initializing | save_ctx | (consume & main_hit) ?
-                    xl_ctx.at(mux(xl_initializing, init_slot, lookup_slot)):
-                        mux(xl_initializing, U::<76>::from(0u8), ctx_data),
+                    xl_ctx.at(mux(xl_initializing, init_slot, lookup_slot)): ctx_data,
                 save_ctx ? xl_peer.at(lookup_slot): peer,
                 xl_initializing | promote | discard_old ?
-                    xl_old_ctx.at(mux(xl_initializing, init_slot, lookup_slot)):
-                        mux(xl_initializing, U::<76>::from(0u8), old_data),
+                    xl_old_ctx.at(mux(xl_initializing, init_slot, lookup_slot)): old_data,
                 promote ? xl_old_peer.at(lookup_slot): self.xl_peer_q.get(),
                 promote ? xl_old_tx.at(lookup_slot): stamps.slice::<0,64>(),
                 save_ctx ? { xl_floor: rx, xl_have_floor: Bit::One },
@@ -821,7 +845,7 @@ impl<C: ConfigSet, const XL: bool>
                     { xl_barrier: floor, xl_barred: Bit::One },
                 xl_initializing | record_stamp ?
                     xl_stamps.at(mux(xl_initializing, init_slot, tag.slice::<0,11>())):
-                        mux(xl_initializing, U::<128>::from(0u8), completion.slice::<0,128>()),
+                        tx_cookie.concat::<64,128>(mux(xl_initializing, U::<64>::from(0u8), completion.slice::<0,64>())),
                 t3p: now.slice::<32, 64>() + tx_latency.get() + mux(signed, U::<64>::from(AUTH_TX_DELAY), zero64),
                 hash_ready:self.bucket_ready.get(),
                 combine ? {bix:combined_hi.slice::<20,12>(),bucket_ready:Bit::One},
