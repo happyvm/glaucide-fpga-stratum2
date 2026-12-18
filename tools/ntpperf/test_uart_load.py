@@ -105,6 +105,16 @@ class LoadSnapshots(unittest.TestCase):
             self.assertIn("PASS", subprocess.check_output(["vvp", image], text=True, timeout=15))
 
     @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_uart_snapshot_alignment_and_reset(self):
+        hdl = Path(__file__).resolve().parents[2] / "rtl" / "hdl"
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "uart.vvp"
+            subprocess.run(["iverilog", "-g2012", "-s", "arty_debug_uart_tb", "-o", image,
+                            hdl / "arty_debug_uart.v", hdl / "tests/arty_debug_uart_tb.v"],
+                           check=True)
+            self.assertIn("PASS UART", subprocess.check_output(["vvp", image], text=True, timeout=30))
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
     def test_full_verilog_serial_stream(self):
         hdl = Path(__file__).resolve().parents[2] / "rtl" / "hdl"
         with tempfile.TemporaryDirectory() as tmp:

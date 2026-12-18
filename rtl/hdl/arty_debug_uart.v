@@ -23,7 +23,6 @@ module arty_debug_uart #(
 
     reg [EVENTS-1:0] events_q;
     reg [2:0] phy_q, phy_snapshot;
-    reg [32 * STATUS_WORDS-1:0] status_q;
     wire [32 * EVENTS-1:0] counts;
     genvar i;
     generate for (i = 0; i < EVENTS; i = i + 1) begin : counters
@@ -43,6 +42,25 @@ module arty_debug_uart #(
     reg [BAUD_BITS-1:0] baud_timer;
     reg [3:0] bits_left;
     reg [9:0] serial;
+    wire start_report = timer == REPORT_CYCLES-1 && !active && bits_left == 0;
+    // The status portion of the shifter doubles as the input register.
+    // Capture one cycle before the count snapshot, as in the two-bank
+    // implementation. The last byte finishes shifting out of serial with
+    // active already low, so even back-to-back lines have a sampling slot.
+    localparam integer SAMPLE_AT = REPORT_CYCLES > 1 ? REPORT_CYCLES-2 : 0;
+    wire sample_status = !active && timer == SAMPLE_AT && !start_report;
+    wire shift_digit = active && bits_left == 0 && index > 3 && column != 8;
+    always @(posedge clk) begin
+        if (rst) begin
+            // Only a one-cycle report period can start before sampling.
+            if (REPORT_CYCLES == 1) remaining[32 * STATUS_WORDS-1:0] <= 0;
+        end else if (shift_digit) begin
+            remaining <= remaining << 4;
+        end else begin
+            if (sample_status) remaining[32 * STATUS_WORDS-1:0] <= status;
+            if (start_report) remaining[32 * FIELDS-1:32 * STATUS_WORDS] <= counts;
+        end
+    end
     wire [3:0] digit = index == 2 ? {1'b0, phy_snapshot} : remaining[32 * FIELDS-1 -: 4];
     wire [7:0] hex = digit < 10 ? 8'h30 + digit : 8'h41 + digit - 8'd10;
     reg [7:0] next_byte;
@@ -59,10 +77,8 @@ module arty_debug_uart #(
         if (rst) begin
             events_q <= 0;
             phy_q <= 0;
-            status_q <= 0;
             phy_snapshot <= 0;
             timer <= 0;
-            remaining <= 0;
             index <= 0;
             column <= 0;
             active <= 0;
@@ -72,11 +88,9 @@ module arty_debug_uart #(
         end else begin
             events_q <= events;
             phy_q <= phy;
-            status_q <= status;
             if (timer == REPORT_CYCLES-1) begin
                 timer <= 0;
-                if (!active && bits_left == 0) begin
-                    remaining <= {counts, status_q};
+                if (start_report) begin
                     phy_snapshot <= phy_q;
                     active <= 1;
                     index <= 0;
@@ -98,10 +112,7 @@ module arty_debug_uart #(
                 else index <= index + 1'b1;
                 if (index > 3) begin
                     if (column == 8) column <= 0;
-                    else begin
-                        column <= column + 1'b1;
-                        remaining <= remaining << 4;
-                    end
+                    else column <= column + 1'b1;
                 end
             end
         end
