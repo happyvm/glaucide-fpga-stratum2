@@ -1,0 +1,22 @@
+v4-normal PASS reply stratum=16
+v4-udp-zero PASS reply stratum=16
+v4-ip-csum PASS no_ntp_reply
+v4-udp-csum PASS no_ntp_reply
+v4-ip-length PASS no_ntp_reply
+v4-udp-length PASS no_ntp_reply
+v4-first-fragment PASS no_ntp_reply
+v4-nop-option PASS reply stratum=16
+v4-bad-option-length PASS no_ntp_reply
+v4-source-route PASS no_ntp_reply
+v4-short-ntp PASS no_ntp_reply
+v6-normal PASS reply stratum=16
+v6-udp-zero PASS no_ntp_reply
+v6-udp-csum PASS no_ntp_reply
+v6-ip-length PASS no_ntp_reply
+v6-udp-length PASS no_ntp_reply
+v6-atomic-fragment PASS reply stratum=16
+v6-first-fragment PASS no_ntp_reply
+v6-hop-by-hop PASS no_ntp_reply
+v6-short-ntp PASS no_ntp_reply
+v4-recovery PASS reply stratum=16
+v6-recovery PASS reply stratum=16

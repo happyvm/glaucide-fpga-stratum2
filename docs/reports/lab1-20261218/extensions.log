@@ -1,0 +1,36 @@
+IPv4 valid [16] key 1 len 84
+IPv4 xleave [16] T3-SFD ns 14.901161193847656
+IPv4 valid [20] key 1024 len 88
+IPv4 xleave [20] T3-SFD ns -4.889443516731262
+IPv4 valid [24] key 1 len 92
+IPv4 xleave [24] T3-SFD ns -4.889443516731262
+IPv4 valid [28] key 1024 len 96
+IPv4 xleave [28] T3-SFD ns 14.901161193847656
+IPv4 valid [16, 28] key 1 len 112
+IPv4 xleave [16, 28] T3-SFD ns 15.133991837501526
+IPv4 valid [16, 1388] key 1024 len 1472
+IPv4 xleave [16, 1388] T3-SFD ns -5.122274160385132
+IPv4 rejected altered
+IPv4 rejected wrong-key
+IPv4 rejected truncated
+IPv4 rejected bad-length
+IPv4 rejected header-only
+IPv4 valid recovery
+IPv6 valid [16] key 1 len 84
+IPv6 xleave [16] T3-SFD ns 15.133991837501526
+IPv6 valid [20] key 1024 len 88
+IPv6 xleave [20] T3-SFD ns -4.889443516731262
+IPv6 valid [24] key 1 len 92
+IPv6 xleave [24] T3-SFD ns -4.889443516731262
+IPv6 valid [28] key 1024 len 96
+IPv6 xleave [28] T3-SFD ns -4.889443516731262
+IPv6 valid [16, 28] key 1 len 112
+IPv6 xleave [16, 28] T3-SFD ns 15.133991837501526
+IPv6 valid [16, 1368] key 1024 len 1452
+IPv6 xleave [16, 1368] T3-SFD ns 15.133991837501526
+IPv6 rejected altered
+IPv6 rejected wrong-key
+IPv6 rejected truncated
+IPv6 rejected bad-length
+IPv6 rejected header-only
+IPv6 valid recovery

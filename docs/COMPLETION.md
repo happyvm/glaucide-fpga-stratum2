@@ -6,7 +6,7 @@
 
 Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, quatre amonts, AES-CMAC et mode entrelacé. NTS, Gigabit, modes symétrique et broadcast ne sont pas des prérequis v1. Les pourcentages sont les estimations de maturité précédemment données, pas des taux de couverture mesurés. Un domaine atteint 100 % lorsque ses critères d'acceptation sont satisfaits et documentés pour le même candidat de release. Les seuils proposés ci-dessous sont des objectifs à ratifier, pas des performances acquises. P0 = bloquant pour la qualification ; P1 = bloquant pour la production ; P2 = industrialisation.
 
-**Attention :** l'image physiquement testée est `343bee0`, et non le dernier RTL optimisé. Les résultats de simulation, de preuve et de routage ne remplacent pas la validation physique. Les tests RFC ne constituent pas une certification exhaustive.
+**Validation physique :** le candidat `b0fab50` a été chargé sur l'Arty et testé depuis lab1. La [qualification des 18 et 19 décembre](reports/lab1-20261218/README.md) documente 2 363 392 échanges sans perte à 99,122 Mbit/s, les tirs natifs ntpperf, le corpus réseau et un incident LAN avec récupération de synchronisation. Les résultats de simulation, de preuve et de routage complètent la validation physique. Les tests RFC ne constituent pas une certification exhaustive.
 
 ## 1. Serveur NTP — 99 % → 100 %
 
@@ -109,6 +109,9 @@ Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, qua
 - [ ] Q01 (P0) Reproduire sur le dernier bitstream les 2 363 392 échanges sans perte, 16 384 clients et 99,14 Mbit/s obtenus sur `343bee0`.
 - [ ] Q02 (P0) Mesurer séparément IPv4/IPv6, clair/CMAC, classique/xleave, tailles de trames, débit RX/TX, latences p50/p95/p99/max et précision sous charge.
 - [ ] Q03 (P1) Tester surcharge durable, collisions du limiteur, trafic ICMP concurrent et maintien de la synchronisation amont ; distinguer pertes, rejets intentionnels et KoD.
+
+**Suivi physique :** les tirs sur lab1 et les limites restant à
+qualifier sont détaillés dans le [rapport Q01–Q03](reports/lab1-20261218/README.md#q01-et-q02--charge-mixte-et-latence).
 
 **Acceptation :** aucune perte inexpliquée au débit contractuel pour chaque profil ; surcharge maîtrisée sans blocage ; débit maximal et limites publiés. Le gigabit simulé ne constitue pas une qualification gigabit physique.
 
