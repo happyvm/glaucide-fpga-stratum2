@@ -17,7 +17,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 | Horloge, config, top | `clock` (`DisciplinedClock`), `config` (statique, sans DHCP), `top`, `top_client`, `ip_arb`, `udp_arb` |
 
 **Vérification**
-- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 273 tests nommés sur 33 RFC, dont 272 actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
+- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 274 tests nommés sur 33 RFC, tous actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Preuves formelles (SymbiYosys) : voir `docs/formal-report.md`.
 - Estimation de ressources : `docs/resources.md` (serveur seul ≈ 31 % des LUT et 12 % des bascules ; carte stratum 2 avec client ≈ 62 % des LUT, 24 % des bascules, 12 DSP).
 

@@ -88,7 +88,7 @@ avec un tag vérifié sur la réponse.
 
 ## Périmètre des RFC
 
-L’inventaire contient 273 tests Rust nommés par RFC, dont 272 actifs. La commande principale sélectionne 269 tests actifs et un test ignoré par défaut pour les écarts connus et les fonctions à venir. Le banc `csum` contient les trois autres tests actifs. Un test paramétré compte une fois, même lorsqu’il exécute plusieurs milliers d’échanges.
+L’inventaire contient 274 tests Rust nommés par RFC, tous actifs. La commande principale sélectionne 271 tests actifs. Le banc `csum` contient les trois autres tests actifs. Un test paramétré compte une fois, même lorsqu’il exécute plusieurs milliers d’échanges.
 
 | RFC | Tests nommés |
 |---|---:|
@@ -106,7 +106,7 @@ L’inventaire contient 273 tests Rust nommés par RFC, dont 272 actifs. La comm
 | 3168 | 1 |
 | 4291 | 2 |
 | 4330 | 1 |
-| 4443 | 2, dont 1 ignoré |
+| 4443 | 3 |
 | 4493 | 4 |
 | 4861 | 3 |
 | 4862 | 1 |
@@ -694,7 +694,7 @@ recevoir sa réponse.
 ## Port UDP fermé en IPv6
 
 Le banc Gigabit envoie des datagrammes UDP valides sur le port 124 avec 0,
-48 et 1 400 octets de données. Le test attend pour chaque datagramme
+1, 2, 3, 48 et 1 400 octets de données, y compris des fragments atomiques. Le test attend pour chaque datagramme
 un message ICMPv6 de type 1, code 4. Il vérifie la source et la destination
 IPv6, le checksum ICMPv6 et la citation de l’en-tête IP original, y compris
 la classe de trafic, le Flow Label et le Hop Limit. La citation doit être
@@ -703,13 +703,19 @@ pour respecter la MTU minimale de 1 280 octets. La requête NTP sur le
 port 123 qui suit doit encore recevoir sa réponse.
 [RFC 4443 §§2.2–2.4 et 3.1](https://www.rfc-editor.org/rfc/rfc4443.html#section-2.2)
 
-Le test est ignoré par défaut tant que le chemin natif n’émet pas ce
-message. L’implémentation doit conserver les octets du paquet à citer
-jusqu’au verdict UDP, respecter les exclusions d’émission d’erreur et
-limiter le débit ICMPv6. [RFC 4443 §2.4](https://www.rfc-editor.org/rfc/rfc4443.html#section-2.4)
+Les deux cœurs natifs émettent cette erreur après validation complète
+du datagramme UDP et de son checksum. Une mémoire conserve les octets à
+citer, indépendamment du chemin NTP. Le débit global des erreurs est limité
+à une réponse toutes les 100 ms. Le banc rejette les checksums altérés ou
+nuls, les longueurs incohérentes, les sources non spécifiées, les destinations
+multicast, les fragments non atomiques et les FCS invalides. Il vérifie
+qu’une nouvelle requête NTP continue de recevoir sa réponse malgré le
+limiteur ICMPv6. Le profil scindé réserve les ports dynamiques 49152–65535
+aux réponses amont provenant du port 123, conformément à son admission UDP
+existante. [RFC 4443 §2.4](https://www.rfc-editor.org/rfc/rfc4443.html#section-2.4)
 
 ```sh
-cargo test --release -p ntp_fpga --test top_split32 -- rfc4443_s3_1 --ignored
+cargo test --release -p ntp_fpga --test top_native32 --test top_split32 -- rfc4443_s3_1 rfc4443_s2_4
 ```
 
 ## Distinction entre T2 et T3 côté client
@@ -755,12 +761,12 @@ Après un premier échange en mode classique sur chaque famille IP, le banc
 client vérifie les champs du sondage suivant en mode xleave. Il attend
 respectivement le T2 distant dans Origine, le T4 local dans Réception et
 le T1 confirmé au SFD dans Émission. Le nonce envoyé lors du premier
-sondage est distinct du T1 mesuré. Ce test est ignoré par défaut tant que
-le client amont utilise le mode classique.
+sondage est distinct du T1 mesuré. Le test est actif pour le client
+configuré en mode entrelacé.
 [RFC 9769 §2, figure 1](https://www.rfc-editor.org/rfc/rfc9769.html#section-2)
 
 ```sh
-cargo test --release -p ntp_fpga --test ntp_client -- rfc9769_s2_upstream_second_request --ignored
+cargo test --release -p ntp_fpga --test ntp_client -- rfc9769_s2_upstream_second_request
 ```
 
 ## Horodatage de référence au changement d’ère
@@ -777,13 +783,13 @@ Le banc d’état fournit une annonce qualifiée en amont et vérifie le champ
 LI autour de deux fins de mois UTC. Il attend LI 0 avant le dernier jour,
 LI 1 ou LI 2 pendant ce jour et LI 0 après la transition. Le scénario
 couvre juin 2015 et une suppression hypothétique en février 2028.
-Il vérifie la fenêtre de publication. L’ajout ou le retrait effectif
-de la seconde reste à tester dans le banc de l’horloge.
-Le test est ignoré par défaut tant que la publication calendaire est absente.
+Il vérifie la fenêtre de publication. Les bancs à horloges séparées
+valident aussi l’ajout ou le retrait effectif de la seconde. La mesure
+physique du passage reste à effectuer.
 [RFC 8633 §3.7](https://www.rfc-editor.org/rfc/rfc8633.html#section-3.7)
 
 ```sh
-cargo test --release -p ntp_fpga --test sync_state -- rfc8633_s3_7_leap_warning --ignored
+cargo test --release -p ntp_fpga --test sync_state -- rfc8633_s3_7_leap_warning
 ```
 
 ## Routage des réponses classiques dans un flux IPv4 et IPv6

@@ -1,6 +1,43 @@
 # Analyse temporelle et placements-routages FPGA
 
 
+## ICMPv6 Port Unreachable, 18 décembre 2026
+
+Le profil français à quatre amonts avec 1 024 clés de banc, extensions
+AES-CMAC et diagnostic UART par association a été routé avec la réponse
+ICMPv6 aux ports UDP fermés. Vivado 2026.1 applique 50 ps d’incertitude
+de hold sur les trois horloges.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,275 ns | +28 ps |
+| Réseau, 50 MHz | +2,368 ns | +20 ps |
+| Synchronisation, 25 MHz | +13,930 ns | +33 ps |
+| Ensemble du design, traversées incluses | +1,198 ns | +18 ps |
+
+| Ressource | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT | 39 468 | 41 359 (65,24 %) | +1 891 |
+| Bascules | 45 138 | 48 367 | +3 229 |
+| BRAM équivalentes de 36 Kib | 54,5 | 55 | +0,5 |
+| DSP | 4 | 4 | 0 |
+
+Les 78 097 nets sont intégralement routés. La mémoire de citation de
+512 mots de 32 bits occupe une RAMB18. Le rapport CDC ne relève aucun
+endpoint analysé dangereux ou inconnu. Le chemin NTP n’attend pas
+l’émetteur des erreurs ICMPv6, qui possède son propre arbitre.
+
+La suite Rust compte 1 093 tests réussis, aucun échec et un test ignoré
+par défaut. Le test long de dérive à ±500 ppm a été exécuté séparément
+et réussit également. Les deux cœurs natifs vérifient les citations
+complètes et tronquées, les fragments atomiques, les checksums et la
+limitation des erreurs. Le test de sondage NTP sur un port erroné vérifie
+que la réponse ICMPv6 conserve le sondage ouvert. Le bitstream est
+généré. Le nouveau profil reste à vérifier physiquement sur l’Arty.
+Rapports locaux dans `out/icmp6-unreachable/vivado/reports/`.
+
+
+
 ## Diagnostic par association, 18 décembre 2026
 
 Le profil français à quatre amonts, 1 024 clés de banc et extensions

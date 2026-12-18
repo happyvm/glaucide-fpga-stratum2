@@ -59,6 +59,8 @@ pub mod icmpv6;
 pub mod ip_arb32;
 #[path = "ip_rx32.rs"]
 pub mod ip_rx32;
+#[path = "icmp6_unreachable32.rs"]
+pub mod icmp6_unreachable32;
 #[path = "ipv4_tx32.rs"]
 pub mod ipv4_tx32;
 #[path = "ipv6_tx32.rs"]

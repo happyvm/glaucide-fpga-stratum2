@@ -16,6 +16,7 @@ use crate::net50::eth_tx::EthHdr;
 use crate::net50::eth_tx32::EthTx32 as EthTx;
 use crate::net50::fcs32::FcsCheck32 as FcsCheck;
 use crate::net50::icmpv6::NdLearn;
+use crate::net50::icmp6_unreachable32::Icmp6Unreachable32;
 use crate::net50::ip_arb32::{IpArb432 as IpArb4, IpArb632 as IpArb6};
 use crate::net50::ipv4_rx::IpMeta;
 use crate::net50::ipv4_tx32::{IpTxReq, Ipv4Tx32 as Ipv4Tx};
@@ -71,6 +72,8 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub ipv6_rx: Ipv6Rx,
     pub icmp6: Icmpv6,
     pub udp6_rx: UdpDatagrams32<true, true>,
+    pub unreachable6: Icmp6Unreachable32<true>,
+    pub icmp6_arb: IpArb6,
     pub demux4: NtpDemux,
     pub demux6: NtpDemux,
     pub cmerge: MetaArb,
@@ -121,6 +124,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit
             ipv6_rx: Default::default(),
             icmp6: Default::default(),
             udp6_rx: Default::default(),
+            unreachable6: Default::default(),
+            icmp6_arb: Default::default(),
             demux4: Default::default(),
             demux6: Default::default(),
             cmerge: Default::default(),
@@ -263,6 +268,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (i6p_tx, i6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (u6m_tx, u6m_rx) = chan::<IpDesc32, DefaultClock>();
         let (u6p_tx, u6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (open6m_tx, open6m_rx) = chan::<IpDesc32, DefaultClock>();
+        let (open6p_tx, open6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n4m_tx, n4m_rx) = chan::<Meta, DefaultClock>();
         let (n4p_tx, n4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n6m_tx, n6m_rx) = chan::<Meta, DefaultClock>();
@@ -300,6 +307,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (ut4p_tx, ut4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ie6r_tx, ie6r_rx) = chan::<Ip6TxReq, DefaultClock>();
         let (ie6p_tx, ie6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (err6r_tx, err6r_rx) = chan::<Ip6TxReq, DefaultClock>();
+        let (err6p_tx, err6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (ic6r_tx, ic6r_rx) = chan::<Ip6TxReq, DefaultClock>();
+        let (ic6p_tx, ic6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ut6r_tx, ut6r_rx) = chan::<Ip6TxReq, DefaultClock>();
         let (ut6p_tx, ut6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (a4r_tx, a4r_rx) = chan::<IpTxReq, DefaultClock>();
@@ -467,7 +478,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 (ie6r_tx, ie6p_tx, ndl_tx),
                             ),
                             join2(
-                                self.udp6_rx.run((u6m_rx, u6p_rx), (n6m_tx, n6p_tx)),
+                                join2(
+                                    self.unreachable6.run((u6m_rx, u6p_rx), (open6m_tx, open6p_tx, err6r_tx, err6p_tx)),
+                                    self.udp6_rx.run((open6m_rx, open6p_rx), (n6m_tx, n6p_tx)),
+                                ),
                                 self.demux4
                                     .run((n4m_rx, n4p_rx), (s4m_tx, s4p_tx, c4m_tx, c4p_tx)),
                             ),
@@ -588,8 +602,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx), (a4r_tx, a4p_tx)),
                         ),
                         join2(
-                            self.arb6
-                                .run((ie6r_rx, ie6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
+                            join2(
+                                self.icmp6_arb.run((ie6r_rx, ie6p_rx, err6r_rx, err6p_rx), (ic6r_tx, ic6p_tx)),
+                                self.arb6.run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
+                            ),
                             join2(
                                 self.ipv4_tx
                                     .run((a4r_rx, a4p_rx, local_ip4_d), (h1_tx, p1_tx)),

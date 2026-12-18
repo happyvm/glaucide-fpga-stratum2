@@ -25,6 +25,7 @@ pub mod icmpv6;
 pub mod ip_arb;
 pub mod ip_arb32;
 pub mod ip_rx32;
+pub mod icmp6_unreachable32;
 pub mod ipv4_hdr_equiv;
 pub mod ipv4_rx;
 pub mod ipv4_tx;

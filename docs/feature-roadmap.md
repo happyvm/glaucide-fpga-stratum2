@@ -22,17 +22,17 @@ Le chemin natif accepte les datagrammes UDP IPv6 atomiques indépendamment des a
 
 ## Combien de tests RFC restent utiles
 
-L’inventaire contient **273 tests Rust nommés sur 33 RFC, dont 272 actifs**. Les tests couvrent les champs NTP, la cadence, les KoD, le filtrage, le passage d’ère, les checksums, les clés AES-CMAC et le mode entrelacé serveur. Réutiliser les matrices et les bancs existants avant de créer un nouveau test nommé. [Matrice RFC](ntp-rfc-tests.md)
+L’inventaire contient **274 tests Rust nommés sur 33 RFC, tous actifs**. Les tests couvrent les champs NTP, la cadence, les KoD, le filtrage, le passage d’ère, les checksums, les clés AES-CMAC et le mode entrelacé serveur. Réutiliser les matrices et les bancs existants avant de créer un nouveau test nommé. [Matrice RFC](ntp-rfc-tests.md)
 
-**Un scénario ignoré couvre un écart déjà documenté sur le profil actuel.**
-Le banc attend un message ICMPv6 Port Unreachable pour un datagramme UDP
-unicast destiné à un port fermé. [RFC 4443 §3.1](https://www.rfc-editor.org/rfc/rfc4443.html#section-3.1)
+**Le scénario ICMPv6 Port Unreachable est actif dans les deux cœurs natifs.**
+Les tests vérifient la citation jusqu’à la MTU minimale, les fragments atomiques,
+le checksum et la limitation du débit des erreurs. [RFC 4443 §3.1](https://www.rfc-editor.org/rfc/rfc4443.html#section-3.1)
 
 **Le scénario de qualification de la fenêtre UTC est actif.** Des tests actifs vérifient le champ Poll après RATE, la purge du cache xleave au reset et le rejet des deux annonces NDP non conformes.
-Relancer les scénarios ignorés depuis la racine du dépôt.
+Le seul test ignoré par défaut simule la dérive à ±500 ppm pendant une seconde à 100 MHz. Il peut être exécuté séparément.
 
 ```sh
-cargo test --release -p ntp_fpga --test ntp_client --test ntp_server_native32 --test sync_state --test top_split32 --no-fail-fast -- rfc --ignored
+cargo test --release -p ntp_fpga --test clock_disc -- --ignored
 ```
 
 | Lot | Test existant | Couverture restante |

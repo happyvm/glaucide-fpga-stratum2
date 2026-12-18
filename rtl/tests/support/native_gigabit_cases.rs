@@ -909,22 +909,31 @@ fn giga_echo_pair(v6: bool, len: usize, seq: u16) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
-#[ignore = "the native IPv6 receive path does not generate ICMPv6 Port Unreachable"]
 fn rfc4443_s3_1_closed_ipv6_udp_port_returns_port_unreachable() {
     const IPV6_MIN_MTU: usize = 1280;
     const MAX_QUOTE: usize = IPV6_MIN_MTU - 40 - 8;
     const GLOBAL_PEER: u128 = 0x2001_0db8_0001_0000_0000_0000_0000_0035;
     let observed = [
-        (UP6, LL, 0),                       // UDP header with no application data
-        (UP6, LL, 48),                      // Complete invocation fits in the quote
-        (GLOBAL_PEER, Test::LOCAL_GUA, 1400), // The IPv6 minimum MTU limits the quote
-    ].map(|(remote, local, payload_len)| {
+        (UP6, LL, 0, false),                  // UDP header with no application data
+        (UP6, LL, 1, false),
+        (UP6, LL, 2, false),
+        (UP6, LL, 3, false),
+        (UP6, LL, 48, false),                  // Complete invocation fits in the quote
+        (GLOBAL_PEER, Test::LOCAL_GUA, 1400, false), // Truncated at the IPv6 minimum MTU
+        (UP6, LL, 3, true),                    // Preserve the atomic fragment header
+        (GLOBAL_PEER, Test::LOCAL_GUA, 1400, true),
+    ].map(|(remote, local, payload_len, atomic)| {
         let requests = giga_requests(&[true], 1);
         let payload: Vec<_> = (0..payload_len).map(|i| (37 * i + i / 256) as u8).collect();
         let mut closed_port = udp6_frame(MAC, UP6_MAC, remote, local, 53535, 124, &payload);
         // Preserve the actual invoking header, including these mutable fields.
         closed_port[14..18].copy_from_slice(&0x6ab1_2345u32.to_be_bytes());
         closed_port[21] = 17;
+        if atomic {
+            let end = closed_port.len() - 54;
+            closed_port = giga_ipv6_fragment(&closed_port, 0, end, false);
+            closed_port.truncate(closed_port.len() - 4);
+        }
 
         let frames = [with_fcs(&closed_port), with_fcs(&requests[0])];
         let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
@@ -949,7 +958,39 @@ fn rfc4443_s3_1_closed_ipv6_udp_port_returns_port_unreachable() {
         }
         errors.len()
     });
-    assert_eq!(observed, [1, 1, 1], "ICMPv6 Port Unreachable reply count by UDP payload size");
+    assert_eq!(observed, [1; 8], "ICMPv6 Port Unreachable reply count by UDP payload size");
+}
+
+#[test]
+fn rfc4443_s2_4_closed_udp_errors_require_valid_input_and_are_rate_limited() {
+    let requests = giga_requests(&[true], 2);
+    let valid = udp6_frame(MAC, UP6_MAC, UP6, LL, 53535, 124, &[1, 2, 3, 4, 5]);
+    let mut bad_checksum = valid.clone();
+    *bad_checksum.last_mut().unwrap() ^= 1;
+    let mut zero_checksum = valid.clone();
+    zero_checksum[60..62].fill(0);
+    let mut wrong_length = valid.clone();
+    wrong_length[58..60].copy_from_slice(&12u16.to_be_bytes());
+    giga_set_udp_checksum(&mut wrong_length);
+    let unspecified = udp6_frame(MAC, UP6_MAC, 0, LL, 53535, 124, &[1,2,3,4]);
+    let multicast = udp6_frame(0x333300000001, UP6_MAC, UP6, 0xff020000000000000000000000000001u128, 53535, 124, &[1,2,3,4]);
+    let partial = giga_ipv6_fragment(&valid, 0, 8, true);
+    let mut bad_fcs = with_fcs(&valid);
+    *bad_fcs.last_mut().unwrap() ^= 1;
+    let second = udp6_frame(MAC, UP6_MAC, UP6, LL, 53535, 125, &[9, 8, 7, 6]);
+    let frames = [
+        with_fcs(&bad_checksum), with_fcs(&zero_checksum), with_fcs(&wrong_length),
+        with_fcs(&unspecified), with_fcs(&multicast), partial, bad_fcs, with_fcs(&valid),
+        with_fcs(&requests[0]), with_fcs(&second), with_fcs(&requests[1]),
+    ];
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    let (ntp, errors): (Vec<_>, Vec<_>) = replies.into_iter()
+        .partition(|(frame, _)| matches!(kind(frame), Kind::Reply(..)));
+    giga_check_reply_ids(&requests, &ntp, vec![0, 1]);
+    assert_eq!(errors.len(), 1);
+    let packet = body(&errors[0].0, 62 + valid.len() - 14, "rate-limited ICMPv6");
+    assert_eq!(&packet[54..56], &[1, 4]);
+    assert_eq!(&packet[62..], &valid[14..]);
 }
 
 #[test]

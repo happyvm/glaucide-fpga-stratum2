@@ -1304,12 +1304,25 @@ fn check_plain_upstream_wire_validation<C: ConfigSet + 'static>(v6: bool) {
         .map(|n| addressed(&deny[..n], 123))
         .collect();
     bad_frames.extend((0..16).map(|bit| addressed(&deny, 123 ^ (1 << bit))));
+    let mut errors = 0;
     for (i, frame) in bad_frames.iter().enumerate() {
         board.send(frame, 12);
-        assert!(board.run(850).is_empty());
+        for reply in board.run(850) {
+            assert!(v6 && i >= 9, "unexpected response for case {i}, IPv6={v6}");
+            let port = u16::from_be_bytes(frame[56..58].try_into().unwrap());
+            assert!(port < 49152, "reserved upstream port generated an ICMP error");
+            let packet = body(&reply.bytes, 62 + frame.len() - 14, "closed upstream UDP port");
+            assert_eq!(packet[20], 58);
+            assert_eq!(&packet[54..56], &[1, 4]);
+            assert_eq!(&packet[62..], &frame[14..]);
+            assert_eq!(fold(sum16(pseudo6(LL, UP6, 58, packet.len() - 54), &packet[54..])), 0xffff);
+            errors += 1;
+        }
         assert!(board.p.out(slot), "case {i} closed the poll, IPv6={v6}");
         assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
     }
+    // The global ICMP error limiter permits one answer across this burst.
+    assert_eq!(errors, usize::from(v6));
     board.send(&addressed(&good, 123), 12);
     assert!(board.run(2_000).is_empty());
     assert!(!board.p.out(slot));

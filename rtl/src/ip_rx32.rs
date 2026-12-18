@@ -20,6 +20,10 @@ pub struct IpDesc32 {
     pub eth_src: U<48>,
     pub multicast: Bit,
     pub rx_ts: U<64>,
+    /// Original IPv6 version, traffic class, flow label, length, next header and hop.
+    pub ipv6_first: U<64>,
+    /// Original atomic fragment header, if present (otherwise zero).
+    pub ipv6_fragment: U<64>,
 }
 // State holds the remaining option data bytes, whether a TLV length is
 // due, whether EOL has been seen, and whether the option list is invalid.
@@ -49,6 +53,7 @@ pub struct IpClass32<const V6: bool> {
     pub active: Reg<Bit>,
     pub frag_second: Reg<Bit>,
     pub frag_udp: Reg<Bit>,
+    pub frag_first_word: Reg<U<32>>,
     pub opt_count: Reg<U<4>>,
     pub opt_done: Reg<Bit>,
     pub opt_ended_frame: Reg<Bit>,
@@ -199,6 +204,8 @@ impl<const V6: bool>
             let skip_frag_word = frag_first | (take_h & scan_frag);
             let _ = head.recv_if(take_h);
             let _ = em.recv_if(take_h);
+            let ipv6_first = mux(v6, h.data.slice::<256, 64>(), U::<64>::from(0u8));
+            let ipv6_fragment = mux(atomic_udp, self.frag_first_word.get().concat::<32, 64>(w.data), U::<64>::from(0u8));
             let desc = IpDesc32 {
                 src,
                 dst,
@@ -208,6 +215,7 @@ impl<const V6: bool>
                 eth_src: e.src,
                 multicast: v6 & solicited,
                 rx_ts: e.ts,
+                ipv6_first, ipv6_fragment,
             };
             if (take_h & to_i).to_bool() {
                 im.send(desc);
@@ -226,6 +234,7 @@ impl<const V6: bool>
                     eth_src: e.src,
                     multicast: v6 & solicited,
                     rx_ts: e.ts,
+                    ipv6_first, ipv6_fragment,
                 });
             }
             let count = word_bytes(w.keep).zext::<16>();
@@ -270,7 +279,7 @@ impl<const V6: bool>
             with!(self <= {
                 take_opt ? {opt_count:next_opt_count,opt_sum:opt_sum,opt_state:next_opt_state,
                     opt_done:last_opt,opt_ended_frame:w.last},
-                frag_first ? {frag_second: !w.last, frag_udp: first_atomic_udp},
+                frag_first ? {frag_second: !w.last, frag_udp: first_atomic_udp, frag_first_word:w.data},
                 take_h ? {active:h.payload & !(scan_frag & w.last) & !(scan_options & self.opt_ended_frame.get()),
                     icmp:to_i,udp:to_u,left:len,
                     held:Bit::Zero,frag_second:Bit::Zero,opt_count:U::<4>::from(0u8),
