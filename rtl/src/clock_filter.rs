@@ -473,7 +473,7 @@ pub struct ClockFilter {
     pub m_wa: Reg<U<5>>,
     pub q_off: Reg<U<64>>,
     pub q_dly: Reg<U<64>>,
-    pub q_dsp: Reg<U<64>>,
+    pub q_dsp: Reg<U<37>>,
     pub q_t4: Reg<U<64>>,
     pub q_head: Reg<U<3>>,
     pub q_reach: Reg<U<8>>,
@@ -496,8 +496,10 @@ pub struct ClockFilter {
     pub m_off: Mem<U<64>, 32, DefaultClock>,
     #[distributed]
     pub m_dly: Mem<U<64>, 32, DefaultClock>,
+    /// Low 36 bits plus an overflow flag. Ageing only increases dispersion,
+    /// so all values at or above MAXDISP stay ineligible.
     #[distributed]
-    pub m_dsp: Mem<U<64>, 32, DefaultClock>,
+    pub m_dsp: Mem<U<37>, 32, DefaultClock>,
     #[distributed]
     pub m_t4: Mem<U<64>, 32, DefaultClock>,
     /// Aged dispersion of the stage of age j (scratch of the current run).
@@ -610,6 +612,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let previous_reach = mux(reset_peer, U::<8>::from(0u8), self.p_reach.read(ep));
             let rc_n = (previous_reach << 1u32) | insert.zext::<8>();
             let widx = (ep.zext::<5>() << 3u32) | hd_n.zext::<5>();
+            let over = Bit::from(sh.disp >= U::<64>::from(MAXDISP));
+            let packed_disp = over.zext::<1>().concat::<36, 37>(sh.disp.slice::<0, 36>());
             let meta_n = (sh.stratum.zext::<106>() << 98u32)
                 | (sh.leap.zext::<106>() << 96u32)
                 | (sh.ref_id.zext::<106>() << 64u32)
@@ -646,7 +650,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let dsp_j = self.m_dsp.read(sx_j);
             let eff = dsp_j.slice::<0, 36>().zext::<37>()
                 + macc.slice::<32, 36>().zext::<37>();
-            let eff_ok = Bit::from(dsp_j.slice::<36, 28>() == 0)
+            let eff_ok = !dsp_j.bit(36)
                 & Bit::from(macc.slice::<68, 12>() == 0)
                 & !eff.bit(36);
             let eff_stored = mux(eff_ok, eff, U::<37>::from(MAXDISP));
@@ -768,14 +772,6 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let dw = self.m_dly.read(sidx(cp, head, w));
             let cand_w = shr8v(cand, w4).bit(0);
             let um_w = shr8v(um, w4).bit(0);
-            let ek0 = self.m_eff.read(U::<3>::from(0u8)).zext::<64>();
-            let ek1 = self.m_eff.read(U::<3>::from(1u8)).zext::<64>();
-            let ek2 = self.m_eff.read(U::<3>::from(2u8)).zext::<64>();
-            let ek3 = self.m_eff.read(U::<3>::from(3u8)).zext::<64>();
-            let ek4 = self.m_eff.read(U::<3>::from(4u8)).zext::<64>();
-            let ek5 = self.m_eff.read(U::<3>::from(5u8)).zext::<64>();
-            let ek6 = self.m_eff.read(U::<3>::from(6u8)).zext::<64>();
-            let ek7 = self.m_eff.read(U::<3>::from(7u8)).zext::<64>();
             check!(
                 Bit::from(st <= S_OUT),
                 "the sequencer is in one of its 14 states"
@@ -814,7 +810,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 !(run & m_s)
                     | (Bit::from(self.m_off.read(s0) == self.m_soff.get())
                         & Bit::from(self.m_dly.read(s0) == self.m_sdly.get())
-                        & Bit::from(self.m_dsp.read(s0) == self.m_sdsp.get())
+                        & Bit::from(self.m_dsp.read(s0).slice::<0, 36>() == self.m_sdsp.get().slice::<0, 36>())
+                        & Bit::from(self.m_dsp.read(s0).bit(36) == Bit::from(self.m_sdsp.get().slice::<36, 28>() != 0u8))
                         & Bit::from(self.m_t4.read(s0) == self.m_st4.get())),
                 "the sample taken is the stage of age 0"
             );
@@ -870,44 +867,46 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 !(s_agef | (s_mul & !mk)) | (Bit::from(jj <= 7) & rm.bit(0)),
                 "a dispersion is aged only for a stage of age 0..=7 whose reach bit is set"
             );
-            check!(!(ageing & ua.bit(0)) | (reach.bit(0) & Bit::from(ek0 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (0)");
-            check!(!(ageing & ua.bit(1)) | (reach.bit(1) & Bit::from(ek1 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (1)");
-            check!(!(ageing & ua.bit(2)) | (reach.bit(2) & Bit::from(ek2 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (2)");
-            check!(!(ageing & ua.bit(3)) | (reach.bit(3) & Bit::from(ek3 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (3)");
-            check!(!(ageing & ua.bit(4)) | (reach.bit(4) & Bit::from(ek4 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (4)");
-            check!(!(ageing & ua.bit(5)) | (reach.bit(5) & Bit::from(ek5 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (5)");
-            check!(!(ageing & ua.bit(6)) | (reach.bit(6) & Bit::from(ek6 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (6)");
-            check!(!(ageing & ua.bit(7)) | (reach.bit(7) & Bit::from(ek7 < maxd)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (7)");
+            check!(!(ageing & ua.bit(0)) | (reach.bit(0) & !self.m_eff.read(U::<3>::from(0u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (0)");
+            check!(!(ageing & ua.bit(1)) | (reach.bit(1) & !self.m_eff.read(U::<3>::from(1u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (1)");
+            check!(!(ageing & ua.bit(2)) | (reach.bit(2) & !self.m_eff.read(U::<3>::from(2u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (2)");
+            check!(!(ageing & ua.bit(3)) | (reach.bit(3) & !self.m_eff.read(U::<3>::from(3u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (3)");
+            check!(!(ageing & ua.bit(4)) | (reach.bit(4) & !self.m_eff.read(U::<3>::from(4u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (4)");
+            check!(!(ageing & ua.bit(5)) | (reach.bit(5) & !self.m_eff.read(U::<3>::from(5u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (5)");
+            check!(!(ageing & ua.bit(6)) | (reach.bit(6) & !self.m_eff.read(U::<3>::from(6u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (6)");
+            check!(!(ageing & ua.bit(7)) | (reach.bit(7) & !self.m_eff.read(U::<3>::from(7u8)).bit(36)), "ageing pass: a usable stage has its reach bit and an aged dispersion below MAXDISP (7)");
+            // Constant addresses must stay inside the assertions. Standalone
+            // wires would add eight read ports to the synthesized scratch RAM.
             check!(
-                !(post & um.bit(0)) | (reach.bit(0) & Bit::from(ek0 < maxd)),
+                !(post & um.bit(0)) | (reach.bit(0) & !self.m_eff.read(U::<3>::from(0u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (0)"
             );
             check!(
-                !(post & um.bit(1)) | (reach.bit(1) & Bit::from(ek1 < maxd)),
+                !(post & um.bit(1)) | (reach.bit(1) & !self.m_eff.read(U::<3>::from(1u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (1)"
             );
             check!(
-                !(post & um.bit(2)) | (reach.bit(2) & Bit::from(ek2 < maxd)),
+                !(post & um.bit(2)) | (reach.bit(2) & !self.m_eff.read(U::<3>::from(2u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (2)"
             );
             check!(
-                !(post & um.bit(3)) | (reach.bit(3) & Bit::from(ek3 < maxd)),
+                !(post & um.bit(3)) | (reach.bit(3) & !self.m_eff.read(U::<3>::from(3u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (3)"
             );
             check!(
-                !(post & um.bit(4)) | (reach.bit(4) & Bit::from(ek4 < maxd)),
+                !(post & um.bit(4)) | (reach.bit(4) & !self.m_eff.read(U::<3>::from(4u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (4)"
             );
             check!(
-                !(post & um.bit(5)) | (reach.bit(5) & Bit::from(ek5 < maxd)),
+                !(post & um.bit(5)) | (reach.bit(5) & !self.m_eff.read(U::<3>::from(5u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (5)"
             );
             check!(
-                !(post & um.bit(6)) | (reach.bit(6) & Bit::from(ek6 < maxd)),
+                !(post & um.bit(6)) | (reach.bit(6) & !self.m_eff.read(U::<3>::from(6u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (6)"
             );
             check!(
-                !(post & um.bit(7)) | (reach.bit(7) & Bit::from(ek7 < maxd)),
+                !(post & um.bit(7)) | (reach.bit(7) & !self.m_eff.read(U::<3>::from(7u8)).bit(36)),
                 "a usable stage has its reach bit and an aged dispersion below MAXDISP (7)"
             );
             // Ranks: a selection sort over the usable stages.
@@ -1071,7 +1070,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 take ? p_reach.at(ep): rc_n,
                 insert ? m_off.at(widx): sh.offset,
                 insert ? m_dly.at(widx): sh.delay,
-                insert ? m_dsp.at(widx): sh.disp,
+                insert ? m_dsp.at(widx): packed_disp,
                 insert ? m_t4.at(widx): sh.t4,
                 take_s ? p_tnow.at(ep): sh.t4,
                 take_s ? p_meta.at(ep): meta_n,

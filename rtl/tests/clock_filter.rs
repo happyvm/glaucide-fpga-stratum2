@@ -619,6 +619,34 @@ fn rfc5905_s7_3_address_comparison_preserves_all_refid_bits_and_primary_codes() 
 }
 
 #[test]
+fn rejected_dispersion_never_aliases_a_small_value_when_the_window_wraps() {
+    // Every discarded high bit alone must exclude a minimum-delay sample,
+    // even when its low bits would otherwise win the filter.
+    let mut evs = Vec::new();
+    for bit in 36..64 {
+        for peer in 0..4 {
+            let t = T0 + (bit - 36) * SEC;
+            let disp = (1u64 << bit) | (peer as u64);
+            evs.push(Ev::S(Smp::new(peer, 0, 1, disp, t)));
+        }
+    }
+    for peer in 0..4 {
+        evs.push(Ev::S(Smp::new(peer, 0, MS, MAXDISP - 1, T0 + 28 * SEC)));
+    }
+    let got = run(&evs, false, |t| t % 37 == 0);
+    for (i, event) in got.iter().enumerate() {
+        let s = &event.stat;
+        assert_eq!(s.peer as usize, i % 4);
+        assert_eq!(s.valid, i >= 28 * 4, "event {i}");
+        if s.valid {
+            assert_eq!(s.reach, 0xff);
+            assert_eq!(s.delay, MS);
+            assert_eq!(s.disp, ((MAXDISP - 1) >> 1) + tail(1));
+        }
+    }
+}
+
+#[test]
 fn rfc5905_s10_best_sample_expires_at_exact_dispersion_limit_across_the_era() {
     // At one NTP second of age a sample gains exactly 64_425 Q32 units.
     // One timestamp tick earlier the truncated growth is 64_424.
