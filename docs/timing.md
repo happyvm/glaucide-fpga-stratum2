@@ -1,5 +1,63 @@
 # Analyse temporelle et placements-routages FPGA
 
+
+## Image française et charge avec extensions signées, 18 décembre 2026
+
+Le commit `343bee0` a été généré avec les quatre amonts français, les
+1 024 clés de banc et les compteurs UART. Vivado 2026.1 a routé l’Arty A7-100T
+avec les 50 ps d’incertitude de hold, puis le bitstream a été chargé par JTAG.
+
+| Domaine | Marge setup | Marge hold |
+|---|---:|---:|
+| Horodatage, 100 MHz | +1,251 ns | +22 ps |
+| Réseau, 50 MHz | +2,674 ns | +16 ps |
+| Synchronisation, 25 MHz | +15,898 ns | +20 ps |
+| Ensemble du design, traversées incluses | +1,251 ns | +9 ps |
+
+Le design utilise 39 027 LUT (61,56 %), 44 036 bascules, 54,5 tuiles
+BRAM et 4 DSP. Les 72 011 nets sont intégralement routés, sans erreur.
+Le rapport CDC ne relève aucun endpoint analysé dangereux ou inconnu.
+
+La carte a retrouvé la strate 2. Avant et après la charge, les échanges
+classiques et xleave sont validés avec les clés 1 et 1 024, des extensions
+de 16, 20, 24 et 28 octets, des chaînes de champs et des paquets IP de
+1 500 octets. Les tags modifiés, mauvais identifiants, troncatures,
+longueurs incohérentes et MAC limité à l’en-tête sont rejetés dans les
+deux familles. Une requête intacte réussit ensuite.
+
+La campagne charge utilise quatre groupes de taille identique (clair IPv4,
+AES-CMAC IPv4 avec extensions, clair IPv6, AES-CMAC IPv6 avec extensions).
+Le débit est calculé avec FCS, préambule et IFG, soit 145 octets en moyenne
+par trame. Les paquets signés portent un champ de 16, 20, 24 ou 28 octets.
+
+| Clients | Débit réel (Mbit/s) | Requêtes | Réponses | KoD RATE |
+|---:|---:|---:|---:|---:|
+| 1 024 | 4,64 | 4 096 | 4 096 | 0 |
+| 16 384 | 34,76 | 65 536 | 65 536 | 2 806 |
+| 16 384 | 69,42 | 65 536 | 65 536 | 7 833 |
+| 16 384 | 96,91 | 131 072 | 131 072 | 47 875 |
+| 16 384 | 96,82 | 131 072 | 131 072 | 56 493 |
+| 16 384 | 96,81 | 983 040 | 983 040 | 532 002 |
+| 16 384 | 99,14 | 983 040 | 983 040 | 552 931 |
+
+Au total, 2 363 392 requêtes reçoivent une réponse, dont 1 181 696
+réponses authentifiées dont le tag a été vérifié sur l’hôte. Le serveur
+émet 1 163 452 réponses horaires et 1 199 940 KoD RATE. Aucun paquet
+perdu, doublon, tag invalide, réponse désynchronisée ou abandon de
+capture n’a été observé. Les compteurs UART ne signalent aucune erreur
+FCS ni underrun MII. L’essai maximal de 99,14 Mbit/s dure 11,50 s.
+Les extensions à la MTU sont vérifiées par sondages individuels.
+
+Pendant les cinq premiers paliers, les 86 sondages signés xleave qui
+aboutissent à une mesure présentent un écart T3 annoncé/T3 SFD corrigé
+compris entre −5,13 et +15,37 ns. Les échantillons RATE ne produisent
+pas de mesure. Cette observation repose sur le SFD confirmé par xleave.
+
+Journaux locaux : `out/343bee0-arty/` (rapport Vivado, programmation,
+`extensions.log`, `extensions-post-load.log`, `summary.csv`,
+`stages.log`, `stages-long.log`, `uart.log` et `t3-sfd.csv`).
+
+
 ## Extensions authentifiées AES-CMAC côté serveur, 18 décembre 2026
 
 Vivado 2026.1 a routé le même profil Arty A7-100T à quatre amonts que

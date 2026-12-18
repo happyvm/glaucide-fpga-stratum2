@@ -29,12 +29,16 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 
 ## Hypothèses et limites connues
 - **Configuration statique uniquement** (pas de DHCP/BOOTP/DHCPv6), adresse IPv6 globale statique, pas de SLAAC.
-- Le profil mixte accepte des clients sans clé et des clients AES-CMAC avec une table de 1 024 clés. Le serveur prend en charge xleave. NTS, le mode entrelacé client, les modes symétrique et diffusion et la propagation de seconde intercalaire restent hors du profil implémenté.
+- Le profil mixte accepte des clients sans clé et des clients AES-CMAC avec une table de 1 024 clés. Le serveur prend en charge xleave. Le mode entrelacé client est disponible dans le profil Chrony. La seconde intercalaire est implémentée dans le profil scindé et sa mesure physique reste à qualifier. NTS et les modes symétrique et diffusion restent hors du profil implémenté.
 - Les caches ARP et voisins ne vieillissent pas (`flush` possible).
 - Le client du profil scindé utilise le T1 confirmé au SFD TX. Le profil français choisit un port local dans la plage dynamique à la première émission de chaque association et le conserve pour les sondages suivants. Le port distant reste 123.
 - Le client écarte les réponses horaires dont la date de référence est postérieure à T3. La sélection et l’état publié prennent en compte le signe du délai racine.
 - Le chemin natif 32 bits valide les longueurs des champs d’extension. Le client amont avec clé vérifie le tag AES-CMAC sur l’en-tête et les extensions en IPv4 et IPv6. Le serveur mixte vérifie également les extensions signées en IPv4 et IPv6 et émet des réponses de 48 ou 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).
 - Le profil scindé a été placé, routé et chargé en SRAM sur l'Arty A7-100T. Les marges dépendent de l’image, du profil d’instrumentation et des contraintes. Voir [les rapports Vivado](timing.md) et [la mise en service](bringup-debug.md).
+
+## Image actuellement chargée sur l’Arty
+
+Le 18 décembre 2026, le bitstream du commit `343bee0` a été chargé par JTAG avec quatre amonts français et 1 024 clés de banc. La carte fonctionne en strate 2. Les extensions signées en IPv4 et IPv6, y compris les paquets de taille MTU et les échanges xleave, ont été validées avant et après la campagne. Celle-ci totalise 2 363 392 réponses sur autant de requêtes et atteint 99,14 Mbit/s avec 16 384 clients. Les 1 181 696 tags de réponse signée sont valides. [Mesures détaillées](timing.md#image-française-et-charge-avec-extensions-signées-18-décembre-2026)
 
 ## Image avec validation des extensions et ports amont dynamiques
 
