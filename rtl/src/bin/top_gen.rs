@@ -20,6 +20,7 @@
 //! `--cmac-server-keys=<file>` enables mixed plain and AES128-authenticated serving.
 //! Split-clock builds use the local two-entry Arty channel. Pass
 //! `--stock-channels` to emit the original TxHDL implementation for comparison.
+//! `--full-metadata` keeps the Arty channel but disables packet compression.
 use ntp_fpga::config::{Board, BoardAconet, BoardChrony, BoardFrance, ConfigSet, ServerCmac};
 use ntp_fpga::ntp_server32::CMAC_CLIENTS;
 use ntp_fpga::top::{
@@ -32,6 +33,8 @@ use std::path::PathBuf;
 mod board_reset;
 #[path = "top_gen/channel.rs"]
 mod channel;
+#[path = "top_gen/metadata.rs"]
+mod metadata;
 
 fn client_keys(contents: &str) -> Result<[u128; CMAC_CLIENTS], String> {
     let mut keys = [0; CMAC_CLIENTS];
@@ -129,6 +132,24 @@ fn split_top<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>) -> String {
     fix_rst_clash(&v)
 }
 
+#[derive(Clone, Copy)]
+enum Channels {
+    Stock,
+    Full,
+    Compact,
+}
+
+fn split_board<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>, mode: Channels) -> String {
+    let mut rtl = board_reset::split_clock_resets(&split_top::<C>(keys));
+    if !matches!(mode, Channels::Stock) {
+        channel::use_arty_channel(&mut rtl);
+    }
+    if matches!(mode, Channels::Compact) {
+        metadata::compact::<C>(&mut rtl);
+    }
+    rtl
+}
+
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -136,7 +157,13 @@ fn main() {
     let transport32 = args.iter().any(|a| a == "--transport32");
     let udp32 = args.iter().any(|a| a == "--udp32");
     let split = args.iter().any(|a| a == "--split-clocks");
-    let stock_channels = args.iter().any(|a| a == "--stock-channels");
+    let channels = if args.iter().any(|a| a == "--stock-channels") {
+        Channels::Stock
+    } else if args.iter().any(|a| a == "--full-metadata") {
+        Channels::Full
+    } else {
+        Channels::Compact
+    };
     let native32 = args.iter().any(|a| a == "--native32");
     let france = args.iter().any(|a| a == "--fr-upstream");
     let aconet = args.iter().any(|a| a == "--aconet-upstream");
@@ -185,13 +212,13 @@ fn main() {
             client_keys(&contents).unwrap_or_else(|err| panic!("{err}"))
         });
         if france {
-            split_top::<BoardFrance>(keys.as_ref())
+            split_board::<BoardFrance>(keys.as_ref(), channels)
         } else if cmac {
-            split_top::<BoardChrony>(keys.as_ref())
+            split_board::<BoardChrony>(keys.as_ref(), channels)
         } else if aconet {
-            split_top::<BoardAconet>(keys.as_ref())
+            split_board::<BoardAconet>(keys.as_ref(), channels)
         } else {
-            split_top::<Board>(keys.as_ref())
+            split_board::<Board>(keys.as_ref(), channels)
         }
     } else if native32 {
         fix_rst_clash(&ArtyBoardNative32::verilog("arty_top"))
@@ -204,10 +231,7 @@ fn main() {
     } else {
         fix_rst_clash(&ArtyBoard::verilog("arty_top"))
     };
-    let mut v = board_reset::split_clock_resets(&v);
-    if split && !stock_channels {
-        channel::use_arty_channel(&mut v);
-    }
+    let v = if split { v } else { board_reset::split_clock_resets(&v) };
     std::fs::write(out.join("arty_top.v"), &v).expect("write arty_top.v");
     let wrapper_name = if split {
         "rtl/hdl/arty_top_board_split32.v"
