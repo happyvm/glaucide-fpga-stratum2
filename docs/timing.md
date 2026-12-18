@@ -1,5 +1,111 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Checksum IPv4 et cookie TX, 18 décembre 2026
+
+Comparaison de `d39bc6d` et `d2dbbb2` sur Arty A7-100T avec Vivado
+2026.1. Le profil conserve les quatre amonts français, les 1 024 clés
+de banc du serveur, les 59 mots UART et la distribution du reset par
+région. Toutes les marges de hold incluent déjà les **50 ps
+d’incertitude supplémentaire** sur les trois horloges du MMCM.
+
+### Chemins visés
+
+Le [rapport ciblé](../tools/vivado/README.md#checksum-ipv4-et-cookie-tx)
+compare les mêmes familles de registres après routage. Chaque ligne
+donne le pire chemin de sa famille.
+
+| Chemin | Niveaux logiques avant → après | Délai des données avant → après | Setup avant | Setup après |
+|---|---:|---:|---:|---:|
+| En-tête IPv4 vers métadonnées, 50 MHz | 16 → 9 | 17,902 → 12,188 ns | +1,756 ns | +7,481 ns |
+| Entrées du cookie TX, 100 MHz | 10 → 2 | 7,781 → 5,208 ns | +1,826 ns | +4,408 ns |
+| Sorties du pointeur d’écriture TX, 100 MHz | 10 → 7 | 7,781 → 6,724 ns | +1,826 ns | +2,877 ns |
+
+Sur ces mêmes familles, la marge minimale de hold passe de 1 014 à
+927 ps pour IPv4, de 207 à 341 ps pour le cookie et de 199 à 150 ps
+pour le pointeur d’écriture.
+
+- En IPv4, le registre de fin des options sélectionne la somme complète
+  en parallèle des contrôles de longueur et d’adresse. Les 30 mots de
+  16 bits d’un en-tête maximal tiennent dans un accumulateur de 21 bits.
+  Le verdict de réception teste les deux moitiés complémentaires ou le
+  cas `0xffffffff` sans addition finale.
+- En TX, chaque mot valide écrit directement son champ de 16, 32 ou
+  16 bits. Un mot bloqué peut réécrire le même champ. Seul un mot accepté
+  avance la position. La validation de la trame publie le cookie complet.
+  Les deux files détectent la saturation par comparaison des adresses et
+  des bits de tour. Le chemin direct de `wptr` vers les 64 bascules du
+  cookie disparaît. Le pire chemin issu de `wptr` aboutit à `reply_slot`.
+
+### Marges et occupation de la carte
+
+| Domaine complet | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,826 ns | +2,070 ns | +32 ps | +21 ps |
+| Réseau, 50 MHz | +1,756 ns | +3,221 ns | +11 ps | +25 ps |
+| Synchronisation, 25 MHz | +16,350 ns | +17,795 ns | +37 ps | +26 ps |
+| Ensemble, traversées incluses | +1,756 ns | +2,070 ns | +8 ps | +5 ps |
+
+Le setup global est limité par la séquence de démarrage de `u_reset`
+vers une copie de `startup_hold`. À 50 MHz, le chemin limitant va de
+`server/t3p` au diagnostic `debug_uart/events_q`. Le minimum de hold
+se situe entre `stamp_tx_cross` à 100 MHz et `net_st_chan` à 50 MHz.
+La marge résiduelle de 5 ps justifie de refaire cette mesure à chaque
+nouveau placement.
+
+Un second placement avec `place_design -directive Explore` sur la même
+synthèse donne les mêmes minima globaux et la même occupation. Il atteint
++3,180 ns à 50 MHz et +17,914 ns à 25 MHz. Le placement standard est
+conservé pour sa marge réseau supérieure de 41 ps. Les deux essais
+utilisent `phys_opt_design -directive Explore`.
+
+| Ressource après routage | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT de `ipv4_rx` | 819 | 678 | −141 |
+| LUT de `tx_path/store` | 396 | 392 | −4 |
+| LUT du circuit complet | 40 241 | 41 171 | +930 |
+| Bascules | 44 567 | 44 596 | +29 |
+| Slices occupées | 14 779 | 15 036 | +257 |
+| BRAM / DSP | 54 / 4 | 54 / 4 | 0 / 0 |
+
+Les deux blocs économisent 145 LUT. La hausse sur le reste du circuit
+porte l’occupation à 64,94 % des LUT et 94,86 % des slices. Les rapports
+hiérarchiques montrent notamment des variations dans les canaux TxHDL.
+Le gain retenu porte sur la marge temporelle.
+
+### Contrôles et reproduction
+
+Les 73 627 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Les 2 671 points du rapport CDC sont classés
+sûrs. Les neuf avertissements DRC connus subsistent, un pour la tension
+de configuration et huit pour les registres des DSP. Les deux
+bitstreams sont produits localement. La carte reste sur l’image
+précédente.
+
+Les 1 106 tests Rust et les 183 tests Python passent. Les
+[preuves Yosys](formal-report.md#checksum-ipv4-et-cookie-tx-18-décembre-2026)
+portent sur le verdict de checksum et le cookie TX. Les trois rafales
+simulées à 1 Gbit/s donnent 12 288 réponses sur 12 288. Les 38 mesures
+de débit et d’horodatage sont identiques à la référence. Sous rafale
+ICMP, le T3 entrelacé reste entre +4,89 et +5,12 ns du SFD confirmé en
+IPv4 et IPv6, avec et sans CMAC. Le banc de capacité obtient 4 096
+réponses en deux passages de 1 024 clients classiques et 1 024 signés.
+
+Pour reproduire le placement standard avec le fichier local de clés de
+banc, depuis la racine du dépôt, exécuter les commandes suivantes.
+
+```sh
+cargo run --release -p ntp_fpga --bin top_gen -- out/opt-ip-cookie/rtl \
+  --with-client --native32 --split-clocks --fr-upstream \
+  --cmac-server-keys=out/cmac_server/bench.keys
+vivado -mode batch -source tools/vivado/bringup_debug.tcl \
+  -tclargs out/opt-ip-cookie/rtl out/opt-ip-cookie/vivado --load-test
+vivado -mode batch -source tools/vivado/report_ipv4_tx.tcl \
+  -tclargs out/opt-ip-cookie/vivado/post_route.dcp out/opt-ip-cookie/vivado/reports
+```
+
+Le Verilog généré, les points de contrôle et `arty_ntp_load.bit`
+contiennent les clés du banc et restent locaux.
+
 ## Distribution du reset, 18 décembre 2026
 
 Comparaison de `8b3ed0c` et `622bd21` sur Arty A7-100T sous Vivado

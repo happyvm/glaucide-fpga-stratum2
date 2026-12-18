@@ -17,6 +17,25 @@ Il produit la synthèse, les points de contrôle de l’implémentation, le bits
 Pour comparer les ressources de profils différents, utiliser le rapport post-routage du profil
 correspondant dans [le suivi de timing](../../docs/timing.md).
 
+## Checksum IPv4 et cookie TX
+
+Sur un profil à horloges séparées avec horodatage TX, le script suivant
+relit le point de contrôle routé sans modifier les contraintes.
+
+```sh
+vivado -mode batch -source tools/vivado/report_ipv4_tx.tcl \
+  -tclargs out/opt-ip-cookie/vivado/post_route.dcp out/opt-ip-cookie/vivado/reports
+```
+
+Les rapports `ipv4.rpt`, `cookie.rpt` et `wptr.rpt` couvrent respectivement
+les chemins de l’en-tête IPv4 vers les métadonnées, les entrées des
+registres du cookie et les sorties du pointeur d’écriture TX. Chaque
+rapport distingue les trois pires chemins de setup et les trois pires
+chemins de hold. Le journal indique aussi si un chemin direct subsiste
+entre le pointeur et le cookie.
+Le script reconnaît les deux organisations du registre de 64 bits pour
+comparer des versions dont le chemin critique global a changé.
+
 ## Distribution du reset
 
 Les quatre flux de synthèse de la carte chargent

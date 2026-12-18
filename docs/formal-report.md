@@ -1,5 +1,37 @@
 # Suivi des preuves formelles
 
+## Checksum IPv4 et cookie TX, 18 décembre 2026
+
+Les deux preuves suivantes passent avec Yosys 0.71+243. Le second
+test utilise le Verilog du profil natif 32 bits à horloges séparées.
+
+```sh
+cargo build --release -p ntp_fpga --bin formal_gen
+target/release/formal_gen csum16_equiv > out/csum16_equiv.v
+yosys -p 'read_verilog -formal out/csum16_equiv.v; prep -top csum16_equiv; async2sync; chformal -lower; sat -seq 2 -set rst 0 -prove-asserts -verify -show-inputs'
+bash tools/formal/tx_cookie.sh out/opt-ip-cookie/rtl/arty_top.v
+```
+
+- **Checksum de réception.** Les deux entrées libres de 16 bits forment
+  les 32 bits de l’accumulateur. Le verdict par comparaison est équivalent
+  à deux replis des retenues suivis de la comparaison à `0xffff`, y
+  compris pour `0x00000000` et `0xffffffff`. Cette propriété couvre
+  l’arithmétique. Les tests de trames vérifient les mots qui entrent dans
+  la somme et la sélection du résultat avec et sans options IPv4.
+- **Cookie TX.** Le [banc d’induction](../tools/formal/tx_cookie.sh)
+  compare les trois champs de 16, 32 et 16 bits à un registre à décalage
+  qui ne change que sur les mots acceptés. À chaque position, la preuve
+  porte sur les champs déjà reçus, puis sur les 64 bits publiés lors de
+  la validation d’une trame NTP. Les quatre pointeurs sont libres afin
+  de couvrir les blocages et le retour à zéro des deux files. Le banc
+  vérifie aussi l’équivalence entre le test des bits de tour et la
+  soustraction des pointeurs. La traversée d’horloge et l’ordre des
+  confirmations sur le fil sont testés en simulation.
+
+Deux modifications volontaires sur des copies du Verilog ont donné
+un contre-exemple chacune. La première change la constante du cas
+`0xffffffff`. La seconde capture le mauvais demi-mot au début du cookie.
+
 ## Dispersion et sondage du client, 18 décembre 2026
 
 Le [banc Yosys](../tools/formal/filter_client.sh) isole deux calculs du

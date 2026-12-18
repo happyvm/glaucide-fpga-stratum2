@@ -6,7 +6,7 @@ Les tests Rust dont le nom commence par `rfc<numéro>_s<section>_` ou `rfc<numé
 
 ## Relancer les contrôles
 
-La commande depuis la racine du dépôt sélectionne les 261 cas actifs NTP, CMAC, RefID et transport associé. Les trois tests RFC 1071 s’exécutent dans le banc `csum` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
+La commande depuis la racine du dépôt sélectionne les 274 cas actifs NTP, CMAC, RefID et transport associé. Les quatre tests RFC 1071 s’exécutent dans les bancs `csum` et `ipv4_native32` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
 
 ```sh
 cargo test --release -p ntp_fpga --test clock_filter --test client_sync --test ntp_client --test ntp_server --test ntp_server_native32 --test selection --test servo --test sync_state --test top_split32 --no-fail-fast -- rfc
@@ -23,7 +23,7 @@ cargo test --release -p ntp_fpga --test selection -- rfc5905_s11_2_1_
 cargo test --release -p ntp_fpga --test selection -- rfc_selection::
 cargo test --release -p ntp_fpga --test servo -- rfc_discipline::
 cargo test --release -p ntp_fpga --test ntp_client --test client_sync -- first_order_differences wire_metadata_is_independent ipv6_refid_uses_all single_block_md5
-cargo test --release -p ntp_fpga --test csum -- rfc1071
+cargo test --release -p ntp_fpga --test csum --test ipv4_native32 -- rfc1071
 cargo test --release -p ntp_fpga --test ntp_client --test top_split32 -- every_nonempty_short all_address_and_source_port empty_payload_and_wrong_destination_port upstream_distinguishes_absent
 cargo test --release -p ntp_fpga --test clock_filter -- rfc_filter_matrix::
 cargo test --release -p ntp_fpga --test ntp_client -- every_four_poll_outcome disabled_association_forgets
@@ -50,6 +50,8 @@ python3 -m unittest discover tools/golden/ntpclient
 ## Somme de contrôle Internet
 
 Le [banc Rust](../rtl/tests/csum.rs) vérifie que les sommes partielles se recomposent après chacune des 1 768 positions de coupure testées, en réalignant les octets lorsque la coupure est impaire. Un second test vérifie l’effet de l’inversion des octets, avec remplissage à zéro de la dernière paire si nécessaire. Les jeux couvrent des octets nuls, des retenues répétées et des longueurs proches de la MTU. [RFC 1071 §2](https://www.rfc-editor.org/rfc/rfc1071.html#section-2)
+
+Le [banc IPv4 natif](../rtl/tests/ipv4_native32.rs) alterne les longueurs d’en-tête de 20 à 60 octets et vérifie le rejet d’une erreur dans le checksum ou dans chaque mot d’options. Il contrôle ensuite le contenu et l’horodatage des trames UDP et ICMP valides, y compris quand les sorties se bloquent.
 
 ## Vérifications dépendant des fonctions à venir
 
@@ -88,7 +90,7 @@ avec un tag vérifié sur la réponse.
 
 ## Périmètre des RFC
 
-L’inventaire contient 274 tests Rust nommés par RFC, tous actifs. La commande principale sélectionne 271 tests actifs. Le banc `csum` contient les trois autres tests actifs. Un test paramétré compte une fois, même lorsqu’il exécute plusieurs milliers d’échanges.
+L’inventaire contient 278 noms de tests Rust distincts par RFC, tous actifs. La commande principale en sélectionne 274. Les bancs `csum` et `ipv4_native32` ajoutent respectivement trois tests et un test. Un test paramétré ou commun à `top_native32` et `top_split32` compte une fois.
 
 | RFC | Tests nommés |
 |---|---:|
@@ -96,7 +98,7 @@ L’inventaire contient 274 tests Rust nommés par RFC, tous actifs. La commande
 | 791 | 2 |
 | 826 | 1 |
 | 894 | 1 |
-| 1071 | 3 |
+| 1071 | 4 |
 | 1122 | 2 |
 | 1305 | 2 |
 | 1321 | 2 |
@@ -124,7 +126,7 @@ L’inventaire contient 274 tests Rust nommés par RFC, tous actifs. La commande
 | 8633 | 17 |
 | 9109 | 8 |
 | 9748 | 3 |
-| 9769 | 28 |
+| 9769 | 31 |
 
 | RFC | Fonctions exercées en Rust | Fonctions ou exigences hors du profil actuel |
 |---|---|---|

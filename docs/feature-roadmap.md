@@ -22,7 +22,7 @@ Le chemin natif accepte les datagrammes UDP IPv6 atomiques indépendamment des a
 
 ## Combien de tests RFC restent utiles
 
-L’inventaire contient **274 tests Rust nommés sur 33 RFC, tous actifs**. Les tests couvrent les champs NTP, la cadence, les KoD, le filtrage, le passage d’ère, les checksums, les clés AES-CMAC et le mode entrelacé serveur. Réutiliser les matrices et les bancs existants avant de créer un nouveau test nommé. [Matrice RFC](ntp-rfc-tests.md)
+L’inventaire contient **278 tests Rust nommés sur 33 RFC, tous actifs**. Les tests couvrent les champs NTP, la cadence, les KoD, le filtrage, le passage d’ère, les checksums, les clés AES-CMAC et le mode entrelacé serveur. Réutiliser les matrices et les bancs existants avant de créer un nouveau test nommé. [Matrice RFC](ntp-rfc-tests.md)
 
 **Le scénario ICMPv6 Port Unreachable est actif dans les deux cœurs natifs.**
 Les tests vérifient la citation jusqu’à la MTU minimale, les fragments atomiques,
