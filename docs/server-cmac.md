@@ -37,7 +37,17 @@ Dans la simulation MII à 100 Mbit/s sans trafic concurrent, le surcoût entre l
 
 Le serveur compense le coût déterministe de signature dans T3. L’erreur absolue de T3 signé par rapport au SFD émis reste au plus à **31 ns** sur les deux paires de phases testées par famille. Les mesures sont prises à l’interface MII. Sous charge, l’attente derrière une autre trame reste possible.
 
-Le banc suivant génère un serveur avec deux clés publiques de test. Icarus Verilog simule les requêtes. OpenSSL calcule les signatures indépendamment du code Rust. Le banc vérifie le rejet d’une signature invalide, les identifiants 1 et 1 024 et le nombre de cycles AES. Il rejoue la même séquence pendant puis après la purge des 2 048 entrées du cache au reset. La dernière réponse reste classique pendant la purge. Une fois le cache initialisé, elle réutilise le SFD confirmé du premier échange valide avec `xleave`.
+Le banc suivant génère un serveur avec deux clés publiques de test.
+Icarus Verilog simule les requêtes et OpenSSL calcule les signatures
+indépendamment du code Rust. Le banc vérifie le rejet d’une signature
+invalide, les identifiants 1 et 1 024 et le nombre de cycles AES.
+Il rejoue les quatre premières requêtes pendant puis après la purge des
+2 048 ensembles. Seul le cache initialisé permet de réutiliser le SFD
+confirmé du premier échange valide. La suite alterne IPv4 et IPv6 avec
+les mêmes 128 bits d’adresse, puis redémarre le serveur. La clé 1 024
+vise le dernier ensemble au premier cycle de décision après la purge.
+Cette réponse doit rester classique et la suivante doit pouvoir utiliser
+le nouveau SFD.
 
 ```sh
 cargo build --release -p ntp_fpga --bin top_gen
@@ -102,6 +112,20 @@ famille IP, le mode d’authentification et l’identifiant de clé. Au-delà
 de deux requêtes concurrentes dans le même ensemble, un échange peut
 revenir au mode classique. Une clé partagée et les clients derrière une
 même adresse publique peuvent provoquer ce cas.
+
+L’adresse en BRAM code la partition sur un bit et l’index sur dix bits.
+Dans la partition signée, l’index vaut l’identifiant de clé moins un.
+Chaque entrée conserve 66 bits de contexte (validité, famille IP, T2)
+et les 128 bits de l’adresse. Le serveur compare les deux entrées
+pendant la fin de la réception ou la vérification CMAC. Il vérifie encore
+la validité et la confirmation TX au moment de décider. Une confirmation
+arrivée après cette décision peut servir au sondage suivant si la réponse
+attend encore son transfert et si la paire a pu être conservée.
+
+La purge invalide les contextes et met les SFD à zéro. Elle ne constitue
+pas un effacement intégral des données en mémoire. Le serveur ignore
+la dernière lecture simultanée à la purge, qui peut encore présenter
+les données antérieures au reset.
 
 Sur le banc IPv4 initial, chaque client envoie une requête classique
 puis une requête entrelacée avec le T2 reçu. Les clients reviennent

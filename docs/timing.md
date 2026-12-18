@@ -1,5 +1,101 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Cache xleave du serveur, 18 décembre 2026
+
+Comparaison de `19c4b24` et `c8fda46` sur Arty A7-100T
+(`xc7a100tcsg324-1`), sous Vivado 2026.1. Les deux routages utilisent
+les quatre amonts français, les 1 024 clés de banc côté serveur, le
+diagnostic UART `--load-test` et 50 ps d’incertitude supplémentaire en
+hold sur les trois horloges du MMCM.
+
+### Ressources du cache et du système
+
+| Ressource après routage | Avant | Après | Écart |
+|---|---:|---:|---:|
+| LUT du serveur | 4 461 | 4 409 | −52 |
+| Bascules du serveur | 2 816 | 2 809 | −7 |
+| BRAM du serveur, équivalents de 36 Kib | 51 | 50 | −1 |
+| LUT totales | 40 305 | 40 262 (63,50 %) | −43 |
+| Bascules totales | 44 557 | 44 542 (35,13 %) | −15 |
+| Slices occupées | 14 874 | 14 694 (92,71 %) | −180 |
+| BRAM totales, équivalents de 36 Kib | 55 | 54 | −1 |
+| DSP | 4 | 4 | 0 |
+
+L’adresse de l’ensemble code déjà la partition et, pour une requête
+signée, la clé. Avec un bit de validité explicite, les deux mémoires de
+contexte passent chacune de 2 048 × 76 à 2 048 × 66 bits. Vivado utilise
+quatre RAMB36 par mémoire et libère deux RAMB18 au total. Le
+[cache à deux entrées par ensemble](server-cmac.md#mode-entrelacé-xleave)
+garde sa capacité et compare les 128 bits d’adresse, la famille IP et le
+cookie de 64 bits. Le nombre de slices dépend aussi du regroupement
+physique des cellules dans le reste du circuit.
+
+### Marges après routage du cache
+
+| Domaine | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,065 ns | +1,071 ns | +53 ps | +26 ps |
+| Réseau, 50 MHz | +1,833 ns | +3,027 ns | +17 ps | +25 ps |
+| Synchronisation, 25 MHz | +16,467 ns | +19,490 ns | +29 ps | +33 ps |
+| Ensemble, traversées incluses | +0,982 ns | +1,071 ns | +15 ps | +5 ps |
+
+La comparaison des deux identités est enregistrée avant la décision.
+La confirmation TX reste prise en compte jusqu’à la dernière lecture.
+Le pire chemin issu des BRAM d’adresses passe de 21 à 12 niveaux
+logiques, avec un délai de données de 11,429 ns contre 17,420 ns.
+
+| Origine des chemins vers le réseau à 50 MHz | Setup avant | Setup après |
+|---|---:|---:|
+| BRAM des adresses IP | +1,833 ns | +8,496 ns |
+| Toutes les BRAM xleave | +1,833 ns | +4,507 ns |
+| Tous les éléments séquentiels du serveur nommés `xl_*` | +1,833 ns | +3,954 ns |
+
+Ces trois mesures proviennent des deux checkpoints `post_route.dcp`.
+Pour les reproduire, ouvrir chaque checkpoint et exécuter ce bloc Tcl.
+
+```tcl
+foreach pattern {
+    {NAME =~ */server/xl*peer_reg* && REF_NAME =~ RAMB*}
+    {NAME =~ */server/xl_* && REF_NAME =~ RAMB*}
+    {NAME =~ */server/xl_* && IS_SEQUENTIAL}
+} {
+    report_timing -from [get_cells -hierarchical -filter $pattern] \
+        -to [get_clocks clkout2_net] -max_paths 3 -delay_type max
+}
+```
+
+Le chemin limitant à 50 MHz relie maintenant une réplique de
+`reset_net_q` à l’entrée d’activation de `open6m_chan`. Le hold global
+minimal se trouve sur la lecture de la file d’échantillons du réseau
+vers la synchronisation (50 → 25 MHz). La marge résiduelle de **5 ps**
+après les 50 ps imposées mérite une vérification à chaque nouveau routage.
+
+Vivado a routé les 73 644 connexions sans erreur. Aucune extrémité
+interne sans contrainte, aucune violation de timing. Les 2 655 extrémités
+du rapport CDC sont classées sûres. Les neuf avertissements DRC restent
+identiques à la référence (un CFGBVS-1 et huit sur les registres DSP).
+
+### Vérifications du serveur
+
+- 1 103 tests Rust réussis, y compris les tests habituellement ignorés,
+  et 183 tests Python réussis. Les nouvelles régressions vérifient les
+  confirmations tardives et la consommation unique des deux entrées
+  quand la sortie est bloquée.
+- Le banc Icarus et OpenSSL vérifie les changements de clé et de famille
+  ainsi que le premier cycle après la purge de la dernière adresse.
+  Les 28 cas ICMPv6, les 473 scénarios de sélection et la preuve par
+  induction sur ses métadonnées passent également.
+- Les huit essais de charge reproduisent les 38 mesures de référence.
+  Les trois trains gigabit simulés rendent 12 288 réponses sur 12 288.
+  Sous rafale ICMP, l’écart T3–SFD en xleave reste compris entre +4,89
+  et +5,12 ns en IPv4 et IPv6, avec et sans CMAC.
+- À 100 Mbit/s simulés, le test avec `NTP_XLEAVE_CLIENTS=1024` rend
+  4 096 réponses, dont 2 048 entrelacées au second passage.
+
+Les rapports locaux sont dans `out/opt-xleave/vivado/reports/`.
+Le bitstream `out/opt-xleave/vivado/arty_ntp_load.bit` contient les clés
+de banc et reste local. Cette version n’a pas été chargée sur la carte.
+
 ## UART, filtre et client NTP, 18 décembre 2026
 
 Comparaison entre `cf6bf2e` et le RTL `4140993` sous Vivado 2026.1
