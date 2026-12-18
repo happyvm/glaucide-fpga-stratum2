@@ -1,5 +1,112 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Canaux Arty, 18 décembre 2026
+
+Avec `54b3998`, le circuit complet libère **7 446 LUT et 938 slices**
+par rapport à `56fa9ba`. La comparaison porte sur l’Arty A7-100T sous
+Vivado 2026.1 avec les quatre amonts français, les 1 024 clés de banc
+du serveur et les 59 mots UART. Les deux nouveaux essais reprennent
+le placement standard, `phys_opt_design -directive Explore` et les
+**50 ps d’incertitude supplémentaire en hold**. La génération avec
+`--stock-channels` reproduit à l’octet près le Verilog de référence.
+
+### Choix du canal
+
+Le [générateur du projet](../rtl/src/bin/top_gen/channel.rs) reconnaît
+la définition du canal enregistré émise par TxHDL et lui substitue une
+[réalisation locale](../rtl/hdl/arty_channel.v) uniquement sur les
+profils à horloges séparées. La dépendance reste à `cacb2413`.
+
+Le canal garde deux places et peut transférer un mot par cycle. Lorsque
+le mot de tête est bloqué, il reste stable. Une fois la file pleine,
+`tx_ready` reste bas jusqu’au cycle suivant la lecture. Le registre de
+tête utilise son entrée de remise à zéro synchrone pour présenter zéro
+à vide. Cela supprime le masque de sortie sur chaque bit. La deuxième
+place peut charger les données proposées tant qu’elle est libre.
+Son bit de validité empêche d’exposer une donnée non acceptée.
+
+| Réalisation | LUT du circuit | Bascules | Slices | Setup global | Hold global |
+|---|---:|---:|---:|---:|---:|
+| TxHDL d’origine | 41 171 | 44 596 | 15 036 | +2,070 ns | +5 ps |
+| Deux banques alternées | 38 009 | 45 817 | 14 886 | +2,412 ns | +5 ps |
+| **Tête avec remise à zéro synchrone** | **33 725** | **44 466** | **14 098** | **+2,113 ns** | **+9 ps** |
+
+L’essai à deux banques alterne les écritures et sélectionne le mot
+à lire en sortie. Il donne le meilleur setup global. Le canal retenu
+libère 788 slices supplémentaires par rapport à cet essai, avec une
+meilleure marge de hold. Il occupe **53,19 % des LUT et 88,95 % des
+slices** du FPGA, contre 64,94 % et 94,86 % à l’origine. Le nombre de
+slices libres passe de 814 à 1 752. Le circuit utilise toujours 54 BRAM
+et 4 DSP.
+
+### Emplacements physiques des canaux
+
+Le [rapport de placement](../tools/vivado/README.md#occupation-des-canaux)
+compte 126 instances avec primitives placées sur les 134 instances RTL
+dans les trois versions. Un emplacement n’est compté qu’une fois, même
+s’il sert à plusieurs canaux.
+
+| Occupation des canaux | TxHDL | Deux banques | Tête avec remise à zéro |
+|---|---:|---:|---:|
+| LUT physiques | 17 630 | 15 178 | 9 095 |
+| Bascules | 23 199 | 24 453 | 23 079 |
+| Slices contenant des canaux | 8 315 | 8 798 | 6 567 |
+| Dont réservées aux canaux | 5 638 | 5 355 | 4 337 |
+| Dont partagées avec d’autres blocs | 2 677 | 3 443 | 2 230 |
+
+Les canaux utilisent 48,4 % de LUT et 21,0 % de slices en moins.
+Le gain sur le circuit complet tient compte des ressources partagées
+et du nouveau placement des autres blocs.
+
+### Timing après routage
+
+| Domaine complet | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +2,070 ns | +2,750 ns | +21 ps | +30 ps |
+| Réseau, 50 MHz | +3,221 ns | +2,113 ns | +25 ps | +9 ps |
+| Synchronisation, 25 MHz | +17,795 ns | +17,278 ns | +26 ps | +22 ps |
+| Ensemble, traversées incluses | +2,070 ns | +2,113 ns | +5 ps | +9 ps |
+
+À 100 MHz, le chemin de setup le plus long relie le pointeur de lecture
+TX à la remise à zéro de `fast_words_chan/head`. À 50 MHz, le chemin
+du calcul de T3 vers `debug_uart/events_q` perd 1,108 ns de marge et
+limite désormais le circuit. Le minimum de hold relie `tail` à `head`
+dans `n6p_chan`. Les marges de setup des chemins IPv4, cookie TX et
+pointeur d’écriture restent respectivement à +7,078 ns, +5,473 ns et
++3,005 ns. Le chemin direct de `wptr` vers le cookie reste absent.
+
+Les 69 062 nets routables sont routés sans erreur. Aucun point interne
+n’est sans contrainte. Le rapport CDC classe les 2 673 points comme
+sûrs. Les neuf avertissements DRC connus sur la tension de configuration
+et les registres des DSP subsistent. Les bitstreams restent locaux et
+la carte conserve son image précédente.
+
+### Vérification
+
+Les 1 111 tests Rust passent sans échec ni test ignoré, ainsi que les
+183 tests Python. Les cinq nouveaux tests Rust portent sur la
+substitution dans le générateur et les contrôles de la définition
+TxHDL d’origine.
+
+Les [preuves et le banc MII](formal-report.md#canaux-arty-à-deux-entrées)
+comparent les réalisations matérielles. Les 28 largeurs de canal
+passent par induction. Sur les deux circuits simulés, les quatre réponses
+NTP classiques et signées en IPv4 et IPv6 produisent 1 120 demi-octets
+identiques aux mêmes cycles de transmission.
+
+Les trois rafales à 1 Gbit/s dans le modèle Rust donnent 12 288 réponses
+sur 12 288. Le test xleave avec 1 024 clients classiques et 1 024 clients
+signés obtient 4 096 réponses en deux passages. Les 38 mesures de débit
+et d’horodatage de la simulation Rust sont identiques à la référence.
+Ces tests utilisent le modèle de canal TxHDL. La preuve d’équivalence
+et la comparaison MII portent directement sur le Verilog de la carte.
+
+Pour reproduire la construction, reprendre les commandes de la section
+suivante en remplaçant `out/opt-ip-cookie` par `out/opt-chan-clear`,
+puis lancer le [comptage des canaux](../tools/vivado/README.md#occupation-des-canaux).
+Utiliser un autre dossier et ajouter `--stock-channels` à `top_gen`
+pour la référence.
+
 ## Checksum IPv4 et cookie TX, 18 décembre 2026
 
 Comparaison de `d39bc6d` et `d2dbbb2` sur Arty A7-100T avec Vivado

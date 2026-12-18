@@ -151,6 +151,13 @@ et le découplage.
 | R10 | `server.rl` utilise déjà quatre BRAM36, `tx_path.store.mem` une. | Conserver ces inférences. Une file de deux mots de 400 bits demande de nombreux ports en parallèle. Préférer une réduction de largeur ou une sérialisation justifiée par la cadence à une conversion systématique en BRAM. |
 | R11 | Registres larges de données, reset et validation partagés. | Examiner les groupes de signaux de commande après placement. Éviter les remises à zéro de données inobservables si un bit valide suffit. Prouver l'absence de fuite de données anciennes ou indéfinies après reset, trame invalide et abandon. |
 
+**Suivi R3 et R11, 18 décembre 2026.** Le [canal Arty à deux entrées](timing.md#canaux-arty-18-décembre-2026)
+réduit de 48,4 % les LUT des canaux et de 21,0 % les slices qui les
+hébergent. Seule la tête doit revenir à zéro à vide. Le bit de validité
+protège le mot de réserve. Le débit, la profondeur et le comportement
+face aux blocages restent identiques par [preuve d’équivalence](formal-report.md#canaux-arty-à-deux-entrées).
+Une réduction de la profondeur ou de la largeur reste une piste distincte.
+
 ## Priorité 3 — Débit, latence et évolution gigabit
 
 À 50 MHz, 32 bits par cycle offrent un plafond brut de **1,6 Gbit/s** par

@@ -1,5 +1,33 @@
 # Suivi des preuves formelles
 
+## Canaux Arty à deux entrées
+
+Le [banc Yosys](../tools/formal/arty_channel.sh) extrait le canal du
+Verilog de la carte et relève les largeurs de toutes ses instances.
+Pour chacune, il compare par induction le canal optimisé à la
+[référence TxHDL](../rtl/hdl/tests/txhdl_channel_ref.v) que le générateur
+vérifie avant substitution. Les entrées `rst`, `tx_valid`, `rx_ready`
+et `tx_data` sont libres à chaque cycle. La preuve vérifie ensemble
+les conditions suivantes.
+
+- Les deux canaux présentent les mêmes signaux `tx_ready` et `rx_valid`.
+- Les données de sortie sont identiques, y compris à vide et après reset.
+- Lorsque la file est pleine, le premier mot est valide et le deuxième
+  mot est identique dans les deux réalisations. Cet invariant permet
+  de couvrir un blocage de durée arbitraire.
+
+Sur le profil français avec serveur CMAC, les 28 largeurs de 1 à 529 bits
+passent avec Yosys 0.71+243. Sur une copie modifiée pour oublier le second
+mot lors d’une lecture à file pleine, Yosys trouve un contre-exemple dès
+la largeur de 1 bit.
+
+Le [banc MII](../tools/mixed/check_arty_channels.py) compare aussi les
+deux circuits complets avec le même train de quatre requêtes, séparées
+par 96 temps de bit. Il compare le cycle et la valeur de chaque
+demi-octet transmis et contrôle les quatre réponses NTP, les FCS, les
+checksums UDP et les deux signatures AES-CMAC. Les commandes sont dans
+le [guide utilisateur](user-guide.md).
+
 ## Checksum IPv4 et cookie TX, 18 décembre 2026
 
 Les deux preuves suivantes passent avec Yosys 0.71+243. Le second

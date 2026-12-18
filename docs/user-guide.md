@@ -38,13 +38,35 @@ cargo run -p ntp_fpga --bin top_gen -- --with-client    # carte stratum 2      -
 | Fichier | Contenu |
 |---|---|
 | `arty_top.v` | arbre de modules généré (un module par unité, plus `arty_top_txhdl_chan`, le canal registré) |
-| `arty_top_board.v` | copie de `rtl/hdl/arty_top_board.v` : enveloppe de carte écrite à la main |
-| `files.f` | les deux fichiers ci-dessus, dans l'ordre de compilation |
+| `arty_top_board.v` | enveloppe de la carte, adaptée aux horloges choisies |
+| `arty_reset.v` | génération des resets de la carte |
+| `files.f` | les trois fichiers ci-dessus, dans l'ordre de compilation |
 
 Sortie observée : `ArtyBoard` donne 45 modules (7 642 lignes), `ArtyBoardWithClient` 52 modules (10 976 lignes).
 Un argument sans tiret remplace le dossier de sortie (`... --bin top_gen -- /chemin`) ; les deux variantes
 écrivent les mêmes noms de fichiers, donc **la seconde exécution écrase la première** : utilisez deux
 dossiers si vous voulez garder les deux.
+
+Avec `--with-client --native32 --split-clocks`, le générateur du projet
+utilise le [canal à deux entrées de l’Arty](../rtl/hdl/arty_channel.v).
+Les simulations Rust gardent le modèle TxHDL d’origine. Pour comparer
+les deux réalisations du circuit sur les mêmes données, lancer depuis
+la racine du dépôt les commandes suivantes.
+
+```sh
+cargo build --release -p ntp_fpga --bin top_gen
+target/release/top_gen out/split --with-client --native32 --split-clocks
+target/release/top_gen out/stock --with-client --native32 --split-clocks --stock-channels
+bash tools/formal/arty_channel.sh out/split/arty_top.v
+python3 -m tools.mixed.check_arty_channels target/release/top_gen
+```
+
+Le test MII utilise Icarus Verilog, OpenSSL et des clés de test publiques.
+Les profils sans `--split-clocks` conservent les canaux d’origine.
+Après une mise à jour de TxHDL, toute différence avec le module de
+référence arrête la génération optimisée. Utiliser `--stock-channels`
+pour inspecter la nouvelle définition et [revérifier l’équivalence](formal-report.md#canaux-arty-à-deux-entrées)
+avant d’actualiser la référence.
 
 La suite (Vivado) : `vivado -mode batch -source tools/vivado/build.tcl`, détaillée dans
 [bringup.md](bringup.md) et [../tools/vivado/README.md](../tools/vivado/README.md).

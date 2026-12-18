@@ -18,8 +18,8 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 
 **Vérification**
 - Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 278 tests nommés sur 33 RFC, tous actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
-- Le [suivi des preuves formelles](formal-report.md) couvre notamment la validation du checksum et la capture du cookie TX avec Yosys.
-- Le [profil français après routage Vivado](timing.md#checksum-ipv4-et-cookie-tx-18-décembre-2026) utilise 41 171 LUT, 44 596 bascules, 54 BRAM et 4 DSP avec le client, le serveur mixte et le diagnostic UART. À 100/50/25 MHz, les minima globaux atteignent +2,070 ns en setup et +5 ps en hold avec 50 ps d’incertitude supplémentaire. La séquence de démarrage limite le setup. Les [estimations historiques](resources.md) décrivent les anciens profils.
+- Le [suivi des preuves formelles](formal-report.md) couvre notamment la validation du checksum, la capture du cookie TX et l’équivalence des canaux Arty avec ceux de TxHDL.
+- Le [profil français après routage Vivado](timing.md#canaux-arty-18-décembre-2026) utilise 33 725 LUT, 44 466 bascules, 54 BRAM et 4 DSP avec le client, le serveur mixte et le diagnostic UART. Les 14 098 slices occupées représentent 88,95 % du FPGA. À 100/50/25 MHz, les minima globaux atteignent +2,113 ns en setup et +9 ps en hold avec 50 ps d’incertitude supplémentaire. Le chemin entre le calcul de T3 et le diagnostic UART limite le setup. Les [estimations historiques](resources.md) décrivent les anciens profils.
 
 ## Mesuré en simulation
 - Sur le MII simulé à 100 Mbit/s, l’écart absolu entre T3 et le SFD reste sous 20,03 ns sur les phases testées sans concurrence, avec et sans CMAC. En rafale ICMP, le T3 classique peut précéder le départ de 240,15 µs. Avec xleave, l’écart au SFD confirmé de la réponse précédente est de +4,89 à +5,12 ns. Ces mesures excluent le délai du PHY.

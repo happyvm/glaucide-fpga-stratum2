@@ -17,6 +17,25 @@ Il produit la synthèse, les points de contrôle de l’implémentation, le bits
 Pour comparer les ressources de profils différents, utiliser le rapport post-routage du profil
 correspondant dans [le suivi de timing](../../docs/timing.md).
 
+## Occupation des canaux
+
+Comparer les points de contrôle routés du même profil avec et sans
+`--stock-channels`. Le script lit les cellules placées du circuit et
+écrit `channels.csv` dans le dossier de rapports.
+
+```sh
+vivado -mode batch -source tools/vivado/report_channels.tcl \
+  -tclargs out/opt-chan-clear/vivado/post_route.dcp out/opt-chan-clear/channel-reports
+```
+
+Le comptage couvre les primitives placées directement dans les instances
+de `arty_top_txhdl_chan` que Vivado conserve après synthèse. Deux sorties
+O5 et O6 d’une LUT physique comptent pour un seul emplacement. Chaque
+slice qui héberge au moins une primitive de canal compte une fois, même
+si elle contient plusieurs canaux. Une slice partagée contient aussi de
+la logique hors des canaux. Pour mesurer la place libérée sur le FPGA,
+comparer la ligne `Slice` des rapports globaux `utilization.rpt`.
+
 ## Checksum IPv4 et cookie TX
 
 Sur un profil à horloges séparées avec horodatage TX, le script suivant
