@@ -5,7 +5,7 @@ module ntp_server_cmac_tb;
     always #10 clk = ~clk;
     reg [543:0] requests [0:3];
     reg [37:0] word_data;
-    reg [63:0] t2;
+    reg [63:0] t2 = 0;
     reg [127:0] completion = 0;
     reg [11:0] tag = 0;
     wire meta_ready, word_ready, reply_valid;
@@ -35,7 +35,12 @@ module ntp_server_cmac_tb;
         $readmemh("requests.hex", requests);
         repeat (4) @(negedge clk);
         rst = 0;
+        // A reset clears one xleave cache slot per cycle. Exercise both
+        // immediate service during the sweep and a fully initialized cache.
+        if (!$test$plusargs("cold")) repeat (2048) @(negedge clk);
         for (packet = 0; packet < 4; packet = packet + 1) begin
+            if (dut.xl_initializing !== $test$plusargs("cold"))
+                $fatal(1, "unexpected cache initialization state for packet %0d", packet);
             cycles = 0;
             t2 = 64'h1000_0000_0000_0000 + (64'h100000000 * packet);
             meta_valid = 1;

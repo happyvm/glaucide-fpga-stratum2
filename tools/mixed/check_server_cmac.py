@@ -45,19 +45,32 @@ def run(generator):
         subprocess.run(["iverilog", "-g2012", "-s", "ntp_server_cmac_tb", "-o", "test.vvp",
                         "arty_top.v", ROOT / "rtl/hdl/tests/ntp_server_cmac_tb.sv"],
                        check=True, cwd=path)
-        out = subprocess.check_output(["vvp", "test.vvp"], cwd=path, text=True, timeout=30)
+        for cold in (True, False):
+            cmd = ["vvp", "test.vvp"] + (["+cold"] if cold else [])
+            out = subprocess.check_output(cmd, cwd=path, text=True, timeout=30)
+            check_replies(out, ids, packets, cold)
+    print("PASS: OpenSSL CMAC, bad tag, keys 1 and 1024, cold fallback, xleave, 120 + 120 AES cycles")
+
+
+def check_replies(out, ids, packets, cold):
     replies = [bytes.fromhex(line[6:]) for line in out.splitlines() if line.startswith("REPLY ")]
     if len(replies) != 3:
         raise ValueError(f"expected three valid replies, received {len(replies)}")
     for i, p in enumerate(replies, 1):
-        expected_origin = CLIENT_RX.to_bytes(8, "big") if i == 3 else packets[i][40:48]
+        xleave = i == 3 and not cold
+        expected_origin = CLIENT_RX.to_bytes(8, "big") if xleave else packets[i][40:48]
         if len(p) != 68 or p[24:32] != expected_origin or p[48:52] != packets[i][48:52]:
             raise ValueError(f"unexpected reply header at step {i}")
         if p[52:] != mac(p[:48], ids[i]):
             raise ValueError(f"wrong CMAC at step {i}")
-    if replies[-1][40:48] != (FIRST_T2 + 321).to_bytes(8, "big"):
-        raise ValueError("xleave did not use the first confirmed SFD")
-    print("PASS: OpenSSL CMAC, bad tag, keys 1 and 1024, xleave, 120 + 120 AES cycles")
+        t2 = FIRST_T2 + ((i - 1) << 32)
+        if int.from_bytes(p[32:40], "big") != t2:
+            raise ValueError(f"wrong receive timestamp at step {i}")
+        t3 = int.from_bytes(p[40:48], "big")
+        if xleave and t3 != FIRST_T2 + 321:
+            raise ValueError("xleave did not use the first confirmed SFD")
+        if not xleave and t3 <= t2:
+            raise ValueError(f"basic reply did not use the current transmit time at step {i}")
 
 
 if __name__ == "__main__":

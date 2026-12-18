@@ -1,11 +1,11 @@
 # Clients NTP avec ou sans AES-CMAC
 
-Le profil mixte du serveur natif accepte les requêtes NTP classiques de 48 octets et les requêtes AES-CMAC de 68 octets, en IPv4 et IPv6. Il applique le même limiteur par source aux deux formats. Une requête signée doit porter un identifiant provisionné et un tag valide pour atteindre le limiteur. Le serveur signe la réponse, y compris un éventuel KoD `RATE`, avec la clé de la requête.
+Le profil mixte du serveur natif accepte les requêtes NTP classiques et les requêtes AES-CMAC en IPv4 et IPv6. Sans extension, elles occupent respectivement 48 et 68 octets. Il applique le même limiteur par source aux deux formats. Une requête signée doit porter un identifiant provisionné et un tag valide pour atteindre le limiteur. Le serveur signe la réponse, y compris un éventuel KoD `RATE`, avec la clé de la requête.
 
-Le serveur authentifie l’en-tête NTP fixe de 48 octets. Le client FPGA
-à clé partagée accepte en réception des réponses avec des extensions
-de longueur valide et vérifie le tag sur l’en-tête et chaque octet des
-extensions. La requête émise par le client contient l’en-tête et son MAC.
+Le serveur et le client FPGA vérifient le tag sur l’en-tête NTP de 48 octets
+et chaque octet des extensions reçues, après validation de leurs longueurs.
+La requête émise par le client et la réponse signée émise par le serveur
+contiennent l’en-tête et son MAC.
 [RFC 8573 §3](https://www.rfc-editor.org/rfc/rfc8573.html#section-3)
 
 Le client traite un bloc de 16 octets en 40 cycles, soit 0,80 µs à 50 MHz.
@@ -31,13 +31,13 @@ Le fichier de clés, le Verilog généré, les checkpoints Vivado et le bitstrea
 
 ## Latence
 
-Le générateur calcule K1 au provisionnement de chaque clé. Une seconde ROM de 16 Kio fournit K1 en parallèle de la clé. Un emplacement désactivé reste nul dans les deux tables. À 50 MHz, la vérification prend 120 cycles et la signature en prend 120. Le moteur passe ainsi de 5,60 à **4,80 µs** de calcul par échange signé. À 100 Mbit/s, les 20 octets supplémentaires en réception prennent 1,60 µs sur le lien. Le traitement des mots et les traversées d’horloge contribuent également au délai de retournement observé.
+Le générateur calcule K1 au provisionnement de chaque clé. Une seconde ROM de 16 Kio fournit K1 en parallèle de la clé. Un emplacement désactivé reste nul dans les deux tables. À 50 MHz, sans extension, la vérification prend 120 cycles et la signature en prend 120, soit **4,80 µs** de calcul par échange signé. Chaque bloc supplémentaire de 16 octets, même partiel, ajoute 40 cycles de vérification. À 100 Mbit/s, les 20 octets supplémentaires en réception prennent 1,60 µs sur le lien. Le traitement des mots et les traversées d’horloge contribuent également au délai de retournement observé.
 
 Dans la simulation MII à 100 Mbit/s sans trafic concurrent, le surcoût entre le SFD de la requête et le SFD de la réponse passe de 7,40–7,44 µs à **6,60–6,64 µs** en IPv4 et IPv6. Pour la réception de la réponse complète, les 20 octets supplémentaires en émission ajoutent encore 1,60 µs.
 
 Le serveur compense le coût déterministe de signature dans T3. L’erreur absolue de T3 signé par rapport au SFD émis reste au plus à **31 ns** sur les deux paires de phases testées par famille. Les mesures sont prises à l’interface MII. Sous charge, l’attente derrière une autre trame reste possible.
 
-Le banc suivant génère un serveur avec deux clés publiques de test. Icarus Verilog simule les requêtes. OpenSSL calcule les signatures indépendamment du code Rust. Le banc vérifie aussi le rejet d’une signature invalide, les identifiants 1 et 1 024, le nombre de cycles AES et la réutilisation du SFD avec `xleave`.
+Le banc suivant génère un serveur avec deux clés publiques de test. Icarus Verilog simule les requêtes. OpenSSL calcule les signatures indépendamment du code Rust. Le banc vérifie le rejet d’une signature invalide, les identifiants 1 et 1 024 et le nombre de cycles AES. Il rejoue la même séquence pendant puis après la purge des 2 048 entrées du cache au reset. La dernière réponse reste classique pendant la purge. Une fois le cache initialisé, elle réutilise le SFD confirmé du premier échange valide avec `xleave`.
 
 ```sh
 cargo build --release -p ntp_fpga --bin top_gen
