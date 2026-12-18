@@ -17,6 +17,42 @@ Il produit la synthèse, les points de contrôle de l’implémentation, le bits
 Pour comparer les ressources de profils différents, utiliser le rapport post-routage du profil
 correspondant dans [le suivi de timing](../../docs/timing.md).
 
+## Distribution du reset
+
+Les quatre flux de synthèse de la carte chargent
+[`reset_distribution.tcl`](reset_distribution.tcl) après la synthèse,
+avant l’écriture de `post_synth.dcp`. Le placement regroupe les charges
+des registres de reset système et réseau par région d’horloge et peut
+répliquer les pilotes dans chaque région. En mode à horloges séparées,
+il répartit aussi le registre commun `startup_hold` par région.
+Les deux propriétés sont
+décrites dans le guide AMD
+[`MAX_FANOUT_MODE`](https://docs.amd.com/r/2023.2-English/ug912-vivado-properties/MAX_FANOUT_MODE)
+et [`FORCE_MAX_FANOUT`](https://docs.amd.com/r/2022.2-English/ug912-vivado-properties/FORCE_MAX_FANOUT).
+Le compteur de démarrage, les synchroniseurs MII et le reset à 25 MHz
+conservent leurs règles. Un ancien checkpoint de synthèse contient déjà
+les répliques créées par l’ancien RTL. Pour comparer les deux stratégies,
+régénérer le RTL et refaire la synthèse.
+
+Depuis la racine du dépôt, ces commandes testent la séquence de démarrage
+avec des fronts décalés puis alignés. Remplacer `out/vivado` par le
+répertoire du routage à examiner.
+
+```sh
+iverilog -g2012 -s arty_reset_tb -o out/arty_reset.vvp \
+  rtl/hdl/arty_reset.v rtl/hdl/tests/arty_reset_tb.v
+vvp out/arty_reset.vvp
+vvp out/arty_reset.vvp +aligned
+vivado -mode batch -source tools/vivado/report_resets.tcl \
+  -tclargs out/vivado/post_route.dcp out/vivado/reports
+```
+
+Le rapport `resets.csv` indique le nombre de pilotes, la somme et le
+maximum des charges, puis les marges de setup et de hold en ns. Il compte
+les broches d’entrée des primitives. Les objectifs de placement portent
+sur des sites physiques, qui peuvent regrouper plusieurs broches.
+Les rapports `reset_*.rpt` détaillent les chemins de chaque groupe.
+
 ## Utilisation
 
 ```sh

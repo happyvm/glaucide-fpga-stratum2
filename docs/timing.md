@@ -1,5 +1,94 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Distribution du reset, 18 décembre 2026
+
+Comparaison de `8b3ed0c` et `622bd21` sur Arty A7-100T sous Vivado
+2026.1. Le profil utilise les quatre amonts français, les 1 024 clés de
+banc du serveur et les 59 mots de diagnostic UART (`--load-test`).
+Les marges de hold incluent déjà les **50 ps d’incertitude ajoutés**
+sur les trois horloges du MMCM.
+
+### Chemins issus du reset
+
+Les registres à 100 et 50 MHz sont maintenant répliqués au placement
+par région d’horloge. Le registre commun `startup_hold` est également
+réparti par région. Ses huit copies desservent au plus 22 broches
+chacune, contre 97 pour le registre unique de la référence. Le compteur
+de démarrage et le nombre de cycles avant la sortie du reset sont
+inchangés.
+
+| Origine | Pilotes avant → après | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|---:|
+| Maintien du démarrage | 1 → 8 | +1,398 ns | +3,099 ns | +205 ps | +150 ps |
+| Reset système, 100 MHz | 11 → 27 | +1,071 ns | +3,446 ns | +63 ps | +135 ps |
+| Reset réseau, 50 MHz | 63 → 72 | +3,027 ns | +5,277 ns | +99 ps | +78 ps |
+| Reset de synchronisation, 25 MHz | 19 → 19 | +23,857 ns | +17,697 ns | +205 ps | +277 ps |
+
+Le [rapport ciblé](../tools/vivado/README.md#distribution-du-reset)
+compte les charges par broche. Le maximum passe de 119 à 211 broches
+pour un registre système et de 254 à 696 pour un registre réseau.
+Le regroupement géographique améliore les délais malgré ces hausses.
+Les cibles de 64 et 128 s’appliquent aux sites physiques.
+
+### Choix du placement
+
+Les quatre essais partagent la même synthèse, la même commande
+`phys_opt_design -directive Explore` et les mêmes contraintes de timing.
+Les marges couvrent tout le circuit, traversées incluses.
+
+| Répartition testée | Setup global | Hold global | Slices |
+|---|---:|---:|---:|
+| Référence `8b3ed0c` | +1,071 ns | +5 ps | 14 694 |
+| Régions à 100 et 50 MHz, cibles 64 et 128 | +1,150 ns | +10 ps | 14 788 |
+| Même répartition, cibles 32 et 64 | +1,150 ns | +10 ps | 14 788 |
+| **Régions à 100 et 50 MHz et pour le démarrage, cibles 64 et 128** | **+1,756 ns** | **+8 ps** | **14 779** |
+| Régions uniquement pour le démarrage, cibles 64 et 128 sur les sorties | +1,082 ns | +8 ps | 14 846 |
+
+Le dernier essai atteint +4,400 et +6,896 ns sur les deux sorties de
+reset. La variante retenue maximise la marge de setup globale et
+occupe 67 slices de moins que cet essai. Les propriétés du script
+intégré ont été relues sous Vivado sur le checkpoint de synthèse.
+
+### Marges de la variante retenue
+
+| Domaine complet | Setup avant | Setup après | Hold avant | Hold après |
+|---|---:|---:|---:|---:|
+| Horodatage, 100 MHz | +1,071 ns | +1,826 ns | +26 ps | +32 ps |
+| Réseau, 50 MHz | +3,027 ns | +1,756 ns | +25 ps | +11 ps |
+| Synchronisation, 25 MHz | +19,490 ns | +16,350 ns | +33 ps | +37 ps |
+| Ensemble, traversées incluses | +1,071 ns | +1,756 ns | +5 ps | +8 ps |
+
+Le chemin limitant à 100 MHz relie le pointeur d’écriture TX au registre
+du cookie. À 50 MHz, la marge du domaine baisse de 1,271 ns sur le
+nouveau placement. Le chemin critique traverse la vérification de la
+somme de contrôle IPv4 jusqu’à l’activation de `v4m_chan`. La marge de
+hold minimale se situe entre la file d’état à 25 MHz et le réseau à
+50 MHz. Ces résultats valent pour ce routage.
+
+Le circuit utilise 40 241 LUT (−21), 44 567 bascules (+25) et
+14 779 slices (+85, soit 93,24 % d’occupation). Les 54 BRAM et 4 DSP
+restent inchangés. Vivado a routé les 73 440 connexions sans erreur,
+sans violation de timing ni extrémité interne sans contrainte. Les
+2 664 extrémités CDC sont classées sûres. Les neuf avertissements DRC
+existants concernent les tensions de configuration et les registres DSP.
+
+### Vérifications du démarrage et du protocole
+
+Le banc Icarus contrôle le cycle de libération des trois domaines avec
+des fronts alignés et décalés, une perte de verrouillage en service,
+un démarrage interrompu et les horloges MII arrêtées. Yosys produit la
+même logique de reset avant et après retrait des attributs de synthèse.
+Les 1 103 tests Rust et 183 tests Python passent. Les contrôles CMAC
+avec OpenSSL, ICMPv6 et la sélection passent également. Les huit essais
+de charge reproduisent les 38 mesures de référence. Le banc xleave
+rend 4 096 réponses pour 1 024 clients classiques et 1 024 signés,
+avec un écart maximal de 5,12 ns sur les SFD réutilisés.
+
+Les rapports du routage retenu sont dans `out/opt-reset-c/vivado/reports/`
+et les mesures ciblées dans `out/opt-reset/rpt-opt-reset-c/`.
+Le bitstream local `out/opt-reset-c/vivado/arty_ntp_load.bit` contient
+les clés de banc. Cette révision n’a pas été programmée sur la carte.
+
 ## Cache xleave du serveur, 18 décembre 2026
 
 Comparaison de `19c4b24` et `c8fda46` sur Arty A7-100T

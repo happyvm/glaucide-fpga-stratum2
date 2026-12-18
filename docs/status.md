@@ -19,7 +19,7 @@ Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100
 **Vérification**
 - Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](ntp-rfc-tests.md) recense 274 tests nommés sur 33 RFC, tous actifs. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Preuves formelles (SymbiYosys) : voir `docs/formal-report.md`.
-- Le [profil français après routage Vivado](timing.md#cache-xleave-du-serveur-18-décembre-2026) utilise 40 262 LUT, 44 542 bascules, 54 BRAM et 4 DSP avec le client, le serveur mixte et le diagnostic UART. À 100/50/25 MHz, la marge réseau atteint +3,027 ns en setup. Les minima globaux valent +1,071 ns en setup et +5 ps en hold avec 50 ps d’incertitude supplémentaire. Les [estimations historiques](resources.md) décrivent les anciens profils.
+- Le [profil français après routage Vivado](timing.md#distribution-du-reset-18-décembre-2026) utilise 40 241 LUT, 44 567 bascules, 54 BRAM et 4 DSP avec le client, le serveur mixte et le diagnostic UART. À 100/50/25 MHz, les minima globaux atteignent +1,756 ns en setup et +8 ps en hold avec 50 ps d’incertitude supplémentaire. La vérification de la somme de contrôle IPv4 limite désormais le setup. Les [estimations historiques](resources.md) décrivent les anciens profils.
 
 ## Mesuré en simulation
 - Sur le MII simulé à 100 Mbit/s, l’écart absolu entre T3 et le SFD reste sous 20,03 ns sur les phases testées sans concurrence, avec et sans CMAC. En rafale ICMP, le T3 classique peut précéder le départ de 240,15 µs. Avec xleave, l’écart au SFD confirmé de la réponse précédente est de +4,89 à +5,12 ns. Ces mesures excluent le délai du PHY.
