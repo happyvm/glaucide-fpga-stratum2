@@ -54,9 +54,11 @@ individuellement dans `host_tests.csv`.
 
 Pour les traces volumineuses, `stream_replay.py` construit les vecteurs
 avec une fenêtre de quelques cycles et Icarus les lit progressivement.
-La conversion a été comparée bit pour bit a `fst2tb` sur un banc NTP
-monohorloge et un banc à deux horloges décalées. Le convertisseur upstream
-reste utilisé pour les petites traces, avec une limite mémoire sous Linux.
+La conversion a été comparée bit pour bit à `fst2tb` sur un banc NTP
+monohorloge. Pour les bancs à plusieurs horloges ou à horloge décalée,
+`event_replay.py` reproduit les transitions réellement enregistrées, y compris
+les périodes impaires et les déphasages. Le convertisseur upstream reste
+utilisé pour les petites traces monohorloges, avec une limite mémoire sous Linux.
 
 Les testbenches de flux sont compilables une seule fois par netlist et
 structure d'horloge, puis les exécutions réutilisent ce binaire. Les traces
