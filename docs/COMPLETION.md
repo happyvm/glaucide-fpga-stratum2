@@ -128,6 +128,12 @@ termine les confirmations interrompues par la désynchronisation.
 Le rejeu et les tirs mixtes totalisent 20,98 millions de requêtes,
 avec la synchronisation maintenue pendant toute la campagne.
 
+La [qualification des populations au poll de 64 s](reports/population64-20261219/README.md)
+couvre jusqu'à un million de clients mixtes et un million dans chacun des
+quatre profils isolés. Elle mesure les KoD, pertes et replis xleave en
+trafic régulier et en rafales. Une brève transition de synchronisation
+observée dans un tir interrompu reste à caractériser.
+
 **Acceptation :** aucune perte inexpliquée au débit contractuel pour chaque profil ; surcharge maîtrisée sans blocage ; débit maximal et limites publiés. Le gigabit simulé ne constitue pas une qualification gigabit physique.
 
 ## 14. Sécurité globale — 85 % → 100 %

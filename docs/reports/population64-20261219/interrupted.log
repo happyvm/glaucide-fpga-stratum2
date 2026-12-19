@@ -1,0 +1,16 @@
+2026-12-19T01:51:48.1092768+00:00 start clients=250000 profile=-1 poll=64 burst_pps=80000
+phase_tx phase=0 elapsed=64,245760 active=64,201325 max_late=0,248341
+phase_tx phase=1 elapsed=46,564247 active=46,535189 max_late=0,420538
+result phase=0 profile=v4_plain sent=62500 received=62500 time=62500 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=62500 distinct_replied=62500
+result phase=0 profile=v4_cmac sent=62500 received=62500 time=62500 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=62500 distinct_replied=62500
+result phase=0 profile=v6_plain sent=62500 received=62500 time=62500 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=62500 distinct_replied=62500
+result phase=0 profile=v6_cmac sent=62500 received=62500 time=62500 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=62500 distinct_replied=62500
+result phase=1 profile=v4_plain sent=45306 received=45306 time=45305 kod=0 unsynced=1 other=0 duplicate=0 invalid=0 badmac=0 attempted=45306 attempted_received=45306 xleave=0 fallback=45305 initial=0 distinct_replied=62500
+result phase=1 profile=v4_cmac sent=45305 received=45305 time=45304 kod=0 unsynced=1 other=0 duplicate=0 invalid=0 badmac=0 attempted=45305 attempted_received=45305 xleave=0 fallback=45304 initial=0 distinct_replied=62500
+result phase=1 profile=v6_plain sent=45306 received=45306 time=45305 kod=0 unsynced=1 other=0 duplicate=0 invalid=0 badmac=0 attempted=45306 attempted_received=45306 xleave=0 fallback=45305 initial=0 distinct_replied=62500
+result phase=1 profile=v6_cmac sent=45306 received=45306 time=45305 kod=0 unsynced=1 other=0 duplicate=0 invalid=0 badmac=0 attempted=45306 attempted_received=45306 xleave=0 fallback=45305 initial=0 distinct_replied=62500
+result phase=2 profile=v4_plain sent=0 received=0 time=0 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=0 distinct_replied=62500
+result phase=2 profile=v4_cmac sent=0 received=0 time=0 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=0 distinct_replied=62500
+result phase=2 profile=v6_plain sent=0 received=0 time=0 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=0 distinct_replied=62500
+result phase=2 profile=v6_cmac sent=0 received=0 time=0 kod=0 unsynced=0 other=0 duplicate=0 invalid=0 badmac=0 attempted=0 attempted_received=0 xleave=0 fallback=0 initial=0 distinct_replied=62500
+2026-12-19T01:53:40.6115944+00:00 end pcap_recv=1331778 pcap_drop=0 ifdrop=0 stopped=True
