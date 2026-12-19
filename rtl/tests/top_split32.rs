@@ -9,6 +9,8 @@ include!("support/ntp_rfc_ports_and_modes.rs");
 include!("support/native_gigabit_cases.rs");
 
 crate::cosim::replay_combination!(round_column, ntp_fpga::ntp_cmac::round_column, (state: U<128>, key: U<128>, i: U<2>, last: Bit) -> U<32>);
+crate::cosim::replay_combination!(next_key, ntp_fpga::ntp_cmac::next_key, (key: U<128>, rcon: U<8>) -> U<128>);
+crate::cosim::replay_combination!(xtime, ntp_fpga::ntp_cmac::xtime, (x: U<8>) -> U<8>);
 
 const CMAC_KEY: u128 = 0x2b7e151628aed2a6abf7158809cf4f3c;
 const CMAC_ID: u32 = 30;

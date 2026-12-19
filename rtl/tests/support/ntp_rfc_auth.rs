@@ -89,7 +89,7 @@ fn rfc4493_s2_4_padding_matches_openssl_at_every_final_block_length() {
 
 #[test]
 fn rfc4493_s2_3_key_schedule_and_provisioned_subkeys_agree_for_sparse_keys() {
-    use ntp_fpga::ntp_cmac::{next_key, schedule, server_subkeys, subkey, xtime};
+    use ntp_fpga::ntp_cmac::{schedule, server_subkeys, subkey};
     // OpenSSL AES-128-ECB of zero, followed by CMAC doubling. Cover both
     // branches of the carry into the reduction polynomial.
     let keys_and_k1 = [
