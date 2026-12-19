@@ -296,7 +296,8 @@ fn rfc5905_s7_3_leap_clock_command_is_one_second_and_fires_once() {
 fn leap_step_changes_the_real_accumulator_by_exactly_one_second() {
     use ntp_fpga::client_sync::LeapApply;
     use ntp_fpga::clock::{DisciplinedClock, ACC_MOD, INCR};
-    use txhdl::comp::join2;
+    use ntp_fpga::split_clock::{ClockCommand, CommandReceive, FastCommandSend};
+    use txhdl::comp::{chan, join2};
     const BOUNDARY: u32 = 3_644_697_600;
     for warning in [1u8, 2u8] {
         let (time_o, time) = signal::<U<96>, DefaultClock>();
@@ -306,16 +307,28 @@ fn leap_step_changes_the_real_accumulator_by_exactly_one_second() {
         let (status_o, _) = signal::<U<8>, DefaultClock>();
         let (step_o, step) = signal::<U<96>, DefaultClock>();
         let (step_en_o, step_en) = signal::<Bit, DefaultClock>();
+        let (command_tx, command_rx) = chan::<ClockCommand, DefaultClock>();
+        let (trim_o, trim) = signal::<U<32>, DefaultClock>();
+        let (clock_step_o, clock_step) = signal::<U<96>, DefaultClock>();
+        let (clock_pulse_o, clock_pulse) = signal::<Bit, DefaultClock>();
         let (stepped_o, stepped) = signal::<Bit, DefaultClock>();
         let mut controller = LeapApply::<true>::default();
+        let mut send = FastCommandSend::default();
+        let mut receive = CommandReceive::default();
         let mut clock = DisciplinedClock::default();
         let mut sim = Running::new(join2(
-            crate::cosim::replay_run!(controller,
-                (time_feedback, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
-                    bootstrap_i, bootstrap_en_i),
-                (status_o, step_o, step_en_o),
+            join2(
+                crate::cosim::replay_run!(receive, command_rx, (trim_o, clock_step_o, clock_pulse_o)),
+                crate::cosim::replay_run!(clock, (trim, clock_step, clock_pulse), (time_o, stepped_o)),
             ),
-            crate::cosim::replay_run!(clock, (tie(U::from(0u32)), step, step_en), (time_o, stepped_o)),
+            join2(
+                crate::cosim::replay_run!(controller,
+                    (time_feedback, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
+                        bootstrap_i, bootstrap_en_i),
+                    (status_o, step_o, step_en_o),
+                ),
+                crate::cosim::replay_run!(send, (tie(U::from(0u32)), step, step_en), command_tx),
+            ),
         ));
         let target = BOUNDARY - u32::from(warning == 2);
         let start = ((target as u128) << 64) - 24 * INCR;
