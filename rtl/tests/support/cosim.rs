@@ -112,6 +112,37 @@ thread_local! {
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
     static LOWERED: RefCell<BTreeMap<&'static str, Lowered>> = const { RefCell::new(BTreeMap::new()) };
     static ARTIFACTS: RefCell<BTreeMap<(&'static str, Vec<(String, String)>), PathBuf>> = const { RefCell::new(BTreeMap::new()) };
+    static MEMORIES: RefCell<Vec<(String, Vec<u128>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Build a fixture ROM and record its words for the next registered DUT.
+/// TxHDL memory contents are intentionally absent from waveform probes.
+pub fn seeded_memory<const N: usize, C: Clock>(
+    path: &str,
+    words: &[txhdl::types::U<128>],
+) -> comp::Mem<txhdl::types::U<128>, N, C> {
+    if std::env::var_os("GLAUCIDE_COSIM_DIR").is_some() {
+        MEMORIES.with(|pending| {
+            pending
+                .borrow_mut()
+                .push((path.to_owned(), words.iter().map(|w| w.raw()).collect()));
+        });
+    }
+    comp::Mem::with(words)
+}
+
+fn initialize_memory(unit: &mut Lowered, path: &str, words: &[u128]) {
+    if let Some((child, rest)) = path.split_once('.') {
+        let nested = unit
+            .instances
+            .iter_mut()
+            .find(|i| i.name == child)
+            .unwrap_or_else(|| panic!("unknown fixture memory child {child}"));
+        initialize_memory(&mut nested.unit, rest, words);
+    } else {
+        unit.init.retain(|(name, _)| name != path);
+        unit.init(path, words);
+    }
 }
 
 fn next_dir(root: PathBuf) -> PathBuf {
@@ -162,6 +193,11 @@ pub fn register<U: Lower + Traceable, I: Ports, O: Ports>(unit: &U, input: &I, o
     // Some original tests seed registers/clock state before running the DUT.
     // Reproduce that initial state in the replay instance, including children.
     initialize(&mut lowered, "dut", &internal);
+    MEMORIES.with(|pending| {
+        for (path, words) in pending.take() {
+            initialize_memory(&mut lowered, &path, &words);
+        }
+    });
     let metadata = lowered.ports_file();
     let escaped = lowered.escaped();
     let mut endpoints = Vec::new();
@@ -285,6 +321,11 @@ pub fn register<U: Lower + Traceable, I: Ports, O: Ports>(unit: &U, input: &I, o
             unit.init_regs
                 .iter()
                 .map(|(name, bits)| (format!("{path}.{name}"), bits.clone())),
+        );
+        values.extend(
+            unit.init
+                .iter()
+                .map(|(name, words)| (format!("{path}.{name}"), format!("{words:?}"))),
         );
         for child in &unit.instances {
             initial_values(&child.unit, &format!("{path}.{}", child.name), values);

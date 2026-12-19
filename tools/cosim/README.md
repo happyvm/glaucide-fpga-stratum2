@@ -28,6 +28,11 @@ qui initialisent volontairement des registres avant le démarrage reproduisent
 ces initialisations dans l'instance Verilog de test. Chaque sous-simulation
 possède une trace et un rejeu indépendant.
 
+Les bancs qui chargent des clés AES-CMAC dans les ROM du serveur déclarent
+également leurs valeurs initiales au rejeu. Les mémoires ne sont pas incluses
+dans les sondes de trace de TxHDL. La netlist de comparaison initialise donc
+les ROM avec les mêmes clés et sous-clés que le banc Rust.
+
 La même spécialisation Rust génère le DUT Verilog et ses métadonnées de ports.
 `fst2tb` produit un banc Verilog et les vecteurs de rejeu. Icarus compare les
 sorties, handshakes et registres exposés, cycle par cycle. Pour les fonctions
@@ -89,6 +94,12 @@ publication du stratum et du RefID de `ClientSync` : en simulation Rust, les
 consommateurs de fils directs étaient évalués avant les producteurs, alors que
 le Verilog relie leurs sorties combinatoires. L'ordre des futures a été corrigé
 et les scénarios qui reproduisaient la différence sont rejoués strictement.
+
+Le rejeu du client complet a aussi détecté une dépendance à l'ordre de
+simulation de la boucle entre l'entropie et le dernier horodatage reçu.
+Le retour de l'horodatage utilise désormais un canal enregistré. Le scénario
+de démarrage avec deux sources et le contrôle de l'espacement des premiers
+SFD après résolution du voisin passent tous deux en rejeu strict.
 
 La validation post-routage des délais réels, la synthèse Vivado et les tests
 sur la carte constituent d'autres étapes de qualification. Le rejeu utilise

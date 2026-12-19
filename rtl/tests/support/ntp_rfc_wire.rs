@@ -600,8 +600,8 @@ fn check_upstream_status_on_wire<C: ConfigSet + 'static>(
     let mut board = pins_configured::<C, WarpClock<80_000>>(TestClock::start, |top| {
         if C::SERVER_CMAC {
             let subkeys = ntp_fpga::ntp_cmac::server_subkeys(&[CMAC_KEY]);
-            top.core.server.cmac_keys = txhdl::comp::Mem::with(&[U::from(CMAC_KEY)]);
-            top.core.server.cmac_subkeys = txhdl::comp::Mem::with(&[U::from(subkeys[0])]);
+            top.core.server.cmac_keys = crate::cosim::seeded_memory("core.server.cmac_keys", &[U::from(CMAC_KEY)]);
+            top.core.server.cmac_subkeys = crate::cosim::seeded_memory("core.server.cmac_subkeys", &[U::from(subkeys[0])]);
         }
     });
     let (selected_t4, delay) = if upstream_v6 {

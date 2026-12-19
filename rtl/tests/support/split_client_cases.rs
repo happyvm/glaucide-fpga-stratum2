@@ -1646,8 +1646,8 @@ fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
     if !keys.is_empty() {
         let raw: Vec<_> = keys.iter().map(|k| k.raw()).collect();
         let k1: Vec<_> = ntp_fpga::ntp_cmac::server_subkeys(&raw).into_iter().map(U::from).collect();
-        core.server.cmac_keys = txhdl::comp::Mem::with(keys);
-        core.server.cmac_subkeys = txhdl::comp::Mem::with(&k1);
+        core.server.cmac_keys = crate::cosim::seeded_memory("server.cmac_keys", keys);
+        core.server.cmac_subkeys = crate::cosim::seeded_memory("server.cmac_subkeys", &k1);
     }
     init(&mut core.clock);
     let p = probes(&core);
