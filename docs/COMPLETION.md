@@ -117,6 +117,12 @@ Les [reprises sur le PC](reports/pc-20261219/README.md) confirment
 100,46 Mbit/s. La comparaison de captures isole également
 des pertes avant l'entrée MII sur le chemin lab1.
 
+La [campagne des plafonds par profil](reports/mode-max-20261219/README.md)
+mesure indépendamment le débit Ethernet, les réponses horaires, les KoD,
+les réponses réellement entrelacées et les effets de capacité du cache.
+Le volet Q02 relatif aux distributions de latence et à la précision
+sous charge reste ouvert.
+
 **Acceptation :** aucune perte inexpliquée au débit contractuel pour chaque profil ; surcharge maîtrisée sans blocage ; débit maximal et limites publiés. Le gigabit simulé ne constitue pas une qualification gigabit physique.
 
 ## 14. Sécurité globale — 85 % → 100 %
