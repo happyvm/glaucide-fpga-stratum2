@@ -4,15 +4,21 @@
 import argparse
 import concurrent.futures
 import csv
+import hashlib
 import json
 import os
+import random
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[2]
+CACHE_DIR = None
+CACHE_LOCK = threading.Lock()
+CACHE_KEYS = {}
 
 
 def command(args, cwd, log, timeout, env=None):
@@ -25,15 +31,27 @@ def command(args, cwd, log, timeout, env=None):
             return False
 
 
-def inventory():
-    result = subprocess.run(['cargo', 'test', '--locked', '-p', 'ntp_fpga', '--no-run',
-                             '--message-format=json'], cwd=ROOT, stdout=subprocess.PIPE,
-                            text=True, check=True)
+def inventory(path=None):
+    if path is None:
+        result = subprocess.run(['cargo', 'test', '--locked', '-p', 'ntp_fpga', '--no-run',
+                                 '--message-format=json'], cwd=ROOT, stdout=subprocess.PIPE,
+                                text=True, check=True)
+        lines = result.stdout.splitlines()
+    else:
+        lines = path.read_text().splitlines()
     tests = []
-    for line in result.stdout.splitlines():
-        item = json.loads(line)
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            if path is not None and line == lines[-1]:
+                continue  # a build may still be writing the final line
+            raise
         target = item.get('target', {})
         if item.get('reason') != 'compiler-artifact' or not item.get('profile', {}).get('test') or not item.get('executable'):
+            continue
+        # A workspace inventory also contains dependency test targets.
+        if 'ntp_fpga' not in item.get('package_id', ''):
             continue
         executable = item['executable']
         suite = target['name']
@@ -42,24 +60,58 @@ def inventory():
         skipped = {line.removesuffix(': test') for line in ignored.splitlines() if line.endswith(': test')}
         tests.extend((suite, line.removesuffix(': test'), executable, line.removesuffix(': test') in skipped)
                      for line in names.splitlines() if line.endswith(': test'))
-    return sorted(tests)
+    return sorted(set(tests))
+
+
+def build_simulation(bench, tb, backend, timeout, log):
+    """Compile a generated testbench once per exact design and clock shape."""
+    digest = hashlib.sha256()
+    digest.update(backend.encode())
+    for path in (bench / 'dut.v', bench / tb):
+        digest.update(path.read_bytes())
+    key = digest.hexdigest()
+    with CACHE_LOCK:
+        lock = CACHE_KEYS.setdefault(key, threading.Lock())
+    with lock:
+        cache = CACHE_DIR if CACHE_DIR is not None else bench
+        binary = cache / f'{backend}-{key}'
+        if binary.exists():
+            log.write_text(f'Reused {backend} executable {key}\n')
+        elif backend == 'iverilog':
+            if not command(['iverilog', '-g2012', '-s', 'dut_tb', '-o', str(binary), 'dut.v', tb],
+                           bench, log, timeout):
+                binary.unlink(missing_ok=True)
+                return None
+        else:
+            with tempfile.TemporaryDirectory(prefix='verilate-', dir=cache) as build:
+                args = ['verilator', '--binary', '--timing', '-Wno-fatal', '--top-module', 'dut_tb',
+                        '--Mdir', build, '--build-jobs', '2', '-o', 'replay', 'dut.v', tb]
+                if not command(args, bench, log, timeout):
+                    return None
+                shutil.copyfile(Path(build) / 'replay', binary)
+                binary.chmod(0o700)
+    return ['vvp', str(binary)] if backend == 'iverilog' else [str(binary)]
 
 
 def replay_bench(bench, fst2tb, timeout, keep):
     tb = bench / 'tb.v'
     trace = bench / 'trace.vcd'
-    # fst2tb expands every signal into a value per tick. Large simulations
-    # can exhaust RAM before producing a testbench. Use bounded-memory replay
-    # for long traces and cap the converter on shorter ones.
-    if trace.exists() and trace.stat().st_size >= 8 * 1024 * 1024:
+    long = trace.exists() and trace.stat().st_size >= 8 * 1024 * 1024
+    # Streaming also keeps the testbench independent of trace length, allowing
+    # compile reuse. Use upstream fst2tb for exceptionally short waveforms
+    # whose clock period cannot yet be inferred.
+    generated = False
+    if trace.exists():
         generated = command([sys.executable, str(ROOT / 'tools/cosim/stream_replay.py'), '.'],
                             bench, bench / 'generator.log', timeout)
-    else:
+        if not generated and (long or 'not enough rising edges' not in (bench / 'generator.log').read_text(errors='replace')):
+            return 'GENERATOR_FAIL'
+    if not generated:
         trace_name = 'trace.vcd' if trace.exists() else 'trace.fst'
         convert = [fst2tb, trace_name, 'dut.ports', 'dut', 'dut', '--verilog', 'vectors.hex', 'vectors.hex']
         if shutil.which('prlimit'):
             convert = ['prlimit', '--as=4294967296', '--', *convert]
-        with tb.open('wb') as stream, (bench / 'generator.log').open('wb') as errors:
+        with tb.open('wb') as stream, (bench / 'generator.log').open('ab') as errors:
             try:
                 generated = subprocess.run(convert, cwd=bench, stdout=stream, stderr=errors,
                                            timeout=timeout).returncode == 0
@@ -68,22 +120,29 @@ def replay_bench(bench, fst2tb, timeout, keep):
                 errors.write(b'TIMEOUT\n')
     if not generated:
         return 'GENERATOR_FAIL'
-    if not command(['iverilog', '-g2012', '-s', 'dut_tb', '-o', 'sim', 'dut.v', 'tb.v'],
-                   bench, bench / 'compile.log', timeout):
+    extensive = long or (bench / 'vectors.hex').stat().st_size >= 8 * 1024 * 1024
+    backend = 'verilator' if extensive and shutil.which('verilator') else 'iverilog'
+    executable = build_simulation(bench, 'tb.v', backend, timeout, bench / 'compile.log')
+    if executable is None and backend == 'verilator':
+        backend = 'iverilog'
+        executable = build_simulation(bench, 'tb.v', backend, timeout, bench / 'fallback_compile.log')
+    if executable is None:
         return 'COMPILE_FAIL'
-    strict = command(['vvp', 'sim'], bench, bench / 'replay.log', timeout)
+    (bench / 'backend.txt').write_text(backend + '\n')
+    strict = command(executable, bench, bench / 'replay.log', timeout)
     if strict and 'the lowering agrees with the trace' in (bench / 'replay.log').read_text(errors='replace'):
         status = 'PASS'
     elif command([sys.executable, str(ROOT / 'tools/cosim/qualify_ready.py'), 'dut.ports', 'tb.v', 'transfer_tb.v'],
-                 bench, bench / 'qualify.log', timeout) and command(
-        ['iverilog', '-g2012', '-s', 'dut_tb', '-o', 'transfer_sim', 'dut.v', 'transfer_tb.v'],
-        bench, bench / 'transfer_compile.log', timeout) and command(
-        ['vvp', 'transfer_sim'], bench, bench / 'transfer_replay.log', timeout) and 'the lowering agrees with the trace' in (bench / 'transfer_replay.log').read_text(errors='replace'):
-        status = 'PASS_IDLE_READY'
+                 bench, bench / 'qualify.log', timeout):
+        transfer = build_simulation(bench, 'transfer_tb.v', backend, timeout, bench / 'transfer_compile.log')
+        if transfer and command(transfer, bench, bench / 'transfer_replay.log', timeout) and 'the lowering agrees with the trace' in (bench / 'transfer_replay.log').read_text(errors='replace'):
+            status = 'PASS_IDLE_READY'
+        else:
+            return 'MISMATCH'
     else:
         return 'MISMATCH'
     if not keep:
-        for name in ('trace.vcd', 'trace.fst', 'vectors.hex', 'sim', 'transfer_sim', 'dut.v', 'tb.v', 'transfer_tb.v'):
+        for name in ('trace.vcd', 'trace.fst', 'vectors.hex', 'sim', 'transfer_sim', 'dut.v', 'tb.v', 'transfer_tb.v', 'replay.meta'):
             (bench / name).unlink(missing_ok=True)
     return status
 
@@ -189,7 +248,7 @@ def run_case(case, work, fst2tb, timeout, keep):
             return execute_case(case, temporary, fst2tb, timeout, keep)
         finally:
             for path in temporary.rglob('*'):
-                if path.is_file() and (path.suffix == '.log' or path.name in ('type.txt', 'dut.ports', 'module.txt')):
+                if path.is_file() and (path.suffix == '.log' or path.name in ('type.txt', 'dut.ports', 'module.txt', 'backend.txt')):
                     dest = directory / path.relative_to(temporary)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     if path.suffix == ".log" and path.stat().st_size > 1_048_576:
@@ -203,12 +262,16 @@ def run_case(case, work, fst2tb, timeout, keep):
 
 
 def main():
+    if os.name == "posix":
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cases', nargs='*', help='suite:test or suite (default all)')
     parser.add_argument('--jobs', type=int, default=min(2, os.cpu_count() or 1))
     parser.add_argument('--timeout', type=int, default=300)
     parser.add_argument('--keep', action='store_true')
-    parser.add_argument('--shard', help='zero-based INDEX/COUNT for parallel CI workers')
+    parser.add_argument('--inventory', type=Path, help='reuse JSON output of cargo test --no-run --message-format=json')
+    parser.add_argument('--shard', help='zero-based INDEX/COUNT for parallel local workers')
     parser.add_argument('--exclude', action='append', default=[], help='skip a suite in a split campaign')
     parser.add_argument('--previous', type=Path, action='append', default=[], help='skip successes recorded in a prior campaign')
     args = parser.parse_args()
@@ -219,7 +282,15 @@ def main():
     subprocess.run(['cargo', 'build', '--locked', '--release', '--manifest-path',
                     'tools/cargo/fst2tb/Cargo.toml', '--target-dir', str(tool_target)], cwd=ROOT, check=True)
     fst2tb = str(tool_target / 'release/fst2tb')
-    cases = [c for c in inventory() if c[0] not in args.exclude]
+    if args.inventory and not args.cases:
+        records = args.inventory.read_text().splitlines()
+        if not records or not json.loads(records[-1]).get("success", False):
+            parser.error("a full replay requires a completed successful Cargo inventory")
+    available = inventory(args.inventory)
+    for selector in args.cases:
+        if not any(selector == c[0] or selector == f'{c[0]}:{c[1]}' for c in available):
+            parser.error(f'test selector not present in inventory: {selector}')
+    cases = [c for c in available if c[0] not in args.exclude]
     previous = set()
     for path in args.previous:
         with path.open() as stream:
@@ -235,9 +306,14 @@ def main():
         cases = [case for i, case in enumerate(cases) if i % count == index]
     if not cases:
         raise SystemExit('No matching tests')
+    # Mix suites so a set of unusually long scenarios does not occupy every
+    # worker before independent short cases have an opportunity to run.
+    random.Random(0).shuffle(cases)
     print(f'{len(cases)} tests; artifacts {work}', flush=True)
     failures = 0
-    with (work / 'results.csv').open('w', newline='') as stream, concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as executor:
+    global CACHE_DIR
+    with tempfile.TemporaryDirectory(prefix='glaucide-compiled-') as compiled, (work / 'results.csv').open('w', newline='') as stream, concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as executor:
+        CACHE_DIR = Path(compiled)
         writer = csv.writer(stream)
         writer.writerow(['suite', 'test', 'result', 'benches', 'details'])
         pending = {executor.submit(run_case, case, work, fst2tb, args.timeout, args.keep): case for case in cases}

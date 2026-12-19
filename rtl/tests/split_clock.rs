@@ -252,14 +252,20 @@ fn utc_leap_crosses_25_to_100_mhz_and_updates_the_accumulator_once() {
         let (trim_o, trim) = signal::<U<32>, F>();
         let (fast_step_o, fast_step) = signal::<U<96>, F>();
         let (fast_pulse_o, fast_pulse) = signal::<Bit, F>();
+        // Match the production order: the registered command receiver drives
+        // the clock's direct input wires before the accumulator reads them.
+        // The channel crossings themselves are registered and remain independent.
         let mut sim = Running::new(join2(
-            join2(crate::cosim::replay_run!(clock, (trim, fast_step, fast_pulse), (fast_o, stepped_o)), crate::cosim::replay_run!(feed, fast, slow_o)),
+            crate::cosim::replay_run!(receive, command_receive, (trim_o, fast_step_o, fast_pulse_o)),
             join2(
-                crate::cosim::replay_run!(leap, (slow, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
-                    tie(U::<96>::from(0u8)), tie(Bit::Zero)), (status_o, step_o, pulse_o)),
-                join2(crate::cosim::replay_run!(send, (tie(U::<32>::from(0u8)), step, pulse), commands),
-                    join2(crate::cosim::replay_run!(cross, command_input, command_output),
-                        crate::cosim::replay_run!(receive, command_receive, (trim_o, fast_step_o, fast_pulse_o)))),
+                join2(crate::cosim::replay_run!(clock, (trim, fast_step, fast_pulse), (fast_o, stepped_o)),
+                    crate::cosim::replay_run!(feed, fast, slow_o)),
+                join2(
+                    crate::cosim::replay_run!(leap, (slow, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
+                        tie(U::<96>::from(0u8)), tie(Bit::Zero)), (status_o, step_o, pulse_o)),
+                    join2(crate::cosim::replay_run!(send, (tie(U::<32>::from(0u8)), step, pulse), commands),
+                        crate::cosim::replay_run!(cross, command_input, command_output)),
+                ),
             ),
         ));
         let mut last_time = initial;

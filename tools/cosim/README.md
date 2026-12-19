@@ -8,7 +8,8 @@ bancs Glaucide, et le programme `fst2tb` est compilé depuis la dépendance.
 
 ```sh
 # Linux / WSL, après tools/setup.sh, avec Icarus Verilog et Python 3
-bash tools/cosim/run.sh --jobs 4 --timeout 600
+CARGO_PROFILE_TEST_OPT_LEVEL=1 CARGO_PROFILE_TEST_DEBUG=0 \
+  bash tools/cosim/run.sh --jobs 4 --timeout 1200
 # Un scénario ou une suite précise
 bash tools/cosim/run.sh sync_state:transient_loss_of_selection_between_peer_updates_preserves_sync
 bash tools/cosim/run.sh ntp_client
@@ -57,11 +58,17 @@ La conversion a été comparée bit pour bit a `fst2tb` sur un banc NTP
 monohorloge et un banc à deux horloges décalées. Le convertisseur upstream
 reste utilisé pour les petites traces, avec une limite mémoire sous Linux.
 
+Les testbenches de flux sont compilables une seule fois par netlist et
+structure d'horloge, puis les exécutions réutilisent ce binaire. Les traces
+courtes sont contrôlées avec Icarus en quatre états ; les grands rejeux
+utilisent Verilator si disponible (deux états), avec repli Icarus si la
+compilation Verilator échoue. Le moteur utilisé est archivé par banc.
+
 Les sorties par scénario et `results.csv` sont archivées sous `out/cosim/full.*/`.
 Par défaut les traces volumineuses et les fichiers de simulation sont
 transitoires et seuls les journaux et métadonnées sont archivés. `--keep`
 conserve tous les fichiers pour le diagnostic ; `GLAUCIDE_COSIM_OUTPUT` permet
-de modifier le répertoire d'archivage. `--previous` reprend une campagne en
+de modifier le répertoire d'archivage. `--inventory` permet de réutiliser la liste JSON Cargo produite par une compilation terminée ; `--previous` reprend une campagne en
 excluant les réussites des rapports fournis (à utiliser sur une révision
 compatible). Le lanceur local accepte plusieurs fragments et échoue si un scénario déclaré
 couvert ne produit pas de rejeu ou si sa comparaison échoue.

@@ -178,17 +178,27 @@ def generate(bench):
         else:
             declarations.append(f'wire {size}{name};')
         maps.append(f'.{name}({name})')
+    # Keep the generated testbench independent of the test length and
+    # initial inputs. The same compiled design can then replay every trace
+    # with the same specialization and clock shape.
+    initial = [p for p in input_ports if p[1] == 'in']
+    iw = max(1, sum(p[2] for p in initial))
+    init_bits = ''.join(read(first, p) for p in initial) or '0'
+    (bench / 'replay.meta').write_text(f'{count} {int(init_bits, 2):x}\n')
     body = ['`timescale 1ns/1ps', 'module dut_tb;', *declarations,
             f'dut uut({", ".join(maps)});', 'integer errors=0;']
     for clock_name, (phase, period) in shapes.items():
         body.extend([f'initial begin {clock_name}=0; #{phase+0.5};',
-                     f'repeat ({last//period+2}) begin {clock_name}=1; #{period/2}; {clock_name}=0; #{period/2}; end', 'end'])
-    body.extend([f'reg [{fw-1}:0] frame;', 'integer fd, n, i;', 'initial begin'])
-    for p in input_ports:
-        if p[1] == 'in':
-            body.append(f"{p[0]} = {p[2]}'b{read(first,p)};")
+                     f'forever begin {clock_name}=1; #{period/2}; {clock_name}=0; #{period/2}; end', 'end'])
+    body.extend([f'reg [{fw-1}:0] frame;', f'reg [{iw-1}:0] initial_frame;',
+                 'integer fd, metadata, n, i, count;', 'initial begin',
+                 'metadata=$fopen("replay.meta","r");', 'if (!metadata) $fatal(1,"no replay metadata");',
+                 'n=$fscanf(metadata,"%d %h",count,initial_frame);',
+                 'if (n!=2 || count<=0) $fatal(1,"invalid replay metadata");', '$fclose(metadata);'])
+    if initial:
+        body.append('{' + ', '.join(p[0] for p in initial) + '}=initial_frame;')
     body.extend(['fd=$fopen("vectors.hex","r");', 'if (!fd) $fatal(1,"no vectors");',
-                 f'for (i=0;i<{count};i=i+1) begin', '#1;', 'n=$fscanf(fd,"%h",frame);',
+                 'for (i=0;i<count;i=i+1) begin', '#1;', 'n=$fscanf(fd,"%h",frame);',
                  f"if (n!=1 || frame[{fw-1}] !== 1'b1) $fatal(1,\"missing vector %0d\",i);"])
     offset = fw - 2
     def field(width):
@@ -206,7 +216,7 @@ def generate(bench):
                      f'$display("{name} differs at tick %0d: expected %0h, got %0h", $time, {expected}, {signal});',
                      'errors = errors + 1;', 'end'])
     assert offset == -1
-    body.extend(['#0.9;', 'end', '$fclose(fd);', '#1;',
+    body.extend(['#0.9;', 'end', 'n=$fscanf(fd,"%h",frame);', 'if (n==1 || !$feof(fd)) $fatal(1,"unexpected extra or invalid vector");', '$fclose(fd);', '#1;',
                  'if (errors == 0) $display("the lowering agrees with the trace");',
                  'else $fatal(1,"the lowering differs from the trace");', '$finish;', 'end', 'endmodule'])
     (bench / 'tb.v').write_text('\n'.join(body) + '\n')
