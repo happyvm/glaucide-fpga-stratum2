@@ -51,6 +51,12 @@ individuellement dans `host_tests.csv`.
   ou échec, et le processus retourne un code d'échec. `details` distingue les
   erreurs de génération, compilation et comparaison.
 
+Pour les traces volumineuses, `stream_replay.py` construit les vecteurs
+avec une fenêtre de quelques cycles et Icarus les lit progressivement.
+La conversion a été comparée bit pour bit a `fst2tb` sur un banc NTP
+monohorloge et un banc à deux horloges décalées. Le convertisseur upstream
+reste utilisé pour les petites traces, avec une limite mémoire sous Linux.
+
 Les sorties par scénario et `results.csv` sont archivées sous `out/cosim/full.*/`.
 Par défaut les traces volumineuses et les fichiers de simulation sont
 transitoires et seuls les journaux et métadonnées sont archivés. `--keep`
