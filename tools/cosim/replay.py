@@ -47,15 +47,25 @@ def inventory():
 
 def replay_bench(bench, fst2tb, timeout, keep):
     tb = bench / 'tb.v'
-    with tb.open('wb') as stream, (bench / 'generator.log').open('wb') as errors:
-        try:
-            trace = 'trace.vcd' if (bench / 'trace.vcd').exists() else 'trace.fst'
-            generated = subprocess.run([fst2tb, trace, 'dut.ports', 'dut', 'dut', '--verilog',
-                                        'vectors.hex', 'vectors.hex'], cwd=bench, stdout=stream,
-                                       stderr=errors, timeout=timeout).returncode == 0
-        except subprocess.TimeoutExpired:
-            generated = False
-            errors.write(b'TIMEOUT\n')
+    trace = bench / 'trace.vcd'
+    # fst2tb expands every signal into a value per tick. Large simulations
+    # can exhaust RAM before producing a testbench. Use bounded-memory replay
+    # for long traces and cap the converter on shorter ones.
+    if trace.exists() and trace.stat().st_size >= 8 * 1024 * 1024:
+        generated = command([sys.executable, str(ROOT / 'tools/cosim/stream_replay.py'), '.'],
+                            bench, bench / 'generator.log', timeout)
+    else:
+        trace_name = 'trace.vcd' if trace.exists() else 'trace.fst'
+        convert = [fst2tb, trace_name, 'dut.ports', 'dut', 'dut', '--verilog', 'vectors.hex', 'vectors.hex']
+        if shutil.which('prlimit'):
+            convert = ['prlimit', '--as=4294967296', '--', *convert]
+        with tb.open('wb') as stream, (bench / 'generator.log').open('wb') as errors:
+            try:
+                generated = subprocess.run(convert, cwd=bench, stdout=stream, stderr=errors,
+                                           timeout=timeout).returncode == 0
+            except subprocess.TimeoutExpired:
+                generated = False
+                errors.write(b'TIMEOUT\n')
     if not generated:
         return 'GENERATOR_FAIL'
     if not command(['iverilog', '-g2012', '-s', 'dut_tb', '-o', 'sim', 'dut.v', 'tb.v'],
@@ -195,7 +205,7 @@ def run_case(case, work, fst2tb, timeout, keep):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cases', nargs='*', help='suite:test or suite (default all)')
-    parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument('--jobs', type=int, default=min(2, os.cpu_count() or 1))
     parser.add_argument('--timeout', type=int, default=300)
     parser.add_argument('--keep', action='store_true')
     parser.add_argument('--shard', help='zero-based INDEX/COUNT for parallel CI workers')
