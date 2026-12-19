@@ -2,13 +2,14 @@
 // Tests of `ipv6_tx` (header bytes, length abort, vectors of the Python
 // model, tx_arb source 3) and `ipv6_rx` (rules G1-G8, truncation, err,
 // chain from `eth_rx`) for task T3.1, plus the Verilog lowering.
+use crate::cosim::Running;
 use ntp_fpga::eth_rx::{EthMeta, EthRx};
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::ipv6_rx::Ip6Meta;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
 use ntp_fpga::stream::{FrameByte, Ts};
 use ntp_fpga::tx_arb::TxArb;
-use txhdl::comp::{chan, join2, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const MAC: u64 = 0x0200_0000_0001;
@@ -63,7 +64,7 @@ fn run_tx(jobs: &[Job], gap: usize, take: impl Fn(usize) -> bool) -> Vec<TxFrame
     let (h_t, h) = chan::<EthHdr, DefaultClock>();
     let (o_t, o) = chan::<FrameByte, DefaultClock>();
     let mut dut = Ipv6Tx::default();
-    let mut sim = Running::new(dut.run((rq, pl), (h_t, o_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (rq, pl), (h_t, o_t)));
     let mut next_req = 0;
     let mut pf = 0;
     let mut pi = 0;
@@ -449,7 +450,7 @@ fn run_rx_split(
     let (um_t, um) = chan::<Ip6Meta, DefaultClock>();
     let (u_t, u) = chan::<FrameByte, DefaultClock>();
     let mut dut = Ipv6Rx::default();
-    let mut sim = Running::new(dut.run((m, p, ll, gua, gv, sn), (im_t, i_t, um_t, u_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (m, p, ll, gua, gv, sn), (im_t, i_t, um_t, u_t)));
     let mut out = RxOut::default();
     let (mut fi, mut bi) = (0usize, 0usize);
     let mut meta_sent = false;
@@ -1266,8 +1267,8 @@ fn rx_chain(frames: &[Vec<u8>], gap: usize, take: impl Fn(usize) -> bool) -> RxC
     let (st_t, st_r) = chan::<Ts, DefaultClock>();
     let (mut d_eth, mut d_rx) = (EthRx::default(), Ipv6Rx::default());
     let mut sim = Running::new(join2(
-        d_eth.run((in_r, mac, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
-        d_rx.run((v6m, v6p, ll, gua, gv, sn2), (im_t, i_t, um_t, u_t)),
+        crate::cosim::replay_run!(d_eth, (in_r, mac, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
+        crate::cosim::replay_run!(d_rx, (v6m, v6p, ll, gua, gv, sn2), (im_t, i_t, um_t, u_t)),
     ));
     let mut q: Vec<Option<FrameByte>> = vec![];
     for f in frames {
@@ -1480,8 +1481,8 @@ fn chain_tx_arb_source3() {
     let (opl_t, opl) = chan::<FrameByte, DefaultClock>();
     let (mut d_tx, mut d_arb) = (Ipv6Tx::default(), TxArb::default());
     let mut sim = Running::new(join2(
-        d_tx.run((rq, op), (h3_t, p3_t)),
-        d_arb.run((h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
+        crate::cosim::replay_run!(d_tx, (rq, op), (h3_t, p3_t)),
+        crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
     ));
     let _keep = (&h0_t, &p0_t, &h1_t, &p1_t, &h2_t, &p2_t);
     let mut nreq = 0;
@@ -1553,9 +1554,9 @@ fn chain_tx_arb_source3() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = Ipv6Rx::verilog("ipv6_rx");
+    let v = crate::cosim::generated("ipv6_rx", Ipv6Rx::verilog("ipv6_rx"));
     assert!(v.contains("module ipv6_rx"), "ipv6_rx");
-    let v = Ipv6Tx::verilog("ipv6_tx");
+    let v = crate::cosim::generated("ipv6_tx", Ipv6Tx::verilog("ipv6_tx"));
     assert!(v.contains("module ipv6_tx"), "ipv6_tx");
 }
 

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::stream::FrameByte;
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
-use txhdl::comp::{chan, join2, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, join2, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 fn b(i: usize, last: bool, err: bool) -> FrameByte {
@@ -17,7 +21,7 @@ fn pack_all_remainders_with_independent_stalls() {
     let (tx, rx) = chan::<FrameByte, DefaultClock>();
     let (otx, orx) = chan::<FrameWord32, DefaultClock>();
     let mut dut = Pack32::<DefaultClock>::default();
-    let mut sim = Running::new(dut.run(rx, otx));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, rx, otx));
     let lengths = [
         1, 2, 3, 4, 5, 7, 8, 9, 47, 48, 49, 60, 61, 62, 63, 64, 65, 1517, 1518,
     ];
@@ -74,7 +78,7 @@ fn round_trip_preserves_back_to_back_frames_and_err() {
     let (otx, orx) = chan::<FrameByte, DefaultClock>();
     let mut pack = Pack32::<DefaultClock>::default();
     let mut unpack = Unpack32::<DefaultClock>::default();
-    let mut sim = Running::new(join2(pack.run(rx, wtx), unpack.run(wrx, otx)));
+    let mut sim = Running::new(join2(crate::cosim::replay_run!(pack, rx, wtx), crate::cosim::replay_run!(unpack, wrx, otx)));
     let mut input = Vec::new();
     for n in 1..=79 {
         for i in 0..n {
@@ -108,7 +112,7 @@ fn unpack_sustains_one_byte_per_cycle_across_word_boundaries() {
     let (tx, rx) = chan::<FrameWord32, DefaultClock>();
     let (otx, orx) = chan::<FrameByte, DefaultClock>();
     let mut dut = Unpack32::<DefaultClock>::default();
-    let mut sim = Running::new(dut.run(rx, otx));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, rx, otx));
     let (mut sent, mut got) = (0, Vec::new());
     for t in 0..2000 {
         if sent < 128 && tx.ready().to_bool() {

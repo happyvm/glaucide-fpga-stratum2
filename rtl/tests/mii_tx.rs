@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Testbench of `mii_tx` (T1.2): reads the MII lines cycle by cycle and
 //! reassembles frames.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clocks::ClkTx;
 use ntp_fpga::mii_tx::MiiTx;
 use ntp_fpga::stream::FrameByte;
-use txhdl::comp::{chan, signal, Running, Unit};
+use txhdl::comp::{chan, signal, Unit};
 use txhdl::types::{Bit, U};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,7 +43,7 @@ fn run(items: &[Item], cycles: usize) -> (Vec<Cy>, Vec<usize>) {
     let (sfd_o, sfd) = signal::<Bit, ClkTx>();
     let (und_o, und) = signal::<Bit, ClkTx>();
     let mut u = MiiTx::default();
-    let mut sim = Running::new(u.run(rx, (txd_o, en_o, sfd_o, und_o)));
+    let mut sim = Running::new(crate::cosim::replay_run!(u, rx, (txd_o, en_o, sfd_o, und_o)));
     let mut next = 0;
     let mut wait = items.first().map_or(0, |i| i.1);
     let mut trace = Vec::new();

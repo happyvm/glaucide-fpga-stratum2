@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::csum::CsumOut;
 use ntp_fpga::csum32::Csum32;
 use ntp_fpga::stream32::FrameWord32;
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
+
+use txhdl::comp::Clock;
+crate::cosim::replay_combination!(csum16_add, ntp_fpga::csum::csum16_add, (acc: U<16>, word: U<16>) -> U<16>);
+crate::cosim::replay_combination!(csum16_ok_after_add, ntp_fpga::csum::csum16_ok_after_add, (acc: U<16>, word: U<16>) -> Bit);
 
 fn reference(bytes: &[u8], seed: u16) -> (u16, bool) {
     let mut s = seed as u32;
@@ -41,7 +49,7 @@ fn exercise(frames: Vec<(Vec<u8>, u16)>, stall: bool, continuous: bool) {
     let (stx, srx) = chan::<U<16>, DefaultClock>();
     let (otx, orx) = chan::<CsumOut, DefaultClock>();
     let mut dut = Csum32::default();
-    let mut sim = Running::new(dut.run((rx, srx), otx));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (rx, srx), otx));
     let (mut wi, mut si) = (0, 0);
     let mut got = Vec::new();
     let mut accepted = Vec::new();
@@ -124,7 +132,6 @@ fn zero_and_negative_zero_remain_distinct() {
 
 #[test]
 fn compact_folded_add_matches_reference_at_carry_boundaries() {
-    use ntp_fpga::csum::{csum16_add, csum16_ok_after_add};
     for a in [0u16, 1, 32767, 32768, 65534, 65535] {
         for w in 0..=65535u32 {
             let bytes = (w as u16).to_be_bytes();
@@ -139,7 +146,7 @@ fn compact_folded_add_matches_reference_at_carry_boundaries() {
 }
 #[test]
 fn lowers_to_word_ports() {
-    let v = Csum32::verilog("csum32");
+    let v = crate::cosim::generated("csum32", Csum32::verilog("csum32"));
     assert!(v.contains("[37:0]"));
     assert!(v.contains("[15:0]"));
 }

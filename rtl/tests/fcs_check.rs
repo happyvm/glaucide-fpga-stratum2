@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the FCS checker (T1.12).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::fcs_check::FcsCheck;
 use ntp_fpga::stream::{FrameByte, Ts};
-use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, DefaultClock, Unit};
 use txhdl::types::U;
 
 /// Independent bitwise CRC-32 (reflected, poly 0xEDB88320), complemented.
@@ -83,7 +87,7 @@ fn run_full(
     let (pick_out, pick_in) = signal::<U<11>, DefaultClock>();
     pick_out.set(U::<11>::from(pick));
     let mut m = FcsCheck::default();
-    let mut sim = Running::new(m.run((rx, pick_in, srx), (otx, sotx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(m, (rx, pick_in, srx), (otx, sotx)));
     let mut next = 0;
     let mut out = Vec::new();
     for t in 0..input.len() * 4 + 30 {

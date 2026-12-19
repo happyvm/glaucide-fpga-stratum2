@@ -14,6 +14,7 @@
 // (`mii_tx` itself is fixed to `ClkTx`, whose simulated period is the
 // default clock's); `real_mii_tx_one_to_one` runs the real `MiiTx` and the
 // real `NtpClock` at a 1:1 ratio and checks that the copy behaves the same.
+use crate::cosim::Running;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -22,7 +23,7 @@ use ntp_fpga::clocks::ClkTx;
 use ntp_fpga::mii_tx::MiiTx;
 use ntp_fpga::stream::{FrameByte, Ts};
 use ntp_fpga::tx_path::{TX_STAMP_BIAS, TX_STAMP_BIAS_NS};
-use txhdl::comp::{chan, join2, now, signal, Clock, DefaultClock, In, Out, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, now, signal, Clock, DefaultClock, In, Out, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 // ---------------------------------------------------------------- clocks
@@ -274,7 +275,7 @@ fn run<C: Clock>(items: &[Item], ticks: u64, allow: fn(u64) -> bool) -> Log {
     let mut sim = Running::new(join2(
         join2(
             phy.run(tf_rx, (txd_o, en_o, sfd_w, und_w)),
-            dut.run((in_rx, time_i, sfd_i, und_i), (st_tx, tf_tx)),
+            crate::cosim::replay_run!(dut, (in_rx, time_i, sfd_i, und_i), (st_tx, tf_tx)),
         ),
         join2(
             feeder::<Sys>(items.to_vec(), in_tx, log.clone()),
@@ -642,11 +643,11 @@ fn real_mii_tx_one_to_one() {
     let mut dut = TransportUnderTest::<DefaultClock, ClkTx>::default();
     let mut sim = Running::new(join2(
         join2(
-            clk.run((), time_o),
-            mii.run(tf_rx, (txd_o, en_o, sfd_o, und_o)),
+            crate::cosim::replay_run!(clk, (), time_o),
+            crate::cosim::replay_run!(mii, tf_rx, (txd_o, en_o, sfd_o, und_o)),
         ),
         join2(
-            dut.run((in_rx, time_i, sfd_i, und_i), (st_tx, tf_tx)),
+            crate::cosim::replay_run!(dut, (in_rx, time_i, sfd_i, und_i), (st_tx, tf_tx)),
             join2(
                 feeder::<DefaultClock>(items.clone(), in_tx, log.clone()),
                 sink::<DefaultClock>(st_rx, always, log.clone()),
@@ -727,11 +728,11 @@ fn run_default<C: Clock>(items: &[Item], ticks: u64) -> Log {
     let phy = Phy::<C>(std::marker::PhantomData);
     let mut sim = Running::new(join2(
         join2(
-            clk.run((), time_o),
+            crate::cosim::replay_run!(clk, (), time_o),
             phy.run(tf_rx, (txd_o, en_o, sfd_o, und_o)),
         ),
         join2(
-            dut.run((in_rx, time_i, sfd_i, und_i), (st_tx, tf_tx)),
+            crate::cosim::replay_run!(dut, (in_rx, time_i, sfd_i, und_i), (st_tx, tf_tx)),
             join2(
                 feeder::<DefaultClock>(items.to_vec(), in_tx, log.clone()),
                 sink::<DefaultClock>(st_rx, always, log.clone()),

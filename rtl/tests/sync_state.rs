@@ -2,9 +2,10 @@
 //! Tests of `SyncState` (T4.6). Expected values are literals produced by
 //! the Python reference `tools/golden/ntpclient/sync.py` (see
 //! `tools/golden/ntpclient/tests/test_sync.py`).
+use crate::cosim::Running;
 use ntp_fpga::ntp_types::Selected;
 use ntp_fpga::sync_state::{SyncState, SyncStateOf, SELECTION_GRACE_Q32, SYNC_TIMEOUT_Q32};
-use txhdl::comp::{chan, signal, tie, DefaultClock, In, Out, Running, Tx, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, In, Out, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const REFS: [u32; 4] = [0xC000_0263, 0xB70A_6091, 0x1111_1111, 0x2222_2222];
@@ -20,7 +21,6 @@ mod rfc_sync_matrix;
 mod cosim;
 
 struct Bench {
-    _capture: Option<cosim::Capture>,
     sim: Running<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>,
     sel: Tx<Selected>,
     time: Out<U<96>>,
@@ -66,26 +66,13 @@ fn bench_for_epoch<const TAGGED: bool>() -> Bench {
     let (leap_o, leap) = signal::<U<2>, DefaultClock>();
     let d: &'static mut SyncStateOf<TAGGED> = Box::leak(Box::default());
     let refs = REFS.map(|r| tie(U::<32>::from(r)));
-    let (boundary_o, boundary) = signal::<U<32>, DefaultClock>();
-    let capture = cosim::Capture::start(
-        || SyncStateOf::<TAGGED>::lowered("dut"),
-        &[
-            ("dut", d), ("sel", &sel_r), ("time", &time_i),
-            ("servo_synced", &servo_i), ("corrected_at", &corrected_i),
-            ("precision", &prec_i), ("peer_ref0", &refs[0]),
-            ("peer_ref1", &refs[1]), ("peer_ref2", &refs[2]), ("peer_ref3", &refs[3]),
-            ("synced", &synced), ("stratum", &stratum), ("ref_id", &ref_id),
-            ("ref_ts", &ref_ts), ("root_delay", &root_delay), ("root_disp", &root_disp),
-            ("leap", &leap), ("leap_boundary", &boundary),
-        ],
-    );
+    let (boundary_o, _boundary) = signal::<U<32>, DefaultClock>();
     let [peer_ref0, peer_ref1, peer_ref2, peer_ref3] = refs;
-    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(d.run(
+    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(crate::cosim::replay_run!(d,
         (sel_r, time_i, servo_i, corrected_i, prec_i, peer_ref0, peer_ref1, peer_ref2, peer_ref3),
         (synced_o, stratum_o, ref_id_o, ref_ts_o, rd_o, rs_o, leap_o, boundary_o),
     ));
     let b = Bench {
-        _capture: capture,
         sim: Running::new(fut),
         sel,
         time,
@@ -276,7 +263,7 @@ fn rfc5905_s7_3_leap_clock_command_is_one_second_and_fires_once() {
         let (step_o, step) = signal::<U<96>, DefaultClock>();
         let (pulse_o, pulse) = signal::<Bit, DefaultClock>();
         let mut dut = LeapApply::<true>::default();
-        let mut sim = Running::new(dut.run(
+        let mut sim = Running::new(crate::cosim::replay_run!(dut,
             (time_i, tie(U::from(2u8)), li_i, tie(U::from(BOUNDARY)),
                 tie(U::<96>::from(0u8)), tie(Bit::Zero)),
             (status_o, step_o, pulse_o),
@@ -323,12 +310,12 @@ fn leap_step_changes_the_real_accumulator_by_exactly_one_second() {
         let mut controller = LeapApply::<true>::default();
         let mut clock = DisciplinedClock::default();
         let mut sim = Running::new(join2(
-            controller.run(
+            crate::cosim::replay_run!(controller,
                 (time_feedback, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
                     bootstrap_i, bootstrap_en_i),
                 (status_o, step_o, step_en_o),
             ),
-            clock.run((tie(U::from(0u32)), step, step_en), (time_o, stepped_o)),
+            crate::cosim::replay_run!(clock, (tie(U::from(0u32)), step, step_en), (time_o, stepped_o)),
         ));
         let target = BOUNDARY - u32::from(warning == 2);
         let start = ((target as u128) << 64) - 24 * INCR;
@@ -1033,6 +1020,6 @@ fn the_pipeline_depth() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = SyncState::verilog("sync_state");
+    let v = crate::cosim::generated("sync_state", SyncState::verilog("sync_state"));
     assert!(v.contains("module sync_state"));
 }

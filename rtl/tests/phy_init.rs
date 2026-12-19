@@ -4,8 +4,12 @@
 //! bit as MDC rises, answers reads at its own address only, keeps the
 //! BMCR write and the latched BMSR link bit, and records every bit of
 //! every frame so that the tests compare the exact sequences.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::phy_init::{PhyInit, PhyTiming, Sim};
-use txhdl::comp::{signal, DefaultClock, Running, Unit};
+use txhdl::comp::{signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 /// One sampled cycle of the outputs.
@@ -188,7 +192,7 @@ fn bench(
     let (idok_d, idok) = signal::<Bit, DefaultClock>();
     let (ready_d, ready) = signal::<Bit, DefaultClock>();
     let mut u = PhyInit::<Sim>::default();
-    let mut sim = Running::new(u.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(u,
         (addr, mi),
         (rstn_d, mdc_d, mdo_d, oe_d, link_d, idok_d, ready_d),
     ));

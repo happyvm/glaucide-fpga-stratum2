@@ -90,7 +90,7 @@ Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, qua
 
 ## 11. Tests automatisés — 98 % → 100 %
 
-- [ ] U01 (P0) CI reproductible : Rust, Python, Verilog généré, preuves, tests longs et synthèse de référence. Le [pilote de rejeu Rust/Verilog](../tools/cosim/README.md) couvre les premiers bancs ; étendre et inventorier les scénarios restants.
+- [ ] U01 (P0) CI reproductible : Rust, Python, Verilog généré, preuves, tests longs et synthèse de référence. Le [rejeu Rust/Verilog](../tools/cosim/README.md) découvre la suite Glaucide, capture les bancs et répartit les cas dans la CI ; terminer la qualification des comparaisons et des exceptions.
 - [ ] U02 (P0) Réconcilier les inventaires de tests (1 315 précédemment, 1 120 dans le dernier rapport) et expliquer exclusions et changements de périmètre.
 - [ ] U03 (P1) Ajouter fuzzing des paquets, injection de fautes, mutations et tests matériels automatisés ; résoudre ou documenter les deux doctests TxHDL ignorés.
 

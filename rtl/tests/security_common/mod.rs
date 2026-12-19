@@ -9,11 +9,12 @@
 //! 02:00:00:00:00:01, 192.0.2.1, fe80::ff:fe00:1, 2001:db8::1.
 #![allow(dead_code)]
 
+use crate::cosim::Running;
 use ntp_fpga::clocks::{ClkRx, ClkTx};
 use ntp_fpga::config::Test;
 use ntp_fpga::phy_init;
 use ntp_fpga::top::{ArtyTop, SyncSource};
-use txhdl::comp::{now, signal, In, Out, Reg, Running, Unit};
+use txhdl::comp::{now, signal, In, Out, Reg, Unit};
 use txhdl::types::{Bit, U};
 
 pub const OUR_MAC: u64 = 0x0200_0000_0001;
@@ -393,7 +394,7 @@ impl PinBench {
         start_clock(&mut top.core.clock);
         mdio_o_.set(Bit::One);
         let t0 = now();
-        let mut sim = Running::new(top.run(
+        let mut sim = Running::new(crate::cosim::replay_run!(top,
             (rxd, dv, er, mdio_i),
             (txd_o, en_o, o(), o(), o(), o(), o(), o(), o()),
         ));

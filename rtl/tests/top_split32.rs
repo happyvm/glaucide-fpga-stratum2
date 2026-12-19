@@ -1,9 +1,14 @@
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
 use ntp_fpga::top::ArtyBoardSplit32 as BoardUnderTest;
 type CoreW<R, T, C, K> = ntp_fpga::top_split32::ArtyCoreSplit32<R, T, C, K>;
 include!("support/split_client_cases.rs");
 include!("support/client_recovery_cases.rs");
 include!("support/ntp_rfc_ports_and_modes.rs");
 include!("support/native_gigabit_cases.rs");
+
+crate::cosim::replay_combination!(round_column, ntp_fpga::ntp_cmac::round_column, (state: U<128>, key: U<128>, i: U<2>, last: Bit) -> U<32>);
 
 const CMAC_KEY: u128 = 0x2b7e151628aed2a6abf7158809cf4f3c;
 const CMAC_ID: u32 = 30;
@@ -19,7 +24,7 @@ fn cmac48_with_key(header: &[u8], key: u128) -> [u8; 16] {
 }
 
 fn cmac_full_blocks(message: &[u8], key: u128) -> [u8; 16] {
-    use ntp_fpga::ntp_cmac::{round_column, schedule, subkey};
+    use ntp_fpga::ntp_cmac::{schedule, subkey};
     assert!(!message.is_empty() && message.len() % 16 == 0);
     let keys = schedule(key);
     let mut tag = 0;

@@ -1,7 +1,11 @@
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::fcs32::{FcsAppend32, FcsCheck32};
 use ntp_fpga::stream::Ts;
 use ntp_fpga::stream32::FrameWord32;
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 fn checksum(b: &[u8]) -> u32 {
     let mut c = !0u32;
@@ -45,7 +49,7 @@ fn append_all_lengths_padding_tail_masks_and_independent_crc() {
     let (it, ir) = chan::<FrameWord32, DefaultClock>();
     let (ot, or) = chan::<FrameWord32, DefaultClock>();
     let mut dut = FcsAppend32::default();
-    let mut sim = Running::new(dut.run(ir, ot));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, ir, ot));
     let mut input = Vec::new();
     let mut want = Vec::new();
     for n in 1..=1514 {
@@ -87,7 +91,7 @@ fn check_every_tail_bad_fcs_input_error_runts_and_timestamp_pairing() {
     let (ot, or) = chan::<FrameWord32, DefaultClock>();
     let (tt, tr) = chan::<Ts, DefaultClock>();
     let mut dut = FcsCheck32::default();
-    let mut sim = Running::new(dut.run((ir, sr), (ot, tt)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (ir, sr), (ot, tt)));
     let mut input = Vec::new();
     let mut want = Vec::new();
     let mut stamps = Vec::new();
@@ -142,6 +146,6 @@ fn check_every_tail_bad_fcs_input_error_runts_and_timestamp_pairing() {
 }
 #[test]
 fn lowers_native_crc_and_tail_logic() {
-    assert!(FcsAppend32::verilog("append32").contains("module append32("));
-    assert!(FcsCheck32::verilog("check32").contains("module check32("));
+    assert!(crate::cosim::generated("append32", FcsAppend32::verilog("append32")).contains("module append32("));
+    assert!(crate::cosim::generated("check32", FcsCheck32::verilog("check32")).contains("module check32("));
 }

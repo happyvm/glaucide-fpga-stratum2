@@ -55,9 +55,13 @@ jobs:
           if-no-files-found: error
 
   cosim:
-    name: Rust scenarios replayed on generated Verilog
+    name: Rust scenarios replayed on generated Verilog (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -65,13 +69,18 @@ jobs:
       - run: tools/setup.sh
       - name: Install Icarus Verilog
         run: sudo apt-get update && sudo apt-get install -y iverilog
-      - name: Replay instrumented scenarios
-        run: bash tools/cosim/run.sh
+      - name: Replay Rust scenarios
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: 2
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: bash tools/cosim/run.sh --shard '${{ matrix.shard }}/12' --jobs 2 --timeout 600
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: cosim-results
-          path: out/cosim/run.*/
+          name: cosim-results-${{ matrix.shard }}
+          path: |
+            out/cosim/full.*/results.csv
+            out/cosim/full.*/**/*.log
           if-no-files-found: warn
 
   fmt:

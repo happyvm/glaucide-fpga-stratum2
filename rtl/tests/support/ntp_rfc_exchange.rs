@@ -10,7 +10,8 @@ enum Service {
 }
 
 fn rfc_exchange(q: &ReqOut, service: Service, t2: u64, t3: u64, t4: u64) -> Reply {
-    use ntp_fpga::ntp_server::{rl_mult, NtpReplyMeta};
+    use crate::cosim::Running;
+use ntp_fpga::ntp_server::{rl_mult, NtpReplyMeta};
     use ntp_fpga::ntp_server32::NtpServer32;
     use txhdl::comp::tie;
 
@@ -21,7 +22,7 @@ fn rfc_exchange(q: &ReqOut, service: Service, t2: u64, t3: u64, t4: u64) -> Repl
     let (mt, mr) = chan::<NtpReplyMeta, DefaultClock>();
     let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let mut server = NtpServer32::default();
-    let mut sim = Running::new(server.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(server,
         (
             m4,
             p4,

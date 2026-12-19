@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Cycle-by-cycle tests of `ipv4_tx` (header bytes, checksum, length abort)
 // and `ipv4_rx` (rules I0-I6, truncation, err) for task T1.10.
+use crate::cosim::Running;
 use ntp_fpga::eth_rx::EthMeta;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::ipv4_rx::IpMeta;
 use ntp_fpga::ipv4_tx::IpTxReq;
 use ntp_fpga::stream::FrameByte;
-use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const LOCAL_IP: u32 = 0xC000_0201; // 192.0.2.1
@@ -89,7 +90,7 @@ fn run_tx(jobs: &[Job], gap: usize, take: impl Fn(usize) -> bool) -> Vec<TxFrame
     let (o_t, o) = chan::<FrameByte, DefaultClock>();
     ip_o.set(U::<32>::from(LOCAL_IP));
     let mut dut = Ipv4Tx::default();
-    let mut sim = Running::new(dut.run((rq, pl, ip), (h_t, o_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (rq, pl, ip), (h_t, o_t)));
     let mut next_req = 0;
     let mut pf = 0;
     let mut pi = 0;
@@ -330,7 +331,7 @@ fn run_rx_split(
     let (u_t, u) = chan::<FrameByte, DefaultClock>();
     ip_o.set(U::<32>::from(LOCAL_IP));
     let mut dut = Ipv4Rx::default();
-    let mut sim = Running::new(dut.run((m, p, ip), (im_t, i_t, um_t, u_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (m, p, ip), (im_t, i_t, um_t, u_t)));
     let mut out = RxOut::default();
     let (mut fi, mut bi) = (0usize, 0usize);
     let mut meta_sent = false;

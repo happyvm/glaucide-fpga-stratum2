@@ -14,13 +14,17 @@
 //!   per-bucket and global capacity of the rate limiter, KoD sizes.
 mod security_common;
 
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::config::{ConfigSet, Test};
 use ntp_fpga::ntp_server::{rl_index, rl_mult, NtpReplyMeta, NtpServer, KOD_RATE, RL_ENTRIES, RL_LEAK_Q16};
 use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::top::FixedSync;
 use security_common::*;
 use std::collections::VecDeque;
-use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 /// The attacker's (or client's) MAC, as seen by us: the router's MAC for
@@ -291,7 +295,7 @@ fn run_server_leak(reqs: &[UReq], rate: u16, kod: bool, leak: u16) -> Vec<(NtpRe
     let (om_t, om) = chan::<NtpReplyMeta, DefaultClock>();
     let (ob_t, ob) = chan::<FrameByte, DefaultClock>();
     let mut d = NtpServer::default();
-    let mut sim = Running::new(d.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(d,
         (
             m4,
             r4,

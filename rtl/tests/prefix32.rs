@@ -1,6 +1,10 @@
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::prefix32::{PrefixHead32, PrefixStrip32};
 use ntp_fpga::stream32::FrameWord32;
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 fn exercise<const L: usize, const SUM_BITS: usize>() {
@@ -49,7 +53,7 @@ fn exercise<const L: usize, const SUM_BITS: usize>() {
     let (ht, hr) = chan::<PrefixHead32, DefaultClock>();
     let (ot, or) = chan::<FrameWord32, DefaultClock>();
     let mut dut = PrefixStrip32::<L, SUM_BITS>::default();
-    let mut sim = Running::new(dut.run(ir, (ht, ot)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, ir, (ht, ot)));
     let mut sent = 0;
     let mut heads = Vec::new();
     let mut sums = Vec::new();
@@ -109,5 +113,5 @@ fn udp_aligned_every_tail_and_stalls() {
 }
 #[test]
 fn lowers_native_word_alignment() {
-    assert!(PrefixStrip32::<14>::verilog("strip14").contains("module strip14("));
+    assert!(crate::cosim::generated("strip14", PrefixStrip32::<14>::verilog("strip14")).contains("module strip14("));
 }

@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-use ntp_fpga::root_distance::{add_phi_sat, add_sat, disp_sat, half_sat, jitter_sat, MAX};
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use ntp_fpga::root_distance::MAX;
+use txhdl::comp::Clock;
+crate::cosim::replay_combination!(add_phi_sat, ntp_fpga::root_distance::add_phi_sat, (base: U<33>, phi: U<52>) -> U<33>);
+crate::cosim::replay_combination!(add_sat, ntp_fpga::root_distance::add_sat, (a: U<33>, b: U<33>) -> U<33>);
+crate::cosim::replay_combination!(disp_sat, ntp_fpga::root_distance::disp_sat, (root_disp: U<32>, disp: U<64>) -> U<33>);
+crate::cosim::replay_combination!(half_sat, ntp_fpga::root_distance::half_sat, (root_delay: U<32>, delay: U<64>, min_disp: U<34>) -> U<33>);
+crate::cosim::replay_combination!(jitter_sat, ntp_fpga::root_distance::jitter_sat, (jitter: U<64>, rho: U<33>) -> U<33>);
 use txhdl::types::U;
 
 fn verify(rdl: u32, dly: u64, rds: u32, dsp: u64, jit: u64, min_disp: u64, rho: u64, phi: u64) {

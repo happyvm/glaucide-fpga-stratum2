@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Direct checks of the native NTP channels, including stalls independent
 //! of the MAC, UDP parser and the two consumers' protocol validation.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::ntp_demux32::NtpDemux32;
 use ntp_fpga::ntp_reply_route32::{NtpReplyRoute32, TX_LATENCY_V4, TX_LATENCY_V6};
 use ntp_fpga::ntp_server::NtpReplyMeta;
 use ntp_fpga::stream::Meta;
 use ntp_fpga::stream32::FrameWord32;
 use std::collections::VecDeque;
-use txhdl::comp::{chan, signal, DefaultClock, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, signal, DefaultClock, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 #[derive(Default)]
@@ -82,7 +86,7 @@ fn only_the_first_octet_selects_the_consumer_even_on_partial_or_corrupt_frames()
     let (sp, srv_words) = chan();
     let (cp, cli_words) = chan();
     let mut dut = NtpDemux32::default();
-    let mut sim = Running::new(dut.run((mr, pr), (sm, sp, cm, cp)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mr, pr), (sm, sp, cm, cp)));
     let mut words = Payloads::default();
     let mut headers = VecDeque::new();
     let mut expected = [VecDeque::new(), VecDeque::new()];
@@ -147,7 +151,7 @@ fn reply_route_keeps_the_address_ports_and_latency_of_each_family_during_stalls(
     let (p6, words6) = chan();
     let (lat, latency) = signal::<U<64>, DefaultClock>();
     let mut dut = NtpReplyRoute32::default();
-    let mut sim = Running::new(dut.run((mr, pr), (m4, p4, m6, p6, lat)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mr, pr), (m4, p4, m6, p6, lat)));
     let mut headers = VecDeque::new();
     let mut expected = [VecDeque::new(), VecDeque::new()];
     let mut words = Payloads::default();

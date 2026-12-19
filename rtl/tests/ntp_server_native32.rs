@@ -1,10 +1,14 @@
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::ntp_server::{rl_index, rl_mult, NtpReplyMeta};
 use ntp_fpga::ntp_server32::NtpServer32Of;
 use ntp_fpga::config::Board;
 use ntp_fpga::stream::Meta;
 use ntp_fpga::stream32::FrameWord32;
 use std::collections::VecDeque;
-use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 const SECRET: u64 = 0x539d_21f4_87ab_361d;
 const NOW: u64 = 0x12345678_90000000;
@@ -334,7 +338,7 @@ fn exercise_status_profile<const XL: bool>(
         }
     }
     let state = dut.st.clone();
-    let mut sim = Running::new(dut.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(dut,
         (
             m4,
             p4,
@@ -887,7 +891,7 @@ fn with_xleave_control(
     let events = dut.xl_events.clone();
     let hash_step = dut.hs.clone();
     let bucket_ready = dut.bucket_ready.clone();
-    let mut sim = Running::new(dut.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(dut,
         (
             m4, p4, m6, p6, t, sync_wire, tie(U::from(2u8)),
             tie(U::from(1u8)), tie(U::from(1u8)), tie(U::from(1u8)),

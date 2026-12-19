@@ -4,6 +4,10 @@
 //! the `learn` output of icmpv6; references are built here by an independent
 //! byte-level implementation and by literals computed with the Python model
 //! (`tools/golden/responder.py::solicit`, cross-checked with scapy).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::eth_rx::{EthMeta, EthRx};
 use ntp_fpga::eth_tx::EthHdr;
@@ -13,7 +17,7 @@ use ntp_fpga::ipv6_tx::{Ip6TxReq, Ipv6Tx};
 use ntp_fpga::nbr_cache::NbrCache;
 use ntp_fpga::stream::{FrameByte, Ts};
 use ntp_fpga::tx_arb::TxArb;
-use txhdl::comp::{chan, join2, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const MAC: u64 = 0x0200_0000_0001;
@@ -216,18 +220,18 @@ fn run(b: &Bench) -> Out {
     );
     let mut sim = Running::new(join2(
         join2(
-            d_eth.run((in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
-            d_rx.run((v6m, v6p, ll1, gua1, gv1, sn2), (im_t, i_t, um_t, u_t)),
+            crate::cosim::replay_run!(d_eth, (in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
+            crate::cosim::replay_run!(d_rx, (v6m, v6p, ll1, gua1, gv1, sn2), (im_t, i_t, um_t, u_t)),
         ),
         join2(
             join2(
-                d_icmp.run((im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
+                crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
                 join2(
-                    d_tx.run((rq, op), (h3_t, p3_t)),
-                    d_cache.run((cl_r, lk_r, fl), (rsp_t,)),
+                    crate::cosim::replay_run!(d_tx, (rq, op), (h3_t, p3_t)),
+                    crate::cosim::replay_run!(d_cache, (cl_r, lk_r, fl), (rsp_t,)),
                 ),
             ),
-            d_arb.run((h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
+            crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
         ),
     ));
     let _keep = (&h0_t, &p0_t, &h1_t, &p1_t, &h2_t, &p2_t);
@@ -671,7 +675,7 @@ fn cache_run(s: &CacheScript, cycles: usize, rsp_gap: usize) -> Vec<(bool, u64)>
     let (kt, kr) = chan::<U<128>, DefaultClock>();
     let (st, sr) = chan::<ArpEntry, DefaultClock>();
     let mut dut = NbrCache::default();
-    let mut sim = Running::new(dut.run((lr, kr, fl), (st,)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (lr, kr, fl), (st,)));
     let (mut li, mut ki) = (0, 0);
     let mut out = vec![];
     for t in 0..cycles {
@@ -851,6 +855,6 @@ fn resolve_with_flush() {
 
 #[test]
 fn lowers_to_verilog() {
-    assert!(Icmpv6::verilog("icmpv6").contains("module icmpv6"));
-    assert!(NbrCache::verilog("nbr_cache").contains("module nbr_cache"));
+    assert!(crate::cosim::generated("icmpv6", Icmpv6::verilog("icmpv6")).contains("module icmpv6"));
+    assert!(crate::cosim::generated("nbr_cache", NbrCache::verilog("nbr_cache")).contains("module nbr_cache"));
 }

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Exercise the native word port directly, without the MII width adapters.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::tx_words32::TxCompletion;
 use ntp_fpga::stream32::FrameWord32;
 use ntp_fpga::tx_words32::TxWords32G;
-use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit,U};
 
 #[test]
@@ -12,7 +16,7 @@ fn native_commit_store_sustains_one_word_per_cycle() {
     let (otx,orx)=chan::<FrameWord32,DefaultClock>();
     let (stx,_srx)=chan::<TxCompletion,DefaultClock>();
     let mut dut=TxWords32G::<10,1024,11,DefaultClock,DefaultClock>::default();
-    let mut sim=Running::new(dut.run((rx,tie(U::<96>::from(0u8)),tie(Bit::Zero),tie(Bit::Zero)),(stx,otx)));
+    let mut sim=Running::new(crate::cosim::replay_run!(dut, (rx,tie(U::<96>::from(0u8)),tie(Bit::Zero),tie(Bit::Zero)),(stx,otx)));
     let mut sent=0;let mut got=Vec::new();let mut input_cycles=Vec::new();
     for t in 0..500 {
         if sent<64 && tx.ready().to_bool() {
@@ -46,7 +50,7 @@ fn completion_type_and_cookie_follow_only_successful_frames() {
     let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
     let (bad, bad_i) = signal::<Bit, DefaultClock>();
     let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true>::default();
-    let mut sim = Running::new(dut.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(dut,
         (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, bad_i), (stx, otx),
     ));
     let mut input = std::collections::VecDeque::new();
@@ -173,7 +177,7 @@ fn cookie_slices_survive_a_full_tx_store_on_each_beat() {
             let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
             let mut dut = TxWords32G::<5, 32, 6, DefaultClock, DefaultClock, true>::default();
             let (wp, rp, pos) = (dut.wptr.clone(), dut.rb.clone(), dut.word_pos.clone());
-            let mut sim = Running::new(dut.run(
+            let mut sim = Running::new(crate::cosim::replay_run!(dut,
                 (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx),
             ));
 
@@ -225,7 +229,7 @@ fn full_cookie_fifo_allows_abort_then_stalls_only_the_next_commit() {
     let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true>::default();
     let (wp, rp) = (dut.cookie_wr.clone(), dut.cookie_rd.clone());
     let (commit, pos) = (dut.cptr.clone(), dut.word_pos.clone());
-    let mut sim = Running::new(dut.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(dut,
         (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx),
     ));
 

@@ -4,13 +4,16 @@
 //! (cycles per event, step pulse, back-pressure), saturation and
 //! anti-windup, `valid = 0` events, and a short closed loop with the real
 //! `DisciplinedClock` (trim latency, exact step).
+#[path = "support/cosim.rs"]
+mod cosim;
+use cosim::Running;
 use ntp_fpga::clock::{DisciplinedClock, INCR, MAXTRIM as CLK_MAXTRIM};
 use ntp_fpga::ntp_types::Selected;
 use ntp_fpga::servo::{
     process_cycles, Servo, ServoOf, CQ, CS, FREQ, MAXTRIM, NSET, PANIC, SPIK, STEPT_Q, SYNC,
 };
 use std::future::Future;
-use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Running, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 #[path = "support/ntp_rfc_discipline.rs"]
@@ -21,9 +24,13 @@ const M96: u128 = (1u128 << 96) - 1;
 /// Longest processing (poll 10) plus margin.
 const SETTLE: usize = 70;
 
+use txhdl::comp::Clock;
+crate::cosim::replay_combination!(above_step, ntp_fpga::servo::above_step, (th: U<64>) -> Bit);
+crate::cosim::replay_combination!(above_panic, ntp_fpga::servo::above_panic, (th: U<64>) -> Bit);
+
 #[test]
 fn signed_threshold_boundaries_and_extreme_offsets() {
-    use ntp_fpga::servo::{above_step,above_panic,PANICT_Q};
+    use ntp_fpga::servo::PANICT_Q;
     let mut offsets=vec![0,1,u64::MAX,1u64<<63,(1u64<<63)-1,1u64<<32,u64::MAX-(1u64<<32)+1];
     for k in [STEPT_Q,PANICT_Q] {
         for d in [k-1,k,k+1] {offsets.push(d);offsets.push(d.wrapping_neg());}
@@ -99,7 +106,7 @@ fn bench_profile<const TAGGED: bool, const DEDUP: bool>() -> Bench<impl Future<O
     let (sy_o, o_synced) = signal::<Bit, DefaultClock>();
     let (correction_o, corrected_at) = signal::<U<64>, DefaultClock>();
     let u: &'static mut ServoOf<TAGGED, DEDUP> = Box::leak(Box::default());
-    let sim = Running::new(u.run((rx, poll_i, time_i), (t_o, s_o, e_o, st_o, sy_o, correction_o)));
+    let sim = Running::new(cosim::replay_run!(u, (rx, poll_i, time_i), (t_o, s_o, e_o, st_o, sy_o, correction_o)));
     poll.set(U::<8>::from(6u8));
     time.set(U::<96>::from(0u32));
     Bench {
@@ -891,8 +898,8 @@ fn drives_the_disciplined_clock() {
     // The servo's time input is the clock's output.
     let time_tap = time_i.clone();
     let mut sim = Running::new(join2(
-        s.run((rx, poll_i, time_i), (trim_o, step_o, se_o, st_o, sy_o, corrected_o)),
-        c.run(
+        crate::cosim::replay_run!(s, (rx, poll_i, time_i), (trim_o, step_o, se_o, st_o, sy_o, corrected_o)),
+        crate::cosim::replay_run!(c,
             (trim_i.clone(), step_i.clone(), se_i.clone()),
             (time_o, stepped_o),
         ),
@@ -978,6 +985,6 @@ fn drives_the_disciplined_clock() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = Servo::verilog("servo");
+    let v = crate::cosim::generated("servo", Servo::verilog("servo"));
     assert!(v.contains("module servo"), "{v}");
 }

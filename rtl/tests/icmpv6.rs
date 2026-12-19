@@ -3,6 +3,10 @@
 //! icmpv6 -> ipv6_tx -> tx_arb source 3, registered channels between all
 //! units, against `ping6.hex`, `ndp_ns_na.hex`, `neg_ndp_hoplimit.hex`, plus
 //! echo / NDP cases built here (references written independently of the RTL).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::eth_rx::{EthMeta, EthRx};
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::icmpv6::{Icmpv6, NdLearn};
@@ -10,7 +14,7 @@ use ntp_fpga::ipv6_rx::{Ip6Meta, Ipv6Rx};
 use ntp_fpga::ipv6_tx::{Ip6TxReq, Ipv6Tx};
 use ntp_fpga::stream::{FrameByte, Ts};
 use ntp_fpga::tx_arb::TxArb;
-use txhdl::comp::{chan, join2, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const MAC: u64 = 0x0200_0000_0001;
@@ -105,15 +109,15 @@ fn chain(
     );
     let mut sim = Running::new(join2(
         join2(
-            d_eth.run((in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
-            d_rx.run((v6m, v6p, ll1, gua1, gv1, sn2), (im_t, i_t, um_t, u_t)),
+            crate::cosim::replay_run!(d_eth, (in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
+            crate::cosim::replay_run!(d_rx, (v6m, v6p, ll1, gua1, gv1, sn2), (im_t, i_t, um_t, u_t)),
         ),
         join2(
             join2(
-                d_icmp.run((im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
-                d_tx.run((rq, op), (h3_t, p3_t)),
+                crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
+                crate::cosim::replay_run!(d_tx, (rq, op), (h3_t, p3_t)),
             ),
-            d_arb.run((h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
+            crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
         ),
     ));
     let _keep = (&rs_t, &h0_t, &p0_t, &h1_t, &p1_t, &h2_t, &p2_t);
@@ -793,6 +797,6 @@ fn ns_frame_err_gives_nothing() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = Icmpv6::verilog("icmpv6");
+    let v = crate::cosim::generated("icmpv6", Icmpv6::verilog("icmpv6"));
     assert!(v.contains("module icmpv6"), "icmpv6");
 }

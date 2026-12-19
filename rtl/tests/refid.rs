@@ -2,6 +2,9 @@
 //! Tests of the reference id helpers (T4.6). Literals come from Python:
 //! `hashlib.md5(msg).hexdigest()` and `tools/golden/ntp.py`
 //! (`refid_ipv4`, `refid_ipv6`).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
 use ntp_fpga::refid::{md5, refid_ipv4, refid_ipv6};
 
 fn hex(b: &[u8]) -> String {

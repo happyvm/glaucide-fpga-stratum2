@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the Ethernet CRC-32 (T1.3): `crc32_step` and `FrameCrc`.
 //! Expected values come from Python's `zlib.crc32`, not from this code.
-use ntp_fpga::crc32::{crc32_step, Crc, FrameCrc, INIT, POLY};
+use crate::cosim::Running;
+use ntp_fpga::crc32::{Crc, FrameCrc, INIT, POLY};
 use ntp_fpga::stream::FrameByte;
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::U;
 #[path = "support/cosim.rs"]
 mod cosim;
+
+use txhdl::comp::Clock;
+crate::cosim::replay_combination!(crc32_step, ntp_fpga::crc32::crc32_step, (crc: U<32>, byte: U<8>) -> U<32>);
 
 /// A 60-byte frame: destination and source in the `02:00:00:00:00:xx`
 /// fixture range, EtherType 0x0800, a 46-byte payload.
@@ -63,11 +67,7 @@ fn run(frames: &[Vec<u8>]) -> Vec<Crc> {
     let (tx, rx) = chan::<FrameByte, DefaultClock>();
     let (out_tx, out) = chan::<Crc, DefaultClock>();
     let mut unit = FrameCrc::default();
-    let _capture = cosim::Capture::start(
-        || FrameCrc::lowered("dut"),
-        & [("dut", &unit), ("bytes", &rx), ("out", &out_tx)],
-    );
-    let mut sim = Running::new(unit.run(rx, out_tx));
+    let mut sim = Running::new(crate::cosim::replay_run!(unit, rx, out_tx));
     let mut bytes: Vec<FrameByte> = Vec::new();
     for f in frames {
         for (i, &d) in f.iter().enumerate() {

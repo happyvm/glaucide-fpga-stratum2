@@ -12,11 +12,15 @@
 //!   print(hashlib.md5(ipaddress.IPv6Address('2001:db8::99').packed).digest()[:4].hex())"
 //! # -> b70a6091 (the golden Reference ID of tools/golden/vectors.py)
 //! ```
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::config::{
     eui64_global, eui64_link_local, ip6_is_valid_gateway, mac_is_unicast, solicited_node_low24,
     Board, BoardFrance, Config, ConfigSet, ServerCmac, Test,
 };
-use txhdl::comp::{signal, DefaultClock, In, Running, Unit};
+use txhdl::comp::{signal, DefaultClock, In, Unit};
 use txhdl::types::{Bit, U};
 
 // ---------------------------------------------------------------- EUI-64
@@ -264,7 +268,7 @@ fn bench<C: ConfigSet + 'static>() -> (Wires, Running<impl std::future::Future<O
     let (rate_d, rate_limit) = signal::<U<16>, DefaultClock>();
 
     let c: &'static mut Config<C> = Box::leak(Box::default());
-    let sim = Running::new(c.run(
+    let sim = Running::new(crate::cosim::replay_run!(c,
         (),
         (
             local_mac_d,
@@ -458,8 +462,8 @@ fn local_mac_wire_is_unicast_in_simulation() {
 
 #[test]
 fn verilog_lowers_both_sets() {
-    let b = Config::<Board>::verilog("config_board");
+    let b = crate::cosim::generated("config_board", Config::<Board>::verilog("config_board"));
     assert!(b.contains("module config_board"), "Board lowers to Verilog");
-    let t = Config::<Test>::verilog("config_test");
+    let t = crate::cosim::generated("config_test", Config::<Test>::verilog("config_test"));
     assert!(t.contains("module config_test"), "Test lowers to Verilog");
 }

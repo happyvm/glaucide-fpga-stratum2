@@ -23,6 +23,9 @@
 //! (about 1 300 frames in all, under a minute each).
 mod security_common;
 
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
 use ntp_fpga::top::FixedSync;
 use security_common::*;
 

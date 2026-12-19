@@ -2,10 +2,21 @@
 //! Tests of the RFC 1071 checksum unit and its pseudo-header seeds (T3.2).
 //! Expected values come from `tools/golden/csum.py` (embedded as literals)
 //! or from the bitwise reference below, not from the unit.
-use ntp_fpga::csum::{csum_add, csum_fold, pseudo_v4, pseudo_v6, udp_csum_final, Csum, CsumOut};
+#[path = "support/cosim.rs"]
+mod cosim;
+use cosim::Running;
+use ntp_fpga::csum::{Csum, CsumOut};
 use ntp_fpga::stream::FrameByte;
-use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
-use txhdl::types::U;
+use txhdl::comp::{chan, signal, DefaultClock, Unit};
+use txhdl::types::{Bit,U};
+use txhdl::comp::Clock;
+
+crate::cosim::replay_combination!(csum_add, ntp_fpga::csum::csum_add, (acc: U<32>, word: U<16>) -> U<32>);
+crate::cosim::replay_combination!(csum_fold, ntp_fpga::csum::csum_fold, (acc: U<32>) -> U<16>);
+crate::cosim::replay_combination!(csum_ok, ntp_fpga::csum::csum_ok, (acc: U<32>) -> Bit);
+crate::cosim::replay_combination!(pseudo_v4, ntp_fpga::csum::pseudo_v4, (src: U<32>, dst: U<32>, proto: U<8>, len: U<16>) -> U<32>);
+crate::cosim::replay_combination!(pseudo_v6, ntp_fpga::csum::pseudo_v6, (src: U<128>, dst: U<128>, next: U<8>, len: U<32>) -> U<32>);
+crate::cosim::replay_combination!(udp_csum_final, ntp_fpga::csum::udp_csum_final, (sum: U<16>) -> U<16>);
 
 /// One's complement addition of two 16-bit words, written bit by bit: a
 /// ripple-carry adder whose carry out is added back at bit 0.
@@ -68,7 +79,7 @@ fn run(streams: &[(Vec<u8>, u32)], garbage: Option<u32>, sequential: bool) -> Ve
     let (seed_out, seed) = signal::<U<32>, DefaultClock>();
     let (out_tx, out) = chan::<CsumOut, DefaultClock>();
     let mut unit = Csum::default();
-    let mut sim = Running::new(unit.run((rx, seed), out_tx));
+    let mut sim = Running::new(cosim::replay_run!(unit, (rx, seed), out_tx));
 
     // (byte, index in its stream, seed to set when it is sent) in order.
     let mut queue: Vec<(FrameByte, usize, Option<u32>)> = Vec::new();
@@ -392,7 +403,6 @@ fn pseudo_v6_seed_matches_python() {
 /// 65535 representable by the 32-bit accumulator, and both adjacent values.
 #[test]
 fn receiver_checksum_accepts_every_negative_zero_representation() {
-    use ntp_fpga::csum::csum_ok;
     assert!(!csum_ok(U::from(0u32)).to_bool());
     for k in 1u32..=65537 {
         let sum = k * 65535;

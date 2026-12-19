@@ -35,6 +35,7 @@
 // selection (`rid0`, `str0`, `off0`, `dly0`, `t40`, the fields of the last
 // `PeerStat` of peer 0, i.e. of the last `Sample` through the clock
 // filter), the servo's step register and the clock's accumulator.
+use crate::cosim::Running;
 use ntp_fpga::clock::{PipelinedDisciplinedClock as DisciplinedClock, INCR};
 use ntp_fpga::clocks::{ClkRx, ClkTx};
 use ntp_fpga::config::{eui64_link_local, BoardAconet, BoardFrance, ConfigSet, Test};
@@ -47,7 +48,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
-use txhdl::comp::{chan, join2, now, signal, Clock, In, Out, Reg, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, now, signal, Clock, In, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 // ------------------------------------------------------------ configuration
@@ -722,7 +723,7 @@ fn pins_configured<C: ConfigSet + 'static, K: TestClock + 'static>(
     mdio_o_.set(Bit::One);
     er_o.set(Bit::Zero);
     let t0 = now();
-    let sim = Running::new(top.run(
+    let sim = Running::new(crate::cosim::replay_run!(top,
         (rxd, dv, er, mdio_i),
         (txd_o, en_o, o(), o(), o(), o(), o(), o(), o()),
     ));
@@ -1667,7 +1668,7 @@ fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
                     (tsfd_o, und_o),
                 ),
             ),
-            core.run((raw_rx, rsfd, tsfd, und), txf_tx),
+            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), txf_tx),
         ));
         let mut seen = 0;
         while now() - t0 < max_ticks {
@@ -1875,7 +1876,7 @@ fn server_t3_error_with_client_wired() {
 #[test]
 fn with_client_netlist_has_the_client_side() {
     use ntp_fpga::top::fix_rst_clash;
-    let v = fix_rst_clash(&BoardUnderTest::verilog("arty_top"));
+    let v = crate::cosim::generated("arty_top", fix_rst_clash(&BoardUnderTest::verilog("arty_top")));
     for m in [
         "core_client",
         "core_demux4",
@@ -1917,7 +1918,7 @@ fn udp_arb_alternates_whole_packets() {
     let (q_tx, q_rx) = chan::<UdpTxReq, DefaultClock>();
     let (y_tx, y_rx) = chan::<FrameByte, DefaultClock>();
     let mut arb = UdpArb4::default();
-    let mut sim = Running::new(arb.run((r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
     // Source s, packet k: sport = s, len = 3 + k, payload bytes 16 s + i.
     let todo: Vec<Vec<(UdpTxReq, Vec<u8>)>> = (0..2u16)
         .map(|s| {

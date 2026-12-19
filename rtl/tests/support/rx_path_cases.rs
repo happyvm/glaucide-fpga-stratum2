@@ -20,13 +20,14 @@
 // of that edge, as in the design where `NtpClock` drives it. The
 // reference of a frame's stamp is the time of the edge at which the SFD
 // nibble is sampled.
+use crate::cosim::Running;
 use ntp_fpga::clocks::ClkRx;
 use ntp_fpga::mii_rx::MiiRx;
 use ntp_fpga::rx_path::{RX_STAMP_BIAS, STAMP_DEPTH};
 use ntp_fpga::stream::{FrameByte, Ts};
 use std::cell::RefCell;
 use std::rc::Rc;
-use txhdl::comp::{chan, join2, now, signal, Clock, DefaultClock, Out, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, now, signal, Clock, DefaultClock, Out, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 /// `clk_sys`: 10 ns.
@@ -231,7 +232,7 @@ fn run_path<R: Clock, S: Clock>(
                     (),
                     (raw_tx, sfd_o),
                 ),
-                path.run((raw_rx, sfd_i, time_i), (fr_tx, st_tx)),
+                crate::cosim::replay_run!(path, (raw_rx, sfd_i, time_i), (fr_tx, st_tx)),
             ),
             <Sink<_> as Unit<(Rx<FrameByte, S>, Rx<Ts, S>), ()>>::run(
                 &mut sink,
@@ -620,8 +621,8 @@ fn with_mii_rx_at_ratio_1() {
     let mut mii = MiiRx::default();
     let mut path = RxPath::<ClkRx, DefaultClock>::default();
     let mut sim = Running::new(join2(
-        mii.run((d, dv, er), (m_tx, sfd_o)),
-        path.run((m_rx, sfd_i, time_i), (fr_tx, st_tx)),
+        crate::cosim::replay_run!(mii, (d, dv, er), (m_tx, sfd_o)),
+        crate::cosim::replay_run!(path, (m_rx, sfd_i, time_i), (fr_tx, st_tx)),
     ));
     // One tick is 5 ns here: DefaultClock has a period of 2 ticks.
     let tick_ps = 5000u128;

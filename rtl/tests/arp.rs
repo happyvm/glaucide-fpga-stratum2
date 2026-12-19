@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Cycle-by-cycle tests of the ARP unit (T1.9): reference vector, cache,
 //! resolution, priority, backpressure.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::arp::{Arp, ArpEntry, ArpTiming, ArpWith, Board, Sim};
 use ntp_fpga::eth_rx::EthMeta;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::stream::FrameByte;
-use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const MAC: u64 = 0x0200_0000_0001;
@@ -88,7 +92,7 @@ fn run_t<T: ArpTiming>(s: &Script, cycles: usize, take: impl Fn(usize) -> bool) 
     ip_o.set(U::<32>::from(IP));
     fl_o.set(Bit::Zero);
     let mut dut = ArpWith::<T>::default();
-    let mut sim = Running::new(dut.run((mr, pr, mac, ip, rr, lr, fl), (ht, ot, st)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mr, pr, mac, ip, rr, lr, fl), (ht, ot, st)));
     let mut out = Out::default();
     let mut fi = 0usize; // current frame
     let mut bi = 0usize; // 0 = meta not sent; k = k-1 payload bytes sent

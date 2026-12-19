@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clock::{DisciplinedClock, DisciplinedClockOf, INCR};
 use ntp_fpga::clocks::{ClkNet50 as N, ClkSync25 as S};
 use ntp_fpga::split_clock::{
@@ -7,7 +11,7 @@ use ntp_fpga::split_clock::{
 use std::cell::RefCell;
 use std::rc::Rc;
 use txhdl::comp::{
-    chan, join2, signal, tie, Clock, DefaultClock as F, In, Out, Reg, Running, Unit,
+    chan, join2, signal, tie, Clock, DefaultClock as F, In, Out, Reg, Unit,
 };
 use txhdl::types::{Bit, U};
 #[derive(Default)]
@@ -38,7 +42,7 @@ fn time_feed<D: Clock, const DIV: u8>(initial: u128) -> bool {
     let (a, b) = signal::<U<96>, F>();
     let (c, d) = signal::<U<96>, D>();
     let src = source.v;
-    let mut sim = Running::new(join2(source.run((), a), feed.run(b, c)));
+    let mut sim = Running::new(join2(source.run((), a), crate::cosim::replay_run!(feed, b, c)));
     let (mut last, mut updates, mut gap) = (0u128, 0u32, None);
     let mut wrapped = false;
     for _ in 0..4000 {
@@ -118,12 +122,12 @@ fn exercise_step_crossing<const MASKED: bool>() {
     let (bo, _) = signal::<U<96>, F>();
     let (bmo, _) = signal::<Bit, F>();
     let mut sim = Running::new(join2(
-        join2(sender.run((tr, st, en), at), cdc.run(ar, bt)),
+        join2(crate::cosim::replay_run!(sender, (tr, st, en), at), crate::cosim::replay_run!(cdc, ar, bt)),
         join2(
-            receive.run(br, (tro, sto, eo)),
+            crate::cosim::replay_run!(receive, br, (tro, sto, eo)),
             join2(
-                clock.run((tri, sti.clone(), ei.clone()), (timeo, marko)),
-                baseline.run(
+                crate::cosim::replay_run!(clock, (tri, sti.clone(), ei.clone()), (timeo, marko)),
+                crate::cosim::replay_run!(baseline,
                     (
                         tie(U::<32>::from(0u8)),
                         tie(U::<96>::from(0u8)),
@@ -189,10 +193,10 @@ fn clock_commands_preserve_trim_and_step_pairing() {
         pulse_o.set(Bit::Zero);
     };
     let mut sim = Running::new(join2(
-        join2(drive, sender.run((trim_i, step_i, pulse_i), send)),
+        join2(drive, crate::cosim::replay_run!(sender, (trim_i, step_i, pulse_i), send)),
         join2(
-            cdc.run(cross_in, cross_out),
-            receiver.run(recv, (trim_dst, step_dst, pulse_dst)),
+            crate::cosim::replay_run!(cdc, cross_in, cross_out),
+            crate::cosim::replay_run!(receiver, recv, (trim_dst, step_dst, pulse_dst)),
         ),
     ));
     let mut last_trim = 0;
@@ -249,13 +253,13 @@ fn utc_leap_crosses_25_to_100_mhz_and_updates_the_accumulator_once() {
         let (fast_step_o, fast_step) = signal::<U<96>, F>();
         let (fast_pulse_o, fast_pulse) = signal::<Bit, F>();
         let mut sim = Running::new(join2(
-            join2(clock.run((trim, fast_step, fast_pulse), (fast_o, stepped_o)), feed.run(fast, slow_o)),
+            join2(crate::cosim::replay_run!(clock, (trim, fast_step, fast_pulse), (fast_o, stepped_o)), crate::cosim::replay_run!(feed, fast, slow_o)),
             join2(
-                leap.run((slow, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
+                crate::cosim::replay_run!(leap, (slow, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
                     tie(U::<96>::from(0u8)), tie(Bit::Zero)), (status_o, step_o, pulse_o)),
-                join2(send.run((tie(U::<32>::from(0u8)), step, pulse), commands),
-                    join2(cross.run(command_input, command_output),
-                        receive.run(command_receive, (trim_o, fast_step_o, fast_pulse_o)))),
+                join2(crate::cosim::replay_run!(send, (tie(U::<32>::from(0u8)), step, pulse), commands),
+                    join2(crate::cosim::replay_run!(cross, command_input, command_output),
+                        crate::cosim::replay_run!(receive, command_receive, (trim_o, fast_step_o, fast_pulse_o)))),
             ),
         ));
         let mut last_time = initial;
@@ -300,10 +304,10 @@ fn status_snapshots_never_mix_epochs() {
     let (rdlo, rdl) = signal::<U<32>, N>();
     let (rdso, rds) = signal::<U<32>, N>();
     let mut sim = Running::new(join2(
-        sender.run((si, sti, ii, i6i, ti, dli, dsi), ot),
+        crate::cosim::replay_run!(sender, (si, sti, ii, i6i, ti, dli, dsi), ot),
         join2(
-            cdc.run(orr, nt),
-            receiver.run(nr, (syo, ssto, rio, ri6o, rtso, rdlo, rdso)),
+            crate::cosim::replay_run!(cdc, orr, nt),
+            crate::cosim::replay_run!(receiver, nr, (syo, ssto, rio, ri6o, rtso, rdlo, rdso)),
         ),
     ));
     let mut last = 0;
@@ -347,7 +351,7 @@ fn sync25_ages_dispersion_and_expires_across_era_without_a_step() {
     let (li_o, li) = signal::<U<2>, S>();
     let mut state = SyncStateOf::<true>::default();
     let start = 0xffff_fffe_0000_0000u64;
-    let mut sim = Running::new(state.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(state,
         (
             input, now_in, tie(Bit::One), tie(U::from(start)), tie(U::from(0xe8u8)),
             tie(U::from(1u8)), tie(U::from(2u8)), tie(U::from(3u8)), tie(U::from(4u8)),

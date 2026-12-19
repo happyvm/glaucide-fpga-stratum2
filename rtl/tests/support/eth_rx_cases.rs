@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Table-driven tests of the Ethernet filter and classifier (T1.5).
+use crate::cosim::Running;
 use ntp_fpga::eth_rx::EthMeta;
 use ntp_fpga::stream::{FrameByte, Ts};
-use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, DefaultClock, Unit};
 use txhdl::types::U;
 
 const MAC: u64 = 0x0223_4567_89ab;
@@ -90,7 +91,7 @@ fn run(
     mac_o.set(U::<48>::from(MAC));
     sn_o.set(U::<24>::from(SN));
     let mut dut = EthRx::default();
-    let mut sim = Running::new(dut.run((in_rx, mac, sn, st_rx), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (in_rx, mac, sn, st_rx), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)));
     // The input as a stream of (byte, idle-before) items.
     let mut q: Vec<Option<FrameByte>> = vec![];
     for f in frames {

@@ -4,6 +4,7 @@
 // the whole chain eth_rx -> ipv6_rx -> udp6_rx -> (echo stand-in) ->
 // udp6_tx -> ipv6_tx -> tx_arb source 3 -> eth_tx against `ntp6_basic.hex`
 // and the negative IPv6/UDP vectors, and the lowering to Verilog.
+use crate::cosim::Running;
 use ntp_fpga::eth_rx::{EthMeta, EthRx};
 use ntp_fpga::eth_tx::{EthHdr, EthTx};
 use ntp_fpga::ipv6_rx::{Ip6Meta, Ipv6Rx};
@@ -12,7 +13,7 @@ use ntp_fpga::stream::{FrameByte, Meta, Ts};
 use ntp_fpga::tx_arb::TxArb;
 use ntp_fpga::udp6_rx::Udp6Rx;
 use ntp_fpga::udp6_tx::Udp6TxReq;
-use txhdl::comp::{chan, join2, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const MAC: u64 = 0x0200_0000_0001;
@@ -165,7 +166,7 @@ fn tx_run(jobs: &[TxJob], gap: usize, take: impl Fn(usize) -> bool) -> (Vec<TxOu
     let (oq_t, oq) = chan::<Ip6TxReq, DefaultClock>();
     let (op_t, op) = chan::<FrameByte, DefaultClock>();
     let mut d = Udp6Tx::default();
-    let mut sim = Running::new(d.run((rq, py), (oq_t, op_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(d, (rq, py), (oq_t, op_t)));
     // Event queue: request first, then the payload bytes.
     enum Ev {
         Req(usize),
@@ -539,7 +540,7 @@ fn rx_run(inp: &[RxIn], gap: usize, take: impl Fn(usize) -> bool) -> RxOut {
     let (nm_t, nm) = chan::<Meta, DefaultClock>();
     let (np_t, np) = chan::<FrameByte, DefaultClock>();
     let mut d = Udp6Rx::default();
-    let mut sim = Running::new(d.run((m_r, p_r), (nm_t, np_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(d, (m_r, p_r), (nm_t, np_t)));
     // (meta to send with the first byte of the datagram) / byte / gap.
     let mut q: Vec<(Option<usize>, Option<FrameByte>)> = vec![];
     for (i, x) in inp.iter().enumerate() {
@@ -988,19 +989,19 @@ fn chain(
     let mut sim = Running::new(join2(
         join2(
             join2(
-                d_eth.run((in_r, mac, sn, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
-                d_rx.run((v6m, v6p, ll, gua, gv, sn2), (im_t, i_t, um_t, u_t)),
+                crate::cosim::replay_run!(d_eth, (in_r, mac, sn, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
+                crate::cosim::replay_run!(d_rx, (v6m, v6p, ll, gua, gv, sn2), (im_t, i_t, um_t, u_t)),
             ),
             join2(
-                d_urx.run((um, u), (nm_t, np_t)),
-                d_utx.run((rq, py), (oq_t, op_t)),
+                crate::cosim::replay_run!(d_urx, (um, u), (nm_t, np_t)),
+                crate::cosim::replay_run!(d_utx, (rq, py), (oq_t, op_t)),
             ),
         ),
         join2(
-            d_itx.run((oq, op), (h3_t, p3_t)),
+            crate::cosim::replay_run!(d_itx, (oq, op), (h3_t, p3_t)),
             join2(
-                d_arb.run((h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
-                d_etx.run((oh, opl, mac2), f_t),
+                crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
+                crate::cosim::replay_run!(d_etx, (oh, opl, mac2), f_t),
             ),
         ),
     ));
@@ -1355,8 +1356,8 @@ fn chain_rx_ts_follows_its_frame() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = Udp6Rx::verilog("udp6_rx");
+    let v = crate::cosim::generated("udp6_rx", Udp6Rx::verilog("udp6_rx"));
     assert!(v.contains("module udp6_rx"), "udp6_rx lowers");
-    let v = Udp6Tx::verilog("udp6_tx");
+    let v = crate::cosim::generated("udp6_tx", Udp6Tx::verilog("udp6_tx"));
     assert!(v.contains("module udp6_tx"), "udp6_tx lowers");
 }

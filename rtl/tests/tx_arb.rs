@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Cycle-by-cycle tests of the 4-input frame arbiter (T1.7).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::stream::FrameByte;
 use ntp_fpga::tx_arb::TxArb;
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::U;
 
 /// One frame of a source: payload bytes and the err flag of its `last`.
@@ -58,7 +62,7 @@ fn run(
     let (ot, or) = chan::<EthHdr, DefaultClock>();
     let (pt, pr) = chan::<FrameByte, DefaultClock>();
     let mut dut = TxArb::default();
-    let mut sim = Running::new(dut.run((h0, p0, h1, p1, h2, p2, h3, p3), (ot, pt)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (h0, p0, h1, p1, h2, p2, h3, p3), (ot, pt)));
     let hts = [&h0t, &h1t, &h2t, &h3t];
     let pts = [&p0t, &p1t, &p2t, &p3t];
     // Per source: next hdr to send, frame and byte index of the payload.

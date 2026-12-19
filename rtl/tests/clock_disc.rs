@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the disciplinable clock (T2.1).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clock::{
     ppb_to_trim, step_word, trim_word, DisciplinedClock, NtpClock, ACC_MOD, CLK_HZ, INCR, MAXTRIM,
 };
 use std::future::Future;
-use txhdl::comp::{signal, DefaultClock, In, Out, Running, Unit};
+use txhdl::comp::{signal, DefaultClock, In, Out, Unit};
 use txhdl::types::{Bit, U};
 
 const MASK: u128 = ACC_MOD - 1;
@@ -31,7 +35,7 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (time_o, time) = signal::<U<96>, DefaultClock>();
     let (st_o, stepped) = signal::<Bit, DefaultClock>();
     let c: &'static mut DisciplinedClock = Box::leak(Box::default());
-    let sim = Running::new(c.run((trim_i, step_i, sen_i), (time_o, st_o)));
+    let sim = Running::new(crate::cosim::replay_run!(c, (trim_i, step_i, sen_i), (time_o, st_o)));
     trim.set(U::<32>::from(0u32));
     step.set(U::<96>::from(0u32));
     step_en.set(Bit::Zero);
@@ -113,7 +117,7 @@ fn latency_is_one_cycle() {
 fn free_running_matches_ntp_clock() {
     let (drive, nt) = signal::<U<96>, DefaultClock>();
     let mut n = NtpClock::default();
-    let mut ns = Running::new(n.run((), drive));
+    let mut ns = Running::new(crate::cosim::replay_run!(n, (), drive));
     let mut b = bench();
     for _ in 0..100_000 {
         // 1 ms at 100 MHz.

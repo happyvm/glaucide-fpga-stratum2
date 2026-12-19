@@ -12,6 +12,10 @@
 //! * `Arp` alone, frames as `eth_rx` delivers them;
 //! * `eth_rx -> ipv6_rx -> icmpv6 -> nbr_cache` (the learning path of the
 //!   IPv6 neighbor cache), frames as `fcs_check` delivers them.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::arp::{Arp, ArpEntry};
 use ntp_fpga::arp::{ArpTiming, Board, Sim};
 use ntp_fpga::eth_rx::{EthMeta, EthRx};
@@ -29,7 +33,7 @@ use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::VecDeque;
 use std::future::Future;
-use txhdl::comp::{chan, join2, signal, tie, DefaultClock, Mem, Out, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, tie, DefaultClock, Mem, Out, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -159,14 +163,14 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (a1, v1, e1) = it.next().unwrap();
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
-    let sim = Running::new(join2(c.run(
+    let sim = Running::new(join2(crate::cosim::replay_run!(c,
         (
             a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
             gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_r, arp_rsp_r,
             nd_rsp_r,
         ),
         (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
-    ), ent.run((tie(U::<64>::from(ENTROPY_SEED)), time_e, rx_stamp), rnd_o)));
+    ), crate::cosim::replay_run!(ent, (tie(U::<64>::from(ENTROPY_SEED)), time_e, rx_stamp), rnd_o)));
     local_mac.set(U::<48>::from(OUR_MAC));
     local_ip4.set(U::<32>::from(LOCAL4));
     netmask.set(U::<32>::from(0xFFFF_FF00u32));
@@ -693,7 +697,7 @@ fn arp_run(resolve: Option<u32>, frames: &[(u64, u64, Vec<u8>)], look: &[u32]) -
     ip_o.set(U::<32>::from(LOCAL4));
     fl_o.set(Bit::Zero);
     let mut dut = Arp::default();
-    let mut sim = Running::new(dut.run((mr, pr, mac, ip, rr, lr, fl), (ht, ot, st)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mr, pr, mac, ip, rr, lr, fl), (ht, ot, st)));
     let (mut fi, mut bi) = (0usize, 0usize);
     let mut li = 0;
     let mut out = vec![];
@@ -938,12 +942,12 @@ fn nd_run_t<T: ArpTiming>(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u12
         (EthRx::default(), Ipv6Rx::default(), Icmpv6With::<T>::default(), NbrCache::default());
     let mut sim = Running::new(join2(
         join2(
-            d_eth.run((in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
-            d_rx.run((v6m, v6p, ll1, gua1, gv1, sn2), (im_t, i_t, um_t, u_t)),
+            crate::cosim::replay_run!(d_eth, (in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
+            crate::cosim::replay_run!(d_rx, (v6m, v6p, ll1, gua1, gv1, sn2), (im_t, i_t, um_t, u_t)),
         ),
         join2(
-            d_icmp.run((im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
-            d_cache.run((ln_r, lk_r, fl), (rsp_t,)),
+            crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
+            crate::cosim::replay_run!(d_cache, (ln_r, lk_r, fl), (rsp_t,)),
         ),
     ));
     let (mut fi, mut bi, mut li, mut stamps) = (0usize, 0usize, 0usize, 0u64);

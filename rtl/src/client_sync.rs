@@ -226,37 +226,13 @@ impl<C: ConfigSet, const TAGGED: bool>
         let time_leap = time.clone();
         let time_b = time.clone();
         let time_c = time.clone();
+        // The channel links are registered. For the direct signal links,
+        // evaluate each producer before its consumers: the Rust simulator
+        // reads a wire's current value, while the lowered Verilog settles
+        // combinational connections independent of instance order.
         join2(
             join2(
-                join2(
-                    self.filter.run(
-                        (
-                            samples,
-                            miss,
-                            tie(U::<96>::new(Self::LOCAL_IDS)),
-                            tie(U::<128>::new(Self::PEER_IDS)),
-                        ),
-                        st_tx,
-                    ),
-                    self.selection.run(
-                        (
-                            st_rx,
-                            now,
-                            tie(U::<3>::new(n_enabled::<C>() as u128)),
-                            tie(U::<128>::new(Self::PEER_IDS)),
-                        ),
-                        sel_tx,
-                    ),
-                ),
-                join2(
-                    self.fork.run(sel_rx, (sv_tx, ss_tx)),
-                    self.glue.run((time, ref_i), (now_o, ref_id, ref_id6)),
-                ),
-            ),
-            join2(
-                self.leap_apply.run((time_leap, raw_stratum, leap, boundary, servo_step, servo_pulse),
-                    (stratum, step, step_en)),
-                join2(self.servo.run(
+                self.servo.run(
                     (sv_rx, poll_log2, time_b),
                     (trim, servo_step_o, servo_pulse_o, state_o, ssync_o, corrected_o),
                 ),
@@ -275,7 +251,37 @@ impl<C: ConfigSet, const TAGGED: bool>
                     (
                         synced, raw_stratum_o, ref_o, ref_ts, root_delay, root_disp, leap_o, boundary_o,
                     ),
-                )),
+                ),
+            ),
+            join2(
+                join2(
+                    self.glue.run((time, ref_i), (now_o, ref_id, ref_id6)),
+                    self.leap_apply.run((time_leap, raw_stratum, leap, boundary, servo_step, servo_pulse),
+                        (stratum, step, step_en)),
+                ),
+                join2(
+                    join2(
+                        self.filter.run(
+                            (
+                                samples,
+                                miss,
+                                tie(U::<96>::new(Self::LOCAL_IDS)),
+                                tie(U::<128>::new(Self::PEER_IDS)),
+                            ),
+                            st_tx,
+                        ),
+                        self.selection.run(
+                            (
+                                st_rx,
+                                now,
+                                tie(U::<3>::new(n_enabled::<C>() as u128)),
+                                tie(U::<128>::new(Self::PEER_IDS)),
+                            ),
+                            sel_tx,
+                        ),
+                    ),
+                    self.fork.run(sel_rx, (sv_tx, ss_tx)),
+                ),
             ),
         )
         .await;

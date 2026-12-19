@@ -3,6 +3,10 @@
 //! icmp_echo -> ipv4_tx -> tx_arb source 1, with registered channels between
 //! all units, against `tools/golden/vectors/ping4.hex` and the IPv4 negative
 //! vectors, plus ICMP corner cases built here.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::eth_rx::{EthMeta, EthRx};
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::icmp_echo::IcmpEcho;
@@ -10,7 +14,7 @@ use ntp_fpga::ipv4_rx::{IpMeta, Ipv4Rx};
 use ntp_fpga::ipv4_tx::{IpTxReq, Ipv4Tx};
 use ntp_fpga::stream::{FrameByte, Ts};
 use ntp_fpga::tx_arb::TxArb;
-use txhdl::comp::{chan, join2, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::U;
 
 const MAC: u64 = 0x0200_0000_0001;
@@ -86,15 +90,15 @@ fn chain(frames: &[(Vec<u8>, bool)], gap: usize, take: impl Fn(usize) -> bool) -
     );
     let mut sim = Running::new(join2(
         join2(
-            d_eth.run((in_r, mac, sn, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
-            d_rx.run((v4m, v4p, ip1), (im_t, i_t, um_t, u_t)),
+            crate::cosim::replay_run!(d_eth, (in_r, mac, sn, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
+            crate::cosim::replay_run!(d_rx, (v4m, v4p, ip1), (im_t, i_t, um_t, u_t)),
         ),
         join2(
             join2(
-                d_icmp.run((im, i), (rq_t, op_t)),
-                d_tx.run((rq, op, ip2), (h1_t, p1_t)),
+                crate::cosim::replay_run!(d_icmp, (im, i), (rq_t, op_t)),
+                crate::cosim::replay_run!(d_tx, (rq, op, ip2), (h1_t, p1_t)),
             ),
-            d_arb.run((h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
+            crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
         ),
     ));
     let _keep = (&h0_t, &p0_t, &h2_t, &p2_t, &h3_t, &p3_t);

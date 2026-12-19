@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::{rx_word_fifo::RxWordFifoOf, stream32::FrameWord32};
-use txhdl::comp::{chan, join2, Clock, Running, Unit};
+use txhdl::comp::{chan, join2, Clock, Unit};
 use txhdl::types::{Bit, U};
 
 struct Fast;
@@ -59,7 +63,7 @@ fn exercise<W: Clock, R: Clock, const ADDR: usize, const DEPTH: usize, const PTR
                         }
                     }
                 },
-                fifo.run(read_inp, write_out),
+                crate::cosim::replay_run!(fifo, read_inp, write_out),
             ),
             async {
                 let mut cycles = 0u32;

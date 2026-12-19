@@ -1,6 +1,13 @@
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clock::{PipelinedDisciplinedClock, ACC_MOD, INCR, MAXTRIM};
-use txhdl::comp::{signal, DefaultClock, Running, Unit};
+use txhdl::comp::{signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
+
+use txhdl::comp::Clock;
+crate::cosim::replay_combination!(add96_select, ntp_fpga::clock::add96_select, (a: U<96>, b: U<96>) -> U<96>);
 
 #[test]
 fn carry_select_matches_full96_bit_addition() {
@@ -17,7 +24,7 @@ fn carry_select_matches_full96_bit_addition() {
     for a in boundaries {
         for b in boundaries {
             assert_eq!(
-                ntp_fpga::clock::add96_select(U::from(a), U::from(b)).raw(),
+                add96_select(U::from(a), U::from(b)).raw(),
                 a.wrapping_add(b) & mask
             );
         }
@@ -33,7 +40,7 @@ fn carry_select_matches_full96_bit_addition() {
         r ^= r << 43;
         let b = r & mask;
         assert_eq!(
-            ntp_fpga::clock::add96_select(U::from(a), U::from(b)).raw(),
+            add96_select(U::from(a), U::from(b)).raw(),
             a.wrapping_add(b) & mask
         );
     }
@@ -47,7 +54,7 @@ fn prepared_trim_keeps_every_tick_and_applies_each_step_once() {
     let (to, time) = signal::<U<96>, DefaultClock>();
     let (so, stepped) = signal::<Bit, DefaultClock>();
     let mut clock = PipelinedDisciplinedClock::default();
-    let mut sim = Running::new(clock.run((ti, si, ei), (to, so)));
+    let mut sim = Running::new(crate::cosim::replay_run!(clock, (ti, si, ei), (to, so)));
     let mask = ACC_MOD - 1;
     let (mut model, mut last_step, mut prepared, mut previous_trim) = (0u128, false, INCR, 0i32);
     let mut rng = 0x8173_62a5_4f90_cdebu64;

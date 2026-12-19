@@ -246,7 +246,7 @@ fn run_giga_with_drain<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
     {
         let mut sim = Running::new(join2(
             join2(source.run((), (rt, rs_o)), sink.run(tr, (ts_o, un_o))),
-            core.run((rr, rs, ts, un), tt),
+            crate::cosim::replay_run!(core, (rr, rs, ts, un), tt),
         ));
         while now() - begin < budget {
             sim.step();

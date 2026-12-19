@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Cycle-by-cycle tests of the MII receiver (T1.1).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clocks::ClkRx;
 use ntp_fpga::mii_rx::MiiRxG;
 use ntp_fpga::stream::FrameByte;
-use txhdl::comp::{chan, signal, Running, Unit};
+use txhdl::comp::{chan, signal, Unit};
 use txhdl::types::{Bit, U};
 
 /// One cycle on the wire.
@@ -64,7 +68,7 @@ fn run_with_capture<const CAPTURE_PINS: bool>(
     let (tx, rx) = chan::<FrameByte, ClkRx>();
     let (sfd_o, sfd) = signal::<Bit, ClkRx>();
     let mut m = MiiRxG::<ClkRx, CAPTURE_PINS>::default();
-    let mut sim = Running::new(m.run((d, dv, er), (tx, sfd_o)));
+    let mut sim = Running::new(crate::cosim::replay_run!(m, (d, dv, er), (tx, sfd_o)));
     let mut out = Out { bytes: vec![], sfd: vec![] };
     for t in 0..cycles.len() + 12 {
         let c = cycles.get(t).copied().unwrap_or(Cy { d: 0, dv: false, er: false });

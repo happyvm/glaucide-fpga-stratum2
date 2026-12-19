@@ -6,6 +6,10 @@
 //! udp4_rx -> ntp_server -> (IPv4 adapter) -> udp4_tx -> ipv4_tx -> tx_arb ->
 //! eth_tx (byte exact for `ntp4_basic.hex`, and the measurement behind the
 //! default `tx_latency`), plus the IPv6 latency chain through `ipv6_tx`.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clock::INCR;
 use ntp_fpga::eth_tx::{EthHdr, EthTx};
 use ntp_fpga::ipv4_rx::IpMeta;
@@ -21,7 +25,7 @@ use ntp_fpga::tx_arb::TxArb;
 use ntp_fpga::udp4_rx::Udp4Rx;
 use ntp_fpga::udp4_tx::{Udp4Tx, UdpTxReq};
 use std::collections::VecDeque;
-use txhdl::comp::{chan, join2, signal, tie, DefaultClock, In, Running, Unit};
+use txhdl::comp::{chan, join2, signal, tie, DefaultClock, In, Unit};
 use txhdl::types::{Bit, U};
 
 // ------------------------------------------------------------ vectors
@@ -222,7 +226,7 @@ fn run(
     let (om_t, om) = chan::<NtpReplyMeta, DefaultClock>();
     let (ob_t, ob) = chan::<FrameByte, DefaultClock>();
     let mut d = NtpServer::default();
-    let mut sim = Running::new(d.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(d,
         (
             m4, r4, m6, r6, time_i, sy, st, ri, ri6, rt, rd, rp, pr, tl, rl, kd, hk, lk,
         ),
@@ -1477,8 +1481,8 @@ fn chain4(
     );
     let mut sim = Running::new(join2(
         join2(
-            d_urx.run((um, u), (nm_t, np_t)),
-            d_ntp.run(
+            crate::cosim::replay_run!(d_urx, (um, u), (nm_t, np_t)),
+            crate::cosim::replay_run!(d_ntp,
                 (
                     m4, np, m6, r6, time_i, sy, st, ri, ri6, rt, rd, rp, pr, tl, rl, kd, hk, lk,
                 ),
@@ -1487,12 +1491,12 @@ fn chain4(
         ),
         join2(
             join2(
-                d_utx.run((rq, ob, tie(U::<32>::from(LOCAL_IP))), (oq_t, op_t)),
-                d_itx.run((oq, op, tie(U::<32>::from(LOCAL_IP))), (h2_t, p2_t)),
+                crate::cosim::replay_run!(d_utx, (rq, ob, tie(U::<32>::from(LOCAL_IP))), (oq_t, op_t)),
+                crate::cosim::replay_run!(d_itx, (oq, op, tie(U::<32>::from(LOCAL_IP))), (h2_t, p2_t)),
             ),
             join2(
-                d_arb.run((h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
-                d_etx.run((oh, opl, tie(U::<48>::from(MAC))), f_t),
+                crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
+                crate::cosim::replay_run!(d_etx, (oh, opl, tie(U::<48>::from(MAC))), f_t),
             ),
         ),
     ));
@@ -1680,19 +1684,19 @@ fn chain_latency_v6() {
     );
     let mut sim = Running::new(join2(
         join2(
-            d_ntp.run(
+            crate::cosim::replay_run!(d_ntp,
                 (
                     m4, r4, m6, r6, time_i, sy, st, ri, ri6, rt, rd, rp, pr, tl, rl, kd, hk, lk,
                 ),
                 (om_t, ob_t),
             ),
-            d_utx.run((rq, ob, tie(U::<32>::from(LOCAL_IP))), (oq_t, op_t)),
+            crate::cosim::replay_run!(d_utx, (rq, ob, tie(U::<32>::from(LOCAL_IP))), (oq_t, op_t)),
         ),
         join2(
-            d_i6.run((q6, op), (h3_t, p3_t)),
+            crate::cosim::replay_run!(d_i6, (q6, op), (h3_t, p3_t)),
             join2(
-                d_arb.run((h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
-                d_etx.run((oh, opl, tie(U::<48>::from(MAC))), f_t),
+                crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
+                crate::cosim::replay_run!(d_etx, (oh, opl, tie(U::<48>::from(MAC))), f_t),
             ),
         ),
     ));
@@ -1786,6 +1790,6 @@ fn default_tx_latency_values() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = NtpServer::verilog("ntp_server");
+    let v = crate::cosim::generated("ntp_server", NtpServer::verilog("ntp_server"));
     assert!(v.contains("module ntp_server"), "{v}");
 }

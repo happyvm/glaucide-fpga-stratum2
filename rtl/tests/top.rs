@@ -40,6 +40,10 @@
 //! are checked separately against the simulated SFD instants (pins bench:
 //! plausibility, within a few microseconds and T3 > T2; clocks bench: the
 //! measured error, printed, under the 100 ns design target).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clocks::{ClkRx, ClkRx25, ClkRx45, ClkRxP, ClkTx, ClkTx25, ClkTx35, ClkTxP};
 use ntp_fpga::config::Test;
 use ntp_fpga::phy_init;
@@ -47,7 +51,7 @@ use ntp_fpga::stream::FrameByte;
 use ntp_fpga::top::{ArtyCore, ArtyTop, ArtyTopClk, FixedSync, FixedUnsync, Standalone, SyncSource};
 use std::cell::RefCell;
 use std::rc::Rc;
-use txhdl::comp::{chan, join2, now, signal, Clock, In, Out, Reg, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, now, signal, Clock, In, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 // ------------------------------------------------------------ vectors
@@ -308,7 +312,7 @@ impl PinBench {
         start_clock(&mut top.core.clock);
         mdio_o_.set(Bit::One); // no PHY: the pulled-up line
         let t0 = now();
-        let mut sim = Running::new(top.run(
+        let mut sim = Running::new(crate::cosim::replay_run!(top,
             (rxd, dv, er, mdio_i),
             (txd_o, en_o, o(), o(), o(), o(), o(), o(), o()),
         ));
@@ -725,7 +729,7 @@ fn run_core<R: Clock, T: Clock>(
                     (tsfd_o, und_o),
                 ),
             ),
-            core.run((raw_rx, rsfd, tsfd, und), txf_tx),
+            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), txf_tx),
         ));
         for _ in 0..ticks + ticks % 2 {
             sim.step();
@@ -885,7 +889,7 @@ impl RealBench {
             txhdl::comp::settle();
         }
         let t0 = now();
-        let mut sim = Running::new(top.run(
+        let mut sim = Running::new(crate::cosim::replay_run!(top,
             (rxd, dv, er, mdio_i),
             (txd_o, en_o, o(), o(), o(), o(), o(), o(), o()),
         ));
@@ -1114,10 +1118,10 @@ fn real_ratio_timestamp_error_over_eight_phases() {
 fn lowers_to_verilog() {
     use ntp_fpga::top::{fix_rst_clash, ArtyBoard, ArtyBoardWithClient};
     for (name, v) in [
-        ("board", fix_rst_clash(&ArtyBoard::verilog("arty_top"))),
+        ("board", crate::cosim::generated("arty_top", fix_rst_clash(&ArtyBoard::verilog("arty_top")))),
         (
             "with client",
-            fix_rst_clash(&ArtyBoardWithClient::verilog("arty_top")),
+            crate::cosim::generated("arty_top", fix_rst_clash(&ArtyBoardWithClient::verilog("arty_top"))),
         ),
     ] {
         assert!(v.contains("module arty_top("), "{name}: top module");
@@ -1174,7 +1178,7 @@ fn lowers_to_verilog() {
             }
         }
     }
-    let with = ArtyBoardWithClient::verilog("arty_top");
+    let with = crate::cosim::generated("arty_top", ArtyBoardWithClient::verilog("arty_top"));
     for m in ["filter", "selection", "fork", "servo", "state"] {
         assert!(
             with.contains(&format!("module arty_top_core_sync_{m}(")),
@@ -1199,7 +1203,7 @@ fn ip_arb_alternates_whole_packets() {
     let (q_tx, q_rx) = chan::<IpTxReq, txhdl::comp::DefaultClock>();
     let (y_tx, y_rx) = chan::<FrameByte, txhdl::comp::DefaultClock>();
     let mut arb = IpArb4::default();
-    let mut sim = Running::new(arb.run((r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
     // Source s, packet k: request len = 3 + k, payload bytes 16 s + i.
     let mut todo = [vec![], vec![]];
     for (s, t) in todo.iter_mut().enumerate() {

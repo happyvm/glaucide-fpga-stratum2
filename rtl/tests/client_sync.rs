@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Filter -> selection -> servo and advertised NTP state, with the board's
 //! actual peer configuration. No network traffic or wall-clock waits.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::client_sync::ClientSync;
 use ntp_fpga::config::{BoardFrance, ConfigSet, Test};
 use ntp_fpga::ntp_types::Sample;
-use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const SECOND: u64 = 1 << 32;
@@ -95,7 +99,7 @@ fn simulate_metrics_at<C: ConfigSet>(
     let (step, _step) = signal();
     let (en, step_en) = signal();
     let mut dut = ClientSync::<C, true>::default();
-    let mut sim = Running::new(dut.run(
+    let mut sim = Running::new(crate::cosim::replay_run!(dut,
         (
             now,
             tie(U::from(0xe8u8)),

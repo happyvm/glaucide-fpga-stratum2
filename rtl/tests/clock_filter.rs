@@ -4,9 +4,13 @@
 //! interleaving, back-to-back events, a stalled consumer, extreme offsets,
 //! delay ties, the cycles per event against the documented bound, and the
 //! Verilog lowering.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::clock_filter::{ClockFilter, MAXDISP, MAX_EVENT_CYCLES};
 use ntp_fpga::ntp_types::{PeerStat, Sample};
-use txhdl::comp::{chan, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -199,7 +203,7 @@ fn run_with_reset(
     let mut dut = ClockFilter::default();
     let local_ids = tie(U::new(0x9e6f8000_76474715_c000020a));
     let peer_ids = tie(U::new(0xcb007107_c6336404_b70a6091_c0000263));
-    let mut sim = Running::new(dut.run((st_r, mi_r, local_ids, peer_ids), ou_t));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (st_r, mi_r, local_ids, peer_ids), ou_t));
     let mut out: Vec<Result> = vec![];
     let mut sent_at: Vec<usize> = vec![];
     let mut next = 0usize;
@@ -897,6 +901,6 @@ fn worst_case_cycles_are_within_the_bound() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = ClockFilter::verilog("clock_filter");
+    let v = crate::cosim::generated("clock_filter", ClockFilter::verilog("clock_filter"));
     assert!(v.contains("module clock_filter"));
 }

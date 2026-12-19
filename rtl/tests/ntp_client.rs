@@ -5,6 +5,10 @@
 //! schedule, next-hop and source selection (IPv4 and IPv6), lookup miss /
 //! resolve / retry cap, deadline misses, spoofed / duplicate / `err` replies,
 //! two slots in flight, a disabled slot, era wrap, and the Verilog lowering.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::config::{Board, BoardFrance, ConfigSet};
 use ntp_fpga::ntp_client::{NtpClient, DEADLINE_S, RES_TRIES};
@@ -16,7 +20,7 @@ use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Reg, Running, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -218,7 +222,7 @@ fn bench_config<const WIDE: bool, const TAGGED: bool, C: ConfigSet>() -> Bench<i
             let mut output4 = Unpack32::<DefaultClock>::default();
             let mut output6 = Unpack32::<DefaultClock>::default();
             join2(
-                client.run(
+                crate::cosim::replay_run!(client,
                     (
                         a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
                         ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
@@ -228,14 +232,14 @@ fn bench_config<const WIDE: bool, const TAGGED: bool, C: ConfigSet>() -> Bench<i
                     (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
                 ),
                 join2(
-                    input.run(rep_r, rep_word_t),
-                    join2(output4.run(p4_word_r, p4_t), output6.run(p6_word_r, p6_t)),
+                    crate::cosim::replay_run!(input, rep_r, rep_word_t),
+                    join2(crate::cosim::replay_run!(output4, p4_word_r, p4_t), crate::cosim::replay_run!(output6, p6_word_r, p6_t)),
                 ),
             )
             .await;
         } else {
-            NtpClient::default()
-                .run(
+            let mut client = NtpClient::default();
+            crate::cosim::replay_run!(client,
                     (
                         a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
                         ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
@@ -2511,6 +2515,6 @@ fn ambiguous_tx_nonce_cannot_supply_a_stamp_to_either_peer() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = NtpClient::verilog("ntp_client");
+    let v = crate::cosim::generated("ntp_client", NtpClient::verilog("ntp_client"));
     assert!(v.contains("module ntp_client"));
 }

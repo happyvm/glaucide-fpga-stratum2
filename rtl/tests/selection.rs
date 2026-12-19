@@ -2,9 +2,12 @@
 //! Cycle-by-cycle tests of the clock selection unit (T4.4): replay of the
 //! Python reference vectors (`tools/golden/ntpclient/vectors/selection.txt`),
 //! back-to-back events, stalled consumer, cycle count per event, lowering.
+#[path = "support/cosim.rs"]
+mod cosim;
+use cosim::Running;
 use ntp_fpga::ntp_types::{PeerStat, Selected};
 use ntp_fpga::selection::{event_cycles, Selection, MAX_EVENT_CYCLES};
-use txhdl::comp::{chan, signal, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 #[path = "support/ntp_rfc_selection.rs"]
@@ -202,7 +205,7 @@ fn drive(
     let (sel_tx, sel_rx) = chan::<Selected, DefaultClock>();
     let mut dut = Selection::default();
     let n_en = tie::<U<3>, DefaultClock>(U::<3>::from(n_en as u8));
-    let mut sim = Running::new(dut.run((st_rx, now, n_en, peer_ids()), sel_tx));
+    let mut sim = Running::new(cosim::replay_run!(dut, (st_rx, now, n_en, peer_ids()), sel_tx));
     let mut out: Vec<Got> = vec![];
     let mut sent_at: Vec<usize> = vec![];
     let mut wait_until = gap(0);
@@ -266,7 +269,7 @@ fn always(_: usize) -> bool {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = Selection::verilog("selection");
+    let v = crate::cosim::generated("selection", Selection::verilog("selection"));
     assert!(v.contains("module selection"));
 }
 
@@ -384,7 +387,7 @@ fn stalled_consumer() {
     let mut dut = Selection::default();
     let state = dut.st;
     let n_en = tie::<U<3>, DefaultClock>(U::<3>::from(1u8));
-    let mut sim = Running::new(dut.run((st_rx, now, n_en, peer_ids()), sel_tx));
+    let mut sim = Running::new(cosim::replay_run!(dut, (st_rx, now, n_en, peer_ids()), sel_tx));
     now_o.set(U::<64>::from(s.events[0].now));
     let mut sent = 0;
     for _ in 0..5000 {

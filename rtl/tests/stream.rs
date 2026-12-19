@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reference producer/consumer of the frame-stream contract (T0.1).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::stream::{FrameByte, FrameCounter, MAX_FRAME};
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::U;
 
 fn run(frames: &[usize]) -> Vec<u128> {
     let (tx, rx) = chan::<FrameByte, DefaultClock>();
     let (lens_tx, lens) = chan::<U<16>, DefaultClock>();
     let mut c = FrameCounter::default();
-    let mut sim = Running::new(c.run(rx, lens_tx));
+    let mut sim = Running::new(crate::cosim::replay_run!(c, rx, lens_tx));
     let mut bytes: Vec<FrameByte> = Vec::new();
     for &n in frames {
         for i in 0..n {

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Cycle-by-cycle tests of the Ethernet frame builder (T1.6).
+use crate::cosim::Running;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::stream::FrameByte;
-use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, signal, DefaultClock, Unit};
 use txhdl::types::U;
 
 const MAC: u64 = 0x0211_2233_4455;
@@ -76,7 +77,7 @@ fn run(
     let (mac_o, mac) = signal::<U<48>, DefaultClock>();
     let (f_tx, f_rx) = chan::<FrameByte, DefaultClock>();
     let mut m = EthTx::default();
-    let mut sim = Running::new(m.run((h_rx, p_rx, mac), f_tx));
+    let mut sim = Running::new(crate::cosim::replay_run!(m, (h_rx, p_rx, mac), f_tx));
     // Flatten the jobs into a header queue and a payload byte queue.
     let mut pbytes: Vec<FrameByte> = vec![];
     for j in jobs {

@@ -5,9 +5,13 @@
 //! (distinct values, no stuck bit, bit balance, independent consecutive
 //! draws), the effect of each stirring input and of the seed, and the
 //! Verilog lowering.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::entropy::{Entropy, K0, K1, K2, K3};
 use std::future::Future;
-use txhdl::comp::{signal, DefaultClock, In, Out, Running, Unit};
+use txhdl::comp::{signal, DefaultClock, In, Out, Unit};
 use txhdl::types::U;
 
 const INCR: u128 = ntp_fpga::clock::INCR;
@@ -70,7 +74,7 @@ fn bench(seed: u64) -> Bench<impl Future<Output = ()>> {
     let (ev_o, ev_i) = signal::<U<64>, DefaultClock>();
     let (rnd_o, rnd) = signal::<U<64>, DefaultClock>();
     let u: &'static mut Entropy = Box::leak(Box::default());
-    let sim = Running::new(u.run((seed_i, time_i, ev_i), rnd_o));
+    let sim = Running::new(crate::cosim::replay_run!(u, (seed_i, time_i, ev_i), rnd_o));
     seed_o.set(U::<64>::from(seed));
     time_o.set(U::<96>::from(0u64));
     ev_o.set(U::<64>::from(0u64));
@@ -242,6 +246,6 @@ fn stirring_changes_the_stream() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = Entropy::verilog("entropy");
+    let v = crate::cosim::generated("entropy", Entropy::verilog("entropy"));
     assert!(v.contains("module entropy"));
 }

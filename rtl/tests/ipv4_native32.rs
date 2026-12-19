@@ -1,3 +1,6 @@
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
 #[path="support/native_tx_adapters.rs"]
 mod tx_adapters;
 use tx_adapters::Ip4 as Ipv4Tx;

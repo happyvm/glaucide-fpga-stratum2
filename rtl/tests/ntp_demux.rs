@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Cycle-by-cycle tests of the NTP mode demultiplexer (T4.2a).
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::ntp_demux::NtpDemux;
 use ntp_fpga::stream::{FrameByte, Meta};
-use txhdl::comp::{chan, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 /// One datagram of the input: its `Meta`, its UDP payload, and whether its
@@ -64,7 +68,7 @@ fn run(
     let (cm_t, cm) = chan::<Meta, DefaultClock>();
     let (cp_t, cp) = chan::<FrameByte, DefaultClock>();
     let mut dut = NtpDemux::default();
-    let mut sim = Running::new(dut.run((mt, pt), (sm_t, sp_t, cm_t, cp_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mt, pt), (sm_t, sp_t, cm_t, cp_t)));
     // Next datagram whose meta is to be sent; next datagram and byte index
     // of the payload.
     let mut mk = 0usize;
@@ -305,6 +309,6 @@ fn first_byte_follows_meta_by_one_cycle() {
 
 #[test]
 fn lowers_to_verilog() {
-    let v = NtpDemux::verilog("ntp_demux");
+    let v = crate::cosim::generated("ntp_demux", NtpDemux::verilog("ntp_demux"));
     assert!(v.contains("module ntp_demux"), "ntp_demux");
 }

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+#[allow(dead_code, unused_imports, unused_macros)]
+#[path = "support/cosim.rs"]
+mod cosim;
+use crate::cosim::Running;
 use ntp_fpga::stream::Meta;
 use ntp_fpga::stream32::FrameWord32;
 use ntp_fpga::udp_rx32::UdpRx32;
-use txhdl::comp::{chan, tie, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 fn checksum(data: &[u8], mut sum: u32) -> u16 {
@@ -87,7 +91,7 @@ fn exercise(cases: Vec<Case>, stalls: bool, rate: bool) -> Vec<usize> {
     let (omtx, omrx) = chan::<Meta, DefaultClock>();
     let (otx, orx) = chan::<FrameWord32, DefaultClock>();
     let mut dut = UdpRx32::default();
-    let mut sim = Running::new(dut.run((mrx, rx, tie(U::from(123u16))), (omtx, otx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mrx, rx, tie(U::from(123u16))), (omtx, otx)));
     let want: Vec<_> = cases.iter().filter(|c| c.want.is_some()).collect();
     let (mut mi, mut wi) = (0, 0);
     let mut metas = Vec::new();
@@ -222,7 +226,7 @@ fn payload_forwards_one_word_per_cycle_before_the_final_verdict() {
 }
 #[test]
 fn lowers_with_native_checksum_branch() {
-    let v = UdpRx32::verilog("udp32");
+    let v = crate::cosim::generated("udp32", UdpRx32::verilog("udp32"));
     assert!(v.contains("module udp32_checksum("));
     assert!(v.contains("[37:0]"));
 }

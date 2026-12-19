@@ -1,0 +1,48 @@
+suite,test,reason
+client_sync,ntp_refid_vectors::rfc1321_s3_md5_padding_matches_independent_reference_for_every_single_block_length,const MD5 evaluated by Rust during elaboration
+client_sync,ntp_refid_vectors::rfc5905_s7_3_refid_matches_independent_md5_for_each_address_bit,const reference ID evaluated during elaboration
+client_sync,rfc1321_a5_single_block_md5_reference_vectors,const MD5 evaluated by Rust during elaboration
+client_sync,rfc5905_s7_3_ipv6_refid_uses_all_address_bytes_in_network_order,const reference ID evaluated during elaboration
+config,every_set_has_a_unicast_mac_and_a_valid_poll,configuration constants
+config,every_set_has_a_valid_ip6_gateway,configuration constants
+config,global_address_is_static_and_shares_sn_low_with_link_local,configuration constants
+config,global_uses_the_prefix_and_the_same_interface_id,configuration constants
+config,ip6_gateway_rule,configuration constants
+config,link_local_flips_a_clear_bit,configuration constant EUI64 calculation
+config,link_local_of_the_board_mac,configuration constant EUI64 calculation
+config,link_local_of_the_golden_server_mac,configuration constant EUI64 calculation
+config,rate_secret_is_set_per_configuration,configuration constants
+config,solicited_node_takes_the_low_24_bits,configuration constants
+config,test_set_is_the_golden_model,configuration constants
+config,unicast_predicate,configuration constants
+eth_rx,spec_rows,Rust reference fixture
+eth_rx_native32,spec_rows,Rust reference fixture
+refid,ipv4_is_the_address,const reference ID evaluated during elaboration
+refid,ipv6_is_the_md5_prefix,const reference ID evaluated during elaboration
+refid,md5_is_const_evaluable,const MD5 evaluated by Rust during elaboration
+refid,md5_matches_hashlib,const MD5 evaluated by Rust during elaboration
+refid,md5_rejects_two_blocks,rejected host-side constant input
+top_gen,board_reset::tests::split_processes_and_channels_keep_the_reset_of_their_clock,host-side Verilog generation or configuration parser
+top_gen,channel::tests::only_selected_links_change_in_the_discipline_engine,host-side Verilog generation or configuration parser
+top_gen,channel::tests::only_the_registered_definition_changes,host-side Verilog generation or configuration parser
+top_gen,channel::tests::refuses_ambiguous_definition,host-side Verilog generation or configuration parser
+top_gen,channel::tests::refuses_changed_servo_clock_or_handshake,host-side Verilog generation or configuration parser
+top_gen,channel::tests::refuses_missing_definition,host-side Verilog generation or configuration parser
+top_gen,channel::tests::refuses_multiple_engines,host-side Verilog generation or configuration parser
+top_gen,channel::tests::rejects_changed_handshake,host-side Verilog generation or configuration parser
+top_gen,channel::tests::split_clock_board_matches_the_proven_reference,host-side Verilog generation or configuration parser
+top_gen,metadata::tests::keeps_channel_count_and_ipv4_namesake,host-side Verilog generation or configuration parser
+top_gen,metadata::tests::rebuilds_address_from_selected_profile,host-side Verilog generation or configuration parser
+top_gen,metadata::tests::refuses_changed_clock,host-side Verilog generation or configuration parser
+top_gen,metadata::tests::rejects_duplicate_rule,host-side Verilog generation or configuration parser
+top_gen,metadata::tests::rejects_stale_field_name,host-side Verilog generation or configuration parser
+top_gen,tests::provisioned_k1_matches_nist_and_disabled_slots_remain_zero,host-side Verilog generation or configuration parser
+top_gen,tests::provisions_all_key_ids_in_chrony_format,host-side Verilog generation or configuration parser
+top_gen,tests::refuses_ambiguous_or_empty_key_files,host-side Verilog generation or configuration parser
+fcs_check,bitwise_crc_matches_python_zlib,Rust independent CRC fixture
+ntp_server,table_size_and_hash_spread,Rust reference hash distribution
+ntp_server,ipv6_prefix_progressions_spread,Rust reference hash distribution
+ntp_server,default_tx_latency_values,elaboration constants
+security_amplification,old_colliding_sources_now_spread,Rust reference hash distribution
+security_amplification,colliding_set_depends_on_the_secret,Rust reference hash distribution
+stream,frame_byte_roundtrip,Rust value constructor
