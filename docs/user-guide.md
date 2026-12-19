@@ -49,12 +49,12 @@ dossiers si vous voulez garder les deux.
 
 Avec `--with-client --native32 --split-clocks`, le générateur du projet
 utilise les [files Arty à deux places](../rtl/hdl/arty_channel.v),
-[réduit les métadonnées IPv6 et NTP](../rtl/src/bin/top_gen/metadata.rs)
-de 22 files et réserve [une place](../rtl/hdl/arty_selected_channel.v)
-par liaison `Selected` à 25 MHz. La simulation Rust conserve les files
-TxHDL et les mots complets. Choisir une seule option par génération.
+[réduit les métadonnées Ethernet, IP et NTP](../rtl/src/bin/top_gen/metadata.rs)
+de 33 files et réserve [une place](../rtl/hdl/arty_selected_channel.v)
+par liaison `Selected` à 25 MHz et sur [huit liaisons événementielles](../rtl/hdl/arty_event_channel.v).
+La simulation Rust conserve les files TxHDL et les mots complets. Choisir une seule option par génération.
 
-| Option | Files `Selected` | Métadonnées réseau | Autres files |
+| Option | Files `Selected` et événements | Métadonnées réseau | Autres files |
 |---|---|---|---|
 | Par défaut | Une place | Réduites | Arty |
 | `--full-selection-queues` | Deux places | Réduites | Arty |
@@ -71,6 +71,7 @@ target/release/top_gen out/dual --with-client --native32 --split-clocks --full-s
 target/release/top_gen out/full --with-client --native32 --split-clocks --full-metadata
 target/release/top_gen out/stock --with-client --native32 --split-clocks --stock-channels
 bash tools/formal/arty_channel.sh out/split/arty_top.v
+bash tools/formal/arty_event_channel.sh out/split/arty_top.v
 python3 tools/formal/arty_metadata.py out/split/arty_top.v
 bash tools/formal/selected_stages.sh out/split/arty_top.v
 bash tools/formal/filter_restart.sh out/split/arty_top.v

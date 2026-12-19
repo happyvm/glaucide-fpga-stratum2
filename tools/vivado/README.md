@@ -21,7 +21,7 @@ correspondant dans [le suivi de timing](../../docs/timing.md).
 
 Comparer les points de contrôle routés du même profil avec et sans
 `--full-selection-queues` pour isoler le coût de la deuxième place sur
-les trois liaisons `Selected`. Comparer ensuite `--full-selection-queues`
+les trois liaisons `Selected` et les huit liaisons événementielles. Comparer ensuite `--full-selection-queues`
 et `--full-metadata` pour isoler la réduction de largeur. L’option
 `--stock-channels` rétablit aussi la file TxHDL d’origine.
 Le script lit les cellules placées du circuit et
@@ -33,7 +33,7 @@ vivado -mode batch -source tools/vivado/report_channels.tcl \
 ```
 
 Le comptage couvre les primitives placées directement dans les instances
-de `arty_top_txhdl_chan` et `arty_top_txhdl_chan_selected` que Vivado conserve
+de `arty_top_txhdl_chan`, `arty_top_txhdl_chan_selected` et `arty_top_txhdl_chan_event` que Vivado conserve
 après synthèse. Deux sorties
 O5 et O6 d’une LUT physique comptent pour un seul emplacement. Chaque
 slice qui héberge au moins une primitive de canal compte une fois, même

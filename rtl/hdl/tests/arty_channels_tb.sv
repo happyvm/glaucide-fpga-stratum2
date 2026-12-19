@@ -30,13 +30,15 @@ module arty_channels_tb;
   // The mixed trace must actually exercise every producer whose packet
   // invariants are checked by CHECK_METADATA, including upstream traffic.
   `define TOOK(chan) (dut.core.chan``_tx_valid && dut.core.chan``_tx_ready)
-  reg [21:0] seen = 0;
+  reg [32:0] seen = 0;
   always @(posedge net)
     if (!rst) seen <= seen | {
       `TOOK(ipv6_rx.i), `TOOK(i6m), `TOOK(u6m), `TOOK(open6m),
       `TOOK(n4m), `TOOK(n6m), `TOOK(s4m), `TOOK(s6m), `TOOK(c4m), `TOOK(c6m),
       `TOOK(cm), `TOOK(rm), `TOOK(q4), `TOOK(q6), `TOOK(cq4), `TOOK(cq6),
-      `TOOK(uq4), `TOOK(uq6), `TOOK(ie6r), `TOOK(ic6r), `TOOK(ut6r), `TOOK(a6r)
+      `TOOK(uq4), `TOOK(uq6), `TOOK(ie6r), `TOOK(ic6r), `TOOK(ut6r), `TOOK(a6r),
+      `TOOK(arpm), `TOOK(v4m), `TOOK(v6m), `TOOK(h0), `TOOK(h1), `TOOK(h2),
+      `TOOK(i4m), `TOOK(u4m), `TOOK(ie4r), `TOOK(ut4r), `TOOK(a4r)
     };
   `undef TOOK
 

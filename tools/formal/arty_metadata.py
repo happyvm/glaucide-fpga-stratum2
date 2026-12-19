@@ -23,6 +23,8 @@ def domains(rtl):
     ll = constant("local_ll", 128)
     gua = constant("local_gua", 128)
     sn = 0xff0200000000000000000001ff000000 | constant("sn_low", 24)
+    mac = constant("local_mac", 48)
+    sn_mac = 0x3333ff000000 | constant("sn_low", 24)
     yield f"wire [127:0] v4 = 128'h{v4:x};"
     yield f"wire [127:0] v6 = use_ll ? 128'h{ll:x} : 128'h{gua:x};"
     yield f"wire [127:0] icmp_dst = multicast ? 128'h{sn:x} : v6;"
@@ -30,9 +32,21 @@ def domains(rtl):
     yield "wire [15:0] length = signed_pkt ? 16'd68 : 16'd48;"
     yield "wire [7:0] hop = nd ? 8'd255 : 8'd64;"
     yield "wire [7:0] proto = udp ? 8'd17 : 8'd58;"
+    yield f"wire [47:0] local_mac = 48'h{mac:x};"
+    yield "wire [47:0] eth4_dst = multicast ? 48'hffffffffffff : local_mac;"
+    yield f"wire [47:0] eth6_dst = multicast ? (nd ? 48'h{sn_mac:x} : 48'h333300000001) : local_mac;"
+    yield "wire [15:0] udp_length = length + 16'd8;"
+    yield "wire [7:0] ip4_proto = udp ? 8'd17 : 8'd1;"
 
 
 def packets():
+    for name, dst, et in [("arpm", "eth4_dst", "0806"), ("v4m", "eth4_dst", "0800"),
+                          ("v6m", "eth6_dst", "86dd")]:
+        yield name, f"{dst}, x[111:64], 16'h{et}, multicast, x[63:0]"
+    for name, et in [("h0", "0806"), ("h1", "0800"), ("h2", "86dd")]:
+        yield name, f"x[47:0], 16'h{et}"
+    yield "i4m", "x[175:144], v4[31:0], 8'd1, x[143:128], x[127:80], x[79:72], x[63:0]"
+    yield "u4m", "96'b0, x[400:369], v4, 8'd17, x[264:193], 1'b0, x[63:0], 128'b0"
     # Keep IP lengths and quotes unrestricted before the UDP length check.
     yield "i", "x[528:401], icmp_dst, 8'd58, x[264:193], multicast, x[191:64], 64'b0"
     yield "i6m", "x[400:273], icmp_dst, 8'd58, x[136:65], multicast, x[63:0]"
@@ -47,13 +61,17 @@ def packets():
             yield route + family + "m", f"{prefix}, x[159:144], {dport}, 5'b0, x[122:0]"
     yield "cm", "family, x[415:288], local_ip, x[159:128], 5'b0, x[122:0]"
     yield "rm", "family, x[351:224], local_ip, x[95:48], 16'd123, x[31:16], length"
+    yield "ie4r", "x[95:16], 8'd1, x[15:0]"
+    yield "ut4r", "x[95:16], 8'd17, udp_length"
+    yield "a4r", "x[95:16], ip4_proto, x[15:0]"
     for family, prefix in [("4", "x[127:48]"), ("6", "x[351:176], v6")]:
         yield "q" + family, f"{prefix}, 16'd123, x[31:16], length"
         yield "cq" + family, f"{prefix}, x[47:32], 16'd123, length"
         yield "uq" + family, f"{prefix}, x[47:16], length"
     for name, next_header in [("ie6r", "8'd58"), ("ic6r", "8'd58"),
                               ("ut6r", "8'd17"), ("a6r", "proto")]:
-        yield name, f"x[335:160], v6, {next_header}, x[23:8], hop"
+        plen = "udp_length" if name == "ut6r" else "x[23:8]"
+        yield name, f"x[335:160], v6, {next_header}, {plen}, hop"
 
 
 def harness(rtl):

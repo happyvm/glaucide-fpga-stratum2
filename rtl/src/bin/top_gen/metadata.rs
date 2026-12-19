@@ -3,6 +3,10 @@
 //! the registered channel changes width. Both endpoints retain their
 //! TxHDL types, clocks and handshake. Unlisted fields travel verbatim.
 use ntp_fpga::config::{eui64_link_local, solicited_node_low24, ConfigSet};
+use ntp_fpga::eth_rx::EthMeta;
+use ntp_fpga::eth_tx::EthHdr;
+use ntp_fpga::ipv4_rx::IpMeta;
+use ntp_fpga::ipv4_tx::IpTxReq;
 use ntp_fpga::ipv6_rx::Ip6Meta;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
 use ntp_fpga::net50::ip_rx32::IpDesc32;
@@ -179,6 +183,31 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
     let local_ip = Pair(ll, gua, Some(("family", false, v4)));
     let icmp_dst = Pair(ll, gua, Some(("multicast", true, sn)));
 
+    // The Ethernet classifier admits only our MAC, broadcast and the
+    // two explicit IPv6 multicast MACs. Retain the source and timestamp.
+    let mac = C::LOCAL_MAC as u128;
+    let broadcast = 0xffff_ffff_ffffu128;
+    let solicited_mac = 0x3333_ff00_0000u128 | solicited_node_low24(ll) as u128;
+    let ipv6_mac = Pair(0x3333_0000_0001, solicited_mac, Some(("multicast", false, mac)));
+    for (name, et, dst) in [
+        ("arpm", 0x0806, Pair(mac, broadcast, None)),
+        ("v4m", 0x0800, Pair(mac, broadcast, None)),
+        ("v6m", 0x86dd, ipv6_mac),
+    ] {
+        specialize::<EthMeta>(rtl, core, name, &[("dst", dst), ("ethertype", Fixed(et))]);
+    }
+    for (name, et) in [("h0", 0x0806), ("h1", 0x0800), ("h2", 0x86dd)] {
+        specialize::<EthHdr>(rtl, core, name, &[("ethertype", Fixed(et))]);
+    }
+
+    // IPv4 admits only the configured destination. Keep the full declared
+    // IP length until the receiving protocol has checked its actual bytes.
+    specialize::<IpMeta>(rtl, core, "i4m", &[("dst", Fixed(v4)), ("proto", Fixed(1))]);
+    specialize::<IpDesc32>(rtl, core, "u4m", &[
+        ("src", Low(32)), ("dst", Fixed(v4)), ("proto", Fixed(17)),
+        ("multicast", Fixed(0)), ("ipv6_first", Fixed(0)), ("ipv6_fragment", Fixed(0)),
+    ]);
+
     // IpClass32 admits only our own destinations. Do not truncate IP lengths
     // before UDP validation or discard the original IPv6 quote/fragment.
     specialize::<IpDesc32>(
@@ -242,6 +271,11 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
     // The local client and server emit 48-byte packets or 68 with CMAC.
     // The full remote address and ephemeral port are never inferred.
     let length = Pair(REQ_LEN.into(), CMAC_LEN.into(), None);
+    specialize::<IpTxReq>(rtl, core, "ie4r", &[("proto", Fixed(1))]);
+    specialize::<IpTxReq>(rtl, core, "ut4r", &[
+        ("proto", Fixed(17)), ("len", Pair((REQ_LEN + 8).into(), (CMAC_LEN + 8).into(), None)),
+    ]);
+    specialize::<IpTxReq>(rtl, core, "a4r", &[("proto", Pair(1, 17, None))]);
     specialize::<NtpReplyMeta>(
         rtl,
         core,
@@ -266,16 +300,15 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
             "a6r" => Pair(17, 58, None),
             _ => Fixed(58),
         };
-        specialize::<Ip6TxReq>(
-            rtl,
-            core,
-            name,
-            &[
+        let mut rules = vec![
                 ("src_ip", local6),
                 ("next", next),
                 ("hop", Pair(64, 255, None)),
-            ],
-        );
+            ];
+        if name == "ut6r" {
+            rules.push(("len", Pair((REQ_LEN + 8).into(), (CMAC_LEN + 8).into(), None)));
+        }
+        specialize::<Ip6TxReq>(rtl, core, name, &rules);
     }
 }
 
@@ -293,7 +326,7 @@ mod tests {
         assert_eq!(full.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 2);
         assert_eq!(rtl.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 1);
         assert!(rtl.contains(&instance("i", 330, "compact_")));
-        assert_eq!(rtl.matches("bits per slot").count(), 22);
+        assert_eq!(rtl.matches("bits per slot").count(), 33);
         assert!(!full.contains("compact_tx_data"));
         assert!(rtl.contains(&instance("s6m", 268, "compact_")));
         assert!(rtl.contains(&instance("n4m", 187, "compact_")));

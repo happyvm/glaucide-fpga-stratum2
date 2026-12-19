@@ -5,6 +5,7 @@
 const ORIGINAL: &str = include_str!("../../../hdl/tests/txhdl_channel_ref.v");
 const ARTY: &str = include_str!("../../../hdl/arty_channel.v");
 const SELECTED: &str = include_str!("../../../hdl/arty_selected_channel.v");
+const EVENT: &str = include_str!("../../../hdl/arty_event_channel.v");
 const MODULE: &str = "module arty_top_txhdl_chan #(";
 
 pub fn use_arty_channel(netlist: &mut String) {
@@ -58,29 +59,68 @@ pub fn use_selected_stages(netlist: &mut String) {
     netlist.push_str(&SELECTED.replace("\r\n", "\n"));
 }
 
+/// Shrink only registered event links with producers that honour ready.
+/// The one-entry implementation never propagates ready combinationally.
+pub fn use_event_stages(netlist: &mut String) {
+    use ntp_fpga::ntp_types::Sample;
+    use ntp_fpga::split_clock::SyncStatus;
+    use ntp_fpga::tx_words32::TxCompletion;
+    use txhdl::types::Value;
+
+    for (module, name, width, clock, reset) in [
+        ("arty_top_core", "smp", Sample::WIDTH, "clk_net", "rst_net"),
+        ("arty_top_core", "miss", 2, "clk_net", "rst_net"),
+        ("arty_top_core", "st", TxCompletion::WIDTH, "clk", "rst"),
+        ("arty_top_core", "net_st", TxCompletion::WIDTH, "clk_net", "rst_net"),
+        ("arty_top_core_sync", "a", Sample::WIDTH, "clk_sync", "rst_sync"),
+        ("arty_top_core_sync", "c", 2, "clk_sync", "rst_sync"),
+        ("arty_top_core_sync", "e", SyncStatus::WIDTH, "clk_sync", "rst_sync"),
+        ("arty_top_core_sync", "g", SyncStatus::WIDTH, "clk_net", "rst_net"),
+    ] {
+        let anchor = format!("module {module}(\n");
+        let start = netlist.find(&anchor).expect("missing event channel module");
+        let body = netlist[start..].split_once("\nendmodule").unwrap().0;
+        let expected = format!(
+            "  arty_top_txhdl_chan #(.W({width})) {name}_chan(\n    .clk({clock}), .rst({reset}),\n    .tx_data({name}_tx_data), .tx_valid({name}_tx_valid), .tx_ready({name}_tx_ready),\n    .rx_data({name}_rx_data), .rx_valid({name}_rx_valid), .rx_ready({name}_rx_ready)\n  );"
+        );
+        assert_eq!(body.matches(&expected).count(), 1, "unexpected {module}.{name} channel");
+        let index = start + body.find(&expected).unwrap();
+        netlist.replace_range(index..index + expected.len(), &expected.replacen("txhdl_chan", "txhdl_chan_event", 1));
+    }
+    netlist.push('\n');
+    netlist.push_str(&EVENT.replace("\r\n", "\n"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{board_reset, split_board, split_top, Board, Channels};
     use super::*;
 
     #[test]
-    fn only_selected_links_change_in_the_discipline_engine() {
+    fn only_selected_and_event_links_change() {
         let full = split_board::<Board>(None, Channels::FullSelection);
         let compact = split_board::<Board>(None, Channels::Compact);
         let selected = SELECTED.replace("\r\n", "\n");
+        let event = EVENT.replace("\r\n", "\n");
         let stages = compact
+            .strip_suffix(&event)
+            .unwrap()
+            .strip_suffix('\n')
+            .unwrap()
             .strip_suffix(&selected)
             .unwrap()
             .strip_suffix('\n')
             .unwrap();
         assert_eq!(stages.matches("arty_top_txhdl_chan_selected #(").count(), 3);
+        assert_eq!(stages.matches("arty_top_txhdl_chan_event #(").count(), 8);
         for name in ["sel", "sv", "ss"] {
             assert!(stages.contains(&format!(
                 "arty_top_txhdl_chan_selected #(.W(494)) {name}_chan("
             )));
         }
         assert_eq!(
-            stages.replace("arty_top_txhdl_chan_selected", "arty_top_txhdl_chan"),
+            stages.replace("arty_top_txhdl_chan_selected", "arty_top_txhdl_chan")
+                .replace("arty_top_txhdl_chan_event", "arty_top_txhdl_chan"),
             full
         );
     }

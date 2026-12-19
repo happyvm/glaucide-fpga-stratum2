@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-from tools.golden import arp, csum, eth, icmpv6, ipv4, ipv6, ntp, udp
+from tools.golden import arp, csum, eth, icmp, icmpv6, ipv4, ipv6, ntp, udp
 from tools.mixed.check_server_cmac import KEYS, mac
 
 TB = Path(__file__).resolve().parents[2] / "rtl/hdl/tests/arty_channels_tb.sv"
@@ -114,6 +114,11 @@ def stimulus(path):
             send(out, kind, ip.build())
         rejected(out)
         control = ipv6_control(out)
+        src, dst = ADDRESSES[4]
+        echo = icmp.IcmpEcho(icmp.TYPE_ECHO_REQUEST, 0x1234, 0x4321, b"IPv4 echo")
+        reply = icmp.IcmpEcho(icmp.TYPE_ECHO_REPLY, echo.ident, echo.seq, echo.data)
+        send(out, eth.ETHERTYPE_IPV4, ipv4.IPv4Packet(src, dst, 1, echo.build()).build())
+        control.append((dst, src, 64, reply.build()))
     return expected, control
 
 
@@ -170,6 +175,9 @@ def check_replies(trace, expected, control):
         if version == 6 and ip.next_header == ipv6.NH_ICMPV6:
             control.remove((ip.src, ip.dst, ip.hop_limit, ip.payload))
             continue
+        if version == 4 and ip.proto == 1:
+            control.remove((ip.src, ip.dst, ip.ttl, ip.payload))
+            continue
         segment = udp.UdpDatagram.parse(ip.src, ip.dst, ip.payload)
         reply = segment.payload
         if segment.dport == 123:
@@ -188,7 +196,7 @@ def check_replies(trace, expected, control):
     if expected:
         raise ValueError(f"missing replies for {list(expected.values())}")
     if control:
-        raise ValueError(f"missing ICMPv6 replies: {control}")
+        raise ValueError(f"missing ICMP replies: {control}")
     if polls:
         raise ValueError(f"missing upstream polls: {polls}")
 
@@ -239,7 +247,7 @@ def run(generator):
                 raise ValueError(f"TX cycle or data mismatch against TxHDL with {options}")
         check_replies(candidate, expected, control)
         print(f"PASS: {len(candidate)} identical MII nibbles and cycles, "
-              "six NTP replies (IPv4/IPv6 plain and CMAC), four ICMPv6 replies, "
+              "six NTP replies (IPv4/IPv6 plain and CMAC), five ICMP replies, "
               "three drops, two upstream polls and two stale replies")
         french_polls(generator, directory)
 

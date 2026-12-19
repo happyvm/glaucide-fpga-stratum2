@@ -20,6 +20,17 @@ pub type Cross<T, W, R> = ChanCdc![
     ReadClock = R
 ];
 
+/// Periodic control channels with a continuously draining destination. Eight
+/// entries cover the pointer synchronization latency at the MMCM clock ratios.
+pub type ControlCross<T, W, R> = ChanCdc![
+    Data = T,
+    ADDR = 3,
+    DEPTH = 8,
+    PTRS = 4,
+    WriteClock = W,
+    ReadClock = R
+];
+
 /// Single outstanding event between related MMCM domains. The input channel
 /// owns the payload until the destination has accepted it and acknowledged
 /// the request. Keeping its head in place avoids copying a wide event into
@@ -209,7 +220,7 @@ impl<D: Clock> Unit<Rx<U<96>, D>, Out<U<96>, D>> for TimeReceive<D> {
 #[derive(Trace)]
 pub struct TimeFeed<D: Clock, const DIV: u8> {
     pub send: TimeSend<D, DIV>,
-    pub cdc: Cross<U<96>, F, D>,
+    pub cdc: ControlCross<U<96>, F, D>,
     pub receive: TimeReceive<D>,
 }
 impl<D: Clock, const DIV: u8> Default for TimeFeed<D, DIV> {

@@ -6,7 +6,7 @@ use crate::cosim::Running;
 use ntp_fpga::clock::{DisciplinedClock, DisciplinedClockOf, INCR};
 use ntp_fpga::clocks::{ClkNet50 as N, ClkSync25 as S};
 use ntp_fpga::split_clock::{
-    ClockCommand, CommandReceiver, CommandSend, Cross, EventCross, StatusReceive, StatusSend, TimeFeed,
+    ClockCommand, CommandReceiver, CommandSend, ControlCross, EventCross, StatusReceive, StatusSend, TimeFeed,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -146,7 +146,7 @@ fn masked_steps_cross_once_and_are_zero_between_pulses() {
 
 fn exercise_step_crossing<const MASKED: bool>() {
     let mut sender = CommandSend::default();
-    let mut cdc = Cross::<ClockCommand, S, F>::default();
+    let mut cdc = ControlCross::<ClockCommand, S, F>::default();
     let mut receive = CommandReceiver::<MASKED>::default();
     let mut clock = DisciplinedClockOf::<MASKED, MASKED>::default();
     let mut baseline = DisciplinedClock::default();
@@ -215,7 +215,7 @@ fn clock_commands_preserve_trim_and_step_pairing() {
     let trim_for = |id: u32| id.wrapping_mul(0x9e37_79b9);
     let step_for = |id: u32| (u128::from(id) << 72) | (u128::from(!id) << 32) | u128::from(id);
     let mut sender = CommandSend::default();
-    let mut cdc = Cross::default();
+    let mut cdc = ControlCross::default();
     let mut receiver = CommandReceiver::<true>::default();
     let applied = receiver.applied;
     let (trim_o, trim_i) = signal::<U<32>, S>();
@@ -282,7 +282,7 @@ fn utc_leap_crosses_25_to_100_mhz_and_updates_the_accumulator_once() {
         let mut feed = TimeFeed::<S, 4>::default();
         let mut leap = LeapApply::<true>::default();
         let mut send = CommandSend::default();
-        let mut cross = Cross::default();
+        let mut cross = ControlCross::default();
         let mut receive = CommandReceiver::<true>::default();
         let (fast_o, fast) = signal::<U<96>, F>();
         let time_probe = fast.clone();
