@@ -1,0 +1,8 @@
+lab-br0.pcap {'tx': 81920, 'rx': 71109, 'unique_tx': 81920, 'unique_rx': 71109, 'missing': 10811, 'unpaired_rx': 0} tx_gap_us_p99 109.0 max_gap_us 821660.0 rtt_us_p99 526274.0 rtt_max_us 865760.0
+lab-eno1.pcap {'tx': 81920, 'rx': 71109, 'unique_tx': 81920, 'unique_rx': 71109, 'missing': 10811, 'unpaired_rx': 0} tx_gap_us_p99 111.0 max_gap_us 821693.0 rtt_us_p99 526274.0 rtt_max_us 865760.0
+pc-ethernet.pcap {'tx': 162587, 'duplicate_tx': 80667, 'rx': 81920, 'unique_tx': 81920, 'unique_rx': 81920, 'missing': 0, 'unpaired_rx': 0} tx_gap_us_p99 111.0 max_gap_us 2171.0 rtt_us_p99 1456.0 rtt_max_us 82509.0
+direct-eno1.pcap {'tx': 81920, 'rx': 70332, 'unique_tx': 81920, 'unique_rx': 70332, 'missing': 11588, 'unpaired_rx': 0} tx_gap_us_p99 109.0 max_gap_us 839160.0 rtt_us_p99 779404.0 rtt_max_us 916001.0
+direct-br0.pcap {'rx': 70332, 'unique_tx': 0, 'unique_rx': 70332, 'missing': 0, 'unpaired_rx': 70332} tx_gap_us_p99 None max_gap_us None rtt_us_p99 None rtt_max_us None
+bridge_vs_eno1 0 0 identical_layer3 81920
+lab_vs_pc 81920 identical_layer3 81920 lab_only 0 pc_only 0
+common_requests_replied_both 71109 only_lab_replied 0 only_pc_replied 10811

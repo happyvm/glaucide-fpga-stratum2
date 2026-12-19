@@ -112,6 +112,10 @@ Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, qua
 
 **Suivi physique :** les tirs sur lab1 et les limites restant à
 qualifier sont détaillés dans le [rapport Q01–Q03](reports/lab1-20261218/README.md#q01-et-q02--charge-mixte-et-latence).
+Les [reprises sur le PC](reports/pc-20261219/README.md) confirment
+2 363 392 échanges sans perte à 97,93 Mbit/s et 409 600 à
+100,46 Mbit/s. La comparaison de captures isole également
+des pertes avant l'entrée MII sur le chemin lab1.
 
 **Acceptation :** aucune perte inexpliquée au débit contractuel pour chaque profil ; surcharge maîtrisée sans blocage ; débit maximal et limites publiés. Le gigabit simulé ne constitue pas une qualification gigabit physique.
 
