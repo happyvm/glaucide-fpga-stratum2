@@ -74,6 +74,7 @@ def build_simulation(bench, tb, backend, timeout, log):
         lock = CACHE_KEYS.setdefault(key, threading.Lock())
     with lock:
         cache = CACHE_DIR if CACHE_DIR is not None else bench
+        cache.mkdir(parents=True, exist_ok=True)
         binary = cache / f'{backend}-{key}'
         if binary.exists():
             log.write_text(f'Reused {backend} executable {key}\n')
