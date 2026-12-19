@@ -8,7 +8,9 @@ module icmp6_unreachable_tb;
     reg [63:0] first, fragment;
     reg [15:0] udp_len, reply_len;
     localparam [47:0] MAC = 48'h020432145672;
-    wire [528:0] desc = {src, dst, 8'd17, udp_len, 8'd33, MAC, 1'b0, 64'd0, first, fragment};
+    wire atomic = first[15:8] == 8'd44;
+    wire [471:0] desc = {src, dst, 8'd17, udp_len, 8'd33, MAC, 1'b0, 64'd0,
+                         first[59:32], atomic, fragment[55:48], fragment[34:33], fragment[31:0]};
     wire [335:0] expected = {MAC, src, dst, 8'd58, reply_len, 8'd64};
     localparam [335:0] OTHER = 336'hbbbbbbbb_001122334455;
     localparam [37:0] CONTROL = {32'h12345678, 6'b111110};
@@ -19,7 +21,7 @@ module icmp6_unreachable_tb;
     wire [335:0] req;
     arty_top_core_unreachable6 dut (
         .clk_net(clk), .rst_net(rst), .rst(rst),
-        .meta_data(mv ? desc : 529'bx), .meta_valid(mv), .meta_ready(mready),
+        .meta_data(mv ? desc : 472'bx), .meta_valid(mv), .meta_ready(mready),
         .data_data(word), .data_valid(dv), .data_ready(dready),
         .control_meta_data(OTHER), .control_meta_valid(cv), .control_meta_ready(cready),
         .control_data_data(CONTROL), .control_data_valid(cdv), .control_data_ready(cdready),

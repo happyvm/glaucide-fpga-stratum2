@@ -46,11 +46,11 @@ def packets():
     for name, et in [("h0", "0806"), ("h1", "0800"), ("h2", "86dd")]:
         yield name, f"x[47:0], 16'h{et}"
     yield "i4m", "x[175:144], v4[31:0], 8'd1, x[143:128], x[127:80], x[79:72], x[63:0]"
-    yield "u4m", "96'b0, x[400:369], v4, 8'd17, x[264:193], 1'b0, x[63:0], 128'b0"
+    yield "u4m", "96'b0, x[400:369], v4, 8'd17, x[264:193], 1'b0, x[63:0], 71'b0"
     # Keep IP lengths and quotes unrestricted before the UDP length check.
-    yield "i", "x[528:401], icmp_dst, 8'd58, x[264:193], multicast, x[191:64], 64'b0"
+    yield "i", "x[528:401], icmp_dst, 8'd58, x[264:193], multicast, x[191:100], 1'b0, 42'b0"
     yield "i6m", "x[400:273], icmp_dst, 8'd58, x[136:65], multicast, x[63:0]"
-    yield "u6m", "x[528:401], v6, 8'd17, x[264:193], 1'b0, x[191:0]"
+    yield "u6m", "x[528:401], v6, 8'd17, x[264:193], 1'b0, x[191:57]"
     yield "open6m", "1'b1, x[415:288], v6, 32'b0, x[127:0]"
     # UDP RX, then NTP server/client routing and merge. All 11-bit lengths
     # are included, even ones that cannot pass the MTU check.

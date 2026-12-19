@@ -205,7 +205,7 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
     specialize::<IpMeta>(rtl, core, "i4m", &[("dst", Fixed(v4)), ("proto", Fixed(1))]);
     specialize::<IpDesc32>(rtl, core, "u4m", &[
         ("src", Low(32)), ("dst", Fixed(v4)), ("proto", Fixed(17)),
-        ("multicast", Fixed(0)), ("ipv6_first", Fixed(0)), ("ipv6_fragment", Fixed(0)),
+        ("multicast", Fixed(0)), ("ipv6_flow", Fixed(0)), ("ipv6_atomic", Fixed(0)), ("ipv6_fragment", Fixed(0)),
     ]);
 
     // IpClass32 admits only our own destinations. Do not truncate IP lengths
@@ -217,7 +217,7 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
         &[
             ("dst", icmp_dst),
             ("proto", Fixed(58)),
-            ("ipv6_fragment", Fixed(0)),
+            ("ipv6_atomic", Fixed(0)), ("ipv6_fragment", Fixed(0)),
         ],
     );
     specialize::<Ip6Meta>(rtl, core, "i6m", &[("dst", icmp_dst), ("next", Fixed(58))]);
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(count(&rtl), count(&full));
         assert_eq!(full.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 2);
         assert_eq!(rtl.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 1);
-        assert!(rtl.contains(&instance("i", 330, "compact_")));
+        assert!(rtl.contains(&instance("i", 294, "compact_")));
         assert_eq!(rtl.matches("bits per slot").count(), 33);
         assert!(!full.contains("compact_tx_data"));
         assert!(rtl.contains(&instance("s6m", 268, "compact_")));

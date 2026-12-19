@@ -146,12 +146,22 @@ impl<const EPHEMERAL: bool>
                 udp_data.send(word);
             }
 
-            let atomic = Bit::from(incoming.ipv6_first.slice::<8, 8>() == 44u8);
+            let atomic = incoming.ipv6_atomic;
+            // Recreate the exact admitted IPv6 header for the ICMP quote,
+            // including traffic class, flow label and fragment reserved bits.
+            let outer_len = incoming.len + mux(atomic, U::<16>::from(8u8), U::<16>::from(0u8));
+            let outer_next = mux(atomic, U::<8>::from(44u8), incoming.proto);
+            let ipv6_first = U::<4>::from(6u8).concat::<28, 32>(incoming.ipv6_flow)
+                .concat::<32, 64>(outer_len.concat::<16, 32>(outer_next.concat::<8, 16>(incoming.hop)));
+            let fragment = incoming.ipv6_fragment;
+            let fragment_word = U::<8>::from(17u8).concat::<8, 16>(fragment.slice::<34, 8>())
+                .concat::<16, 32>(fragment.slice::<32, 2>().zext::<16>() << 1u32);
+            let ipv6_fragment = mux(atomic, fragment_word.concat::<32, 64>(fragment.slice::<0, 32>()), U::<64>::from(0u8));
             let max_udp = mux(atomic, U::<16>::from(1184u16), U::<16>::from(1192u16));
             let limit = mux(incoming.len > max_udp, max_udp, incoming.len).slice::<0, 11>();
             let reply_len = limit + mux(atomic, U::<11>::from(56u8), U::<11>::from(48u8));
             let addr_sum = sum8(incoming.src) + sum8(incoming.dst);
-            let raw_sum = sum64(incoming.ipv6_first) + sum64(incoming.ipv6_fragment);
+            let raw_sum = sum64(ipv6_first) + sum64(ipv6_fragment);
             let cooldown = self.cooldown.get();
             let m_len = self.len.get();
             let capture = take
@@ -269,7 +279,7 @@ impl<const EPHEMERAL: bool>
                     quote_sum:(self.addr_sum.get()<<1u32)+self.raw_sum.get()
                         +self.reply_len.get().zext::<32>()+U::<32>::from(58u8)+U::<32>::from(0x0104u16)+sum,
                     tx_src:incoming.dst,tx_dst:incoming.src,tx_mac:incoming.eth_src,
-                    tx_first:incoming.ipv6_first,tx_fragment:incoming.ipv6_fragment,tx_atomic:atomic,
+                    tx_first:ipv6_first,tx_fragment:ipv6_fragment,tx_atomic:atomic,
                     tx_len:self.reply_len.get(),
                 },
                 take & closed ? {pos:next_pos,udp_sum:udp_sum,quote_sum:quote_sum,bad:bad},

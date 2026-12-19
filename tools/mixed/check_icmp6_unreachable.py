@@ -23,7 +23,7 @@ def words(packet):
 
 
 def write_vectors(stream):
-    for fragment in (b"", bytes.fromhex("11000000abcdef01")):
+    for fragment in (b"", bytes.fromhex("11a50006abcdef01")):
         # 1280 bytes including outer IPv6, ICMPv6, quoted IPv6 and quoted UDP.
         limit = 1280 - 40 - 8 - 40 - len(fragment) - 8
         for size in (0, 1, 2, 3, 4, 17, 119, *range(limit - 2, limit + 4), 1400):

@@ -691,10 +691,16 @@ impl<C: ConfigSet, const XL: bool>
 
             // ---------------------------------------------------- OUT
             let t3p = wire_timestamp(self.t3p.get());
-            let basic_t3 = mux((t3p - rx).bit(63), rx, t3p);
+            // The sign of a wrapping subtraction is the XOR of the sign
+            // bits and the borrow from the lower 63 bits. Determine the two
+            // replacement cases in parallel, before selecting the timestamp.
+            let before_rx = t3p.bit(63) ^ rx.bit(63)
+                ^ Bit::from(t3p.slice::<0, 63>() < rx.slice::<0, 63>());
+            let at_or_before_rx = before_rx | Bit::from(t3p == rx);
             // RFC 9769 §2. At the final tick of an era the next usable
             // timestamp is 1, since 0 denotes an unknown time.
-            let distinct_t3 = mux(xl_on & Bit::from(basic_t3 == rx), wire_timestamp(rx + 1u8), basic_t3);
+            let replacement = mux(xl_on, wire_timestamp(rx + 1u8), rx);
+            let distinct_t3 = mux(at_or_before_rx, replacement, t3p);
             let t3 = mux(kod, org, mux(self.xl_used.get(), self.xl_t3.get(), distinct_t3));
             let at40 = Bit::from(k == 40);
             let o_last = Bit::from(k == length - 4u8);

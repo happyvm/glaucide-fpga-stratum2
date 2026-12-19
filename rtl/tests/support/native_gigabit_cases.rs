@@ -933,6 +933,10 @@ fn rfc4443_s3_1_closed_ipv6_udp_port_returns_port_unreachable() {
             let end = closed_port.len() - 54;
             closed_port = giga_ipv6_fragment(&closed_port, 0, end, false);
             closed_port.truncate(closed_port.len() - 4);
+            // Reserved fields are ignored for admission but must survive the
+            // exact quote, including the two bits alongside the M flag.
+            closed_port[55] = 0xa5;
+            closed_port[57] |= 0x06;
         }
 
         let frames = [with_fcs(&closed_port), with_fcs(&requests[0])];

@@ -232,36 +232,14 @@ fn sidx(p: U<2>, h: U<3>, j: U<3>) -> U<5> {
 
 /// `x >> (r + 1)` for `r` in 0..=7 (0 beyond).
 #[lower]
-fn shr_rank(x: U<64>, r: U<4>) -> U<64> {
-    mux(
-        r == 0,
-        x >> 1u32,
-        mux(
-            r == 1,
-            x >> 2u32,
-            mux(
-                r == 2,
-                x >> 3u32,
-                mux(
-                    r == 3,
-                    x >> 4u32,
-                    mux(
-                        r == 4,
-                        x >> 5u32,
-                        mux(
-                            r == 5,
-                            x >> 6u32,
-                            mux(
-                                r == 6,
-                                x >> 7u32,
-                                mux(r == 7, x >> 8u32, U::<64>::from(0u8)),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        ),
-    )
+fn shr_rank(x: U<37>, r: U<4>) -> U<36> {
+    // The rank is 0..7. The mandatory first shift removes the 37th bit;
+    // three binary shift stages replace the eight-way wide multiplexer.
+    let x = (x >> 1u32).slice::<0, 36>();
+    let x = mux(r.bit(0), x >> 1u32, x);
+    let x = mux(r.bit(1), x >> 2u32, x);
+    let x = mux(r.bit(2), x >> 4u32, x);
+    mux(r.bit(3), U::<36>::from(0u8), x)
 }
 
 /// `x >> n` for `n` in 0..=7 (0 beyond). Formal only.
@@ -420,8 +398,9 @@ pub struct ClockFilter {
     pub mb: Reg<U<64>>,
     pub macc: Reg<U<80>>,
     pub mk: Reg<Bit>,
-    /// Dispersion sum, sum of squared offset differences, ranks filled.
-    pub dsum: Reg<U<64>>,
+    /// Dispersion sum, strictly below MAXDISP (2^36), in full 32.32 precision.
+    pub dsum: Reg<U<36>>,
+    /// Sum of squared offset differences, and number of filled ranks.
     pub jsum: Reg<U<80>>,
     pub mcnt: Reg<U<4>>,
     /// Best sample (rank 0): offset, delay, t4.
@@ -530,7 +509,7 @@ pub struct ClockFilter {
     #[distributed]
     pub p_rdly: Mem<U<64>, 4, DefaultClock>,
     #[distributed]
-    pub p_rdsp: Mem<U<64>, 4, DefaultClock>,
+    pub p_rdsp: Mem<U<36>, 4, DefaultClock>,
     #[distributed]
     pub p_rjit: Mem<U<64>, 4, DefaultClock>,
 }
@@ -561,7 +540,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let mb = self.mb.get();
             let macc = self.macc.get();
             let mk = self.mk.get();
-            let dsum = self.dsum.get();
+            let dsum = self.dsum.get().zext::<64>();
             let jsum = self.jsum.get();
             let mcnt = self.mcnt.get();
             let off0 = self.off0.get();
@@ -682,7 +661,10 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let off_b = self.m_off.read(sx_b);
             let eff_b = self.m_eff.read(bj);
             let rank_disp = mux(s_pick, eff_b, U::<37>::from(MAXDISP));
-            let dsum_n = dsum + shr_rank(rank_disp.zext::<64>(), r);
+            let dsum_wide = self.dsum.get().zext::<37>() + shr_rank(rank_disp, r).zext::<37>();
+            let dsum_n = dsum_wide.slice::<0, 36>();
+            check!(!(s_pick | rank_empty) | !dsum_wide.bit(36),
+                "the dispersion rank sum fits in 36 bits");
             // Widen the signed difference before checking saturation. Within
             // [-MAXDISP, MAXDISP) the high bits are all sign bits.
             let delta = off_b.sext::<65>() - off0.sext::<65>();
@@ -743,7 +725,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     valid,
                     offset: mux(hv, self.p_roff.read(cp), U::<64>::from(0u8)),
                     delay: mux(hv, self.p_rdly.read(cp), U::<64>::from(0u8)),
-                    disp: mux(same_best, dsum, mux(hv, self.p_rdsp.read(cp), U::<64>::from(0u8))),
+                    disp: mux(same_best, dsum, mux(hv, self.p_rdsp.read(cp).zext::<64>(), U::<64>::from(0u8))),
                     jitter: mux(hv, self.p_rjit.read(cp), U::<64>::from(0u8)),
                     reach,
                     stratum,
@@ -842,7 +824,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                         & Bit::from(tlast == self.m_tl.get())
                         & Bit::from(self.p_roff.read(cp) == self.m_ro.get())
                         & Bit::from(self.p_rdly.read(cp) == self.m_rd.get())
-                        & Bit::from(self.p_rdsp.read(cp) == self.m_rs.get())
+                        & Bit::from(self.p_rdsp.read(cp).zext::<64>() == self.m_rs.get())
                         & Bit::from(self.p_rjit.read(cp) == self.m_rj.get())),
                 "without an accepted update the stored result is unchanged, all fields together"
             );
@@ -852,7 +834,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     | (Bit::from(self.p_roff.read(cp) == off0)
                         & Bit::from(self.p_rdly.read(cp) == dly0)
                         & Bit::from(tlast == t40)
-                        & Bit::from(self.p_rdsp.read(cp) == dsum)
+                        & Bit::from(self.p_rdsp.read(cp).zext::<64>() == dsum)
                         & Bit::from(self.p_rjit.read(cp) == q.slice::<0, 64>())),
                 "an accepted update stores the rank 0 stage, the dispersion sum and the jitter"
             );
@@ -985,7 +967,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 "the filter dispersion stored is below MAXDISP"
             );
             check!(
-                !(send_o & m_acc) | Bit::from(self.p_rdsp.read(cp) < maxd),
+                !(send_o & m_acc) | Bit::from(self.p_rdsp.read(cp).zext::<64>() < maxd),
                 "PeerStat after an accepted update: dispersion below MAXDISP"
             );
             // The PeerStat sent.
@@ -1048,7 +1030,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                         & Bit::from(self.p_tlast.read(wp) == self.q_tlast.get())
                         & Bit::from(self.p_roff.read(wp) == self.q_roff.get())
                         & Bit::from(self.p_rdly.read(wp) == self.q_rdly.get())
-                        & Bit::from(self.p_rdsp.read(wp) == self.q_rdsp.get())
+                        & Bit::from(self.p_rdsp.read(wp).zext::<64>() == self.q_rdsp.get())
                         & Bit::from(self.p_rjit.read(wp) == self.q_rjit.get())),
                 "the result of a peer changes only when an update of that peer is accepted"
             );
@@ -1096,7 +1078,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     um: U::<8>::from(0u8),
                     pm: U::<8>::from(0u8),
                     r: U::<4>::from(0u8),
-                    dsum: U::<64>::from(0u8),
+                    dsum: U::<36>::from(0u8),
                     jsum: U::<80>::from(0u8),
                     mcnt: U::<4>::from(0u8),
                 },
@@ -1219,7 +1201,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 },
                 s_acc ? p_roff.at(cp): off0,
                 s_acc ? p_rdly.at(cp): dly0,
-                s_acc ? p_rdsp.at(cp): dsum,
+                s_acc ? p_rdsp.at(cp): self.dsum.get(),
                 s_acc ? p_rjit.at(cp): q.slice::<0, 64>(),
                 s_acc ? p_tlast.at(cp): t40,
                 (s_acc | reset_peer) ? p_hv.at(mux(s_acc, cp, ep)): s_acc.zext::<1>(),
@@ -1235,7 +1217,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     m_tl: self.p_tlast.read(ep),
                     m_ro: self.p_roff.read(ep),
                     m_rd: self.p_rdly.read(ep),
-                    m_rs: self.p_rdsp.read(ep),
+                    m_rs: self.p_rdsp.read(ep).zext::<64>(),
                     m_rj: self.p_rjit.read(ep),
                     m_acc: Bit::Zero,
                 },
@@ -1266,7 +1248,7 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 q_tlast: self.p_tlast.read(wp_n),
                 q_roff: self.p_roff.read(wp_n),
                 q_rdly: self.p_rdly.read(wp_n),
-                q_rdsp: self.p_rdsp.read(wp_n),
+                q_rdsp: self.p_rdsp.read(wp_n).zext::<64>(),
                 q_rjit: self.p_rjit.read(wp_n),
                 q_ws: e_s & Bit::from(e_slot == wa_n),
                 q_tk: (e_s | e_m) & Bit::from(e_p == wp_n),

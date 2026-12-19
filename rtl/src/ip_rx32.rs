@@ -20,10 +20,13 @@ pub struct IpDesc32 {
     pub eth_src: U<48>,
     pub multicast: Bit,
     pub rx_ts: U<64>,
-    /// Original IPv6 version, traffic class, flow label, length, next header and hop.
-    pub ipv6_first: U<64>,
-    /// Original atomic fragment header, if present (otherwise zero).
-    pub ipv6_fragment: U<64>,
+    /// Original traffic class and flow label. Version, length, next header
+    /// and hop are already known from the validated descriptor.
+    pub ipv6_flow: U<28>,
+    pub ipv6_atomic: Bit,
+    /// Atomic UDP fragment: reserved byte, reserved bits and identification.
+    /// Next Header, offset and M are fixed by admission.
+    pub ipv6_fragment: U<42>,
 }
 // State holds the remaining option data bytes, whether a TLV length is
 // due, whether EOL has been seen, and whether the option list is invalid.
@@ -209,8 +212,11 @@ impl<const V6: bool>
             let skip_frag_word = frag_first | (take_h & scan_frag);
             let _ = head.recv_if(take_h);
             let _ = em.recv_if(take_h);
-            let ipv6_first = mux(v6, h.data.slice::<256, 64>(), U::<64>::from(0u8));
-            let ipv6_fragment = mux(atomic_udp, self.frag_first_word.get().concat::<32, 64>(w.data), U::<64>::from(0u8));
+            let ipv6_flow = mux(v6, h.data.slice::<288, 28>(), U::<28>::from(0u8));
+            let fragment = self.frag_first_word.get();
+            let ipv6_fragment = mux(atomic_udp,
+                fragment.slice::<16, 8>().concat::<2, 10>(fragment.slice::<1, 2>()).concat::<32, 42>(w.data),
+                U::<42>::from(0u8));
             let desc = IpDesc32 {
                 src,
                 dst,
@@ -220,7 +226,7 @@ impl<const V6: bool>
                 eth_src: e.src,
                 multicast: v6 & solicited,
                 rx_ts: e.ts,
-                ipv6_first, ipv6_fragment,
+                ipv6_flow, ipv6_atomic: atomic_udp, ipv6_fragment,
             };
             if (take_h & to_i).to_bool() {
                 im.send(desc);
@@ -239,7 +245,7 @@ impl<const V6: bool>
                     eth_src: e.src,
                     multicast: v6 & solicited,
                     rx_ts: e.ts,
-                    ipv6_first, ipv6_fragment,
+                    ipv6_flow, ipv6_atomic: atomic_udp, ipv6_fragment,
                 });
             }
             let count = word_bytes(w.keep).zext::<16>();
