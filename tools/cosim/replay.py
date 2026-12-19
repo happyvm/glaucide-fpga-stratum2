@@ -123,6 +123,11 @@ def replay_bench(bench, fst2tb, timeout, keep):
                 errors.write(b'TIMEOUT\n')
     if not generated:
         return 'GENERATOR_FAIL'
+    if not keep:
+        # The simulator and the qualified retry only consume the generated
+        # vectors. Release the raw waveform before compilation and replay.
+        trace.unlink(missing_ok=True)
+        (bench / 'trace.fst').unlink(missing_ok=True)
     extensive = long or (bench / 'vectors.hex').stat().st_size >= 8 * 1024 * 1024
     backend = 'verilator' if extensive and shutil.which('verilator') else 'iverilog'
     executable = build_simulation(bench, 'tb.v', backend, timeout, bench / 'compile.log')
