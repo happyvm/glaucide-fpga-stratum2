@@ -603,9 +603,9 @@ fn gigabit_split_clock_large_echo_burst_keeps_all_valid_replies() {
             }
         },
     );
-    // This traffic used to cut three valid echoes at the 512-word limit.
-    assert!((513..2048).contains(&peak.get()), "unexpected FIFO peak");
     println!("RX FIFO peak: {} words", peak.get());
+    // The byte-wide control engines previously exceeded 512 words here.
+    assert!(peak.get() <= 512, "unexpected FIFO peak {}", peak.get());
     giga_check_mixed_replies(&requests, replies, expected);
 }
 
@@ -643,7 +643,7 @@ fn gigabit_split_clock_ntp_t2_keeps_its_wire_spacing_during_dense_icmp() {
         wire_ns += (frame.len() + 20) * 8;
     }
 
-    // Both the byte-wide echo engine and TX must drain the larger RX buffer.
+    // The network and TX must drain the RX buffer.
     let (replies, _) = run_giga_with_drain::<GigaCfg<false>, DisciplinedClock, _>(
         frames,
         0,
@@ -688,7 +688,7 @@ fn gigabit_split_clock_returns_rx_stamp_credits_after_dense_icmp() {
             .map(|frame| frame.len() as u64 + 20)
             .sum::<u64>();
     // Sample 250 us into a 280 us pause to let the full word FIFO and
-    // the byte-wide echo engine drain before the follow-up requests.
+    // the echo engine drain before the follow-up requests.
     let sample_tick = (burst_bytes + 31_250) * 8 / 5;
     let quiescent = std::cell::Cell::new(None);
     let (replies, _) = run_giga_observed::<GigaCfg<false>, DisciplinedClock, _>(

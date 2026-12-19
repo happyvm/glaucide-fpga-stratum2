@@ -5,6 +5,7 @@
 //! The pending error doubles as one input of the ICMPv6 packet arbiter.
 use super::comp::{mux, Clock, DefaultClock, Mem, Reg, Rx, Tx, Unit};
 use super::csum::{csum_fold, csum_ok, sum8};
+use super::csum32::word_sum;
 use super::ip_rx32::IpDesc32;
 use super::ipv6_tx::Ip6TxReq;
 use super::stream::Meta;
@@ -22,15 +23,6 @@ const TX_META: u8 = 1;
 const TX_PAY: u8 = 2;
 // A one-token bucket: at most one error per 100 ms across all sources.
 const RATE_CYCLES: u32 = (100_000_000_000u64 / super::CLOCK_PERIOD_PS) as u32;
-
-#[lower]
-fn word_sum(data: U<32>, keep: U<4>) -> U<32> {
-    let a = mux(keep.bit(3), data.slice::<24, 8>(), U::<8>::from(0u8));
-    let b = mux(keep.bit(2), data.slice::<16, 8>(), U::<8>::from(0u8));
-    let c = mux(keep.bit(1), data.slice::<8, 8>(), U::<8>::from(0u8));
-    let d = mux(keep.bit(0), data.slice::<0, 8>(), U::<8>::from(0u8));
-    a.concat::<8, 16>(b).zext::<32>() + c.concat::<8, 16>(d).zext::<32>()
-}
 
 #[lower]
 fn sum64(data: U<64>) -> U<32> {

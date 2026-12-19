@@ -33,6 +33,8 @@ pub use crate::udp6_rx;
 pub use crate::udp6_tx;
 #[path = "arp.rs"]
 pub mod arp;
+#[path = "arp32.rs"]
+pub mod arp32;
 #[path = "clocked_helpers.rs"]
 pub mod clocked_helpers;
 #[path = "config_clocked.rs"]
@@ -53,8 +55,12 @@ pub mod eth_tx32;
 pub mod fcs32;
 #[path = "icmp_echo.rs"]
 pub mod icmp_echo;
+#[path = "icmp_echo32.rs"]
+pub mod icmp_echo32;
 #[path = "icmpv6.rs"]
 pub mod icmpv6;
+#[path = "icmpv6_32.rs"]
+pub mod icmpv6_32;
 #[path = "ip_arb32.rs"]
 pub mod ip_arb32;
 #[path = "ip_rx32.rs"]

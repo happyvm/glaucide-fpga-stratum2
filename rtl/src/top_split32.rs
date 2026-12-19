@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Fully word-wide NTP client/server data path. Byte ports occur only at
-//! the MII boundary and inside the explicitly isolated ARP/ICMP branches.
+//! Word-wide NTP client/server and control data paths. Frame byte ports occur
+//! at the MII boundary.
 use crate::clocks::{ClkNet50 as DefaultClock, ClkSync25 as Slow};
 use crate::native_transport32::{RxNative32, TxNative32};
 use crate::net50::arp::ArpEntry;
@@ -64,7 +64,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub time_network: TimeFeed<DefaultClock, 2>,
     pub time_sync: TimeFeed<Slow, 4>,
     pub epoch_time: EpochTime,
-    /// Absorb mixed MTU bursts while the byte-wide ICMP engines catch up.
+    /// Buffer mixed MTU bursts and transmit-path backpressure.
     pub rx_path: RxNative32<R, Fast, 11, 2048, 12>,
     pub fcs: FcsCheck,
     pub eth_rx: EthRx,

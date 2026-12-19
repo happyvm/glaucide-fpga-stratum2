@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! NTP server on Arty A7-100T, written in TxHDL.
 pub mod arp;
+pub mod arp32;
 pub mod clock;
 pub mod clock_filter;
 pub mod clocks;
@@ -21,7 +22,9 @@ pub mod fcs32;
 pub mod fcs_check;
 pub mod formal_smoke;
 pub mod icmp_echo;
+pub mod icmp_echo32;
 pub mod icmpv6;
+pub mod icmpv6_32;
 pub mod ip_arb;
 pub mod ip_arb32;
 pub mod ip_rx32;

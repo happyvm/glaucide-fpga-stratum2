@@ -1351,34 +1351,40 @@ fn check_outage_on_wire(ipv6: bool) {
 
 #[test]
 fn cold_aconet_upstream_through_gateway_recovers_to_stratum_2_after_step() {
-    cold_gateway::<BoardAconet>(&[0xc1ab_17a3], &[], None, 0);
+    cold_gateway::<BoardAconet, 50_000>(&[0xc1ab_17a3], &[], None, 0);
 }
 
 #[test]
 fn cold_france_four_sources_sync_the_mixed_server() {
     type Mixed = ntp_fpga::config::ServerCmac<BoardFrance>;
-    cold_gateway::<Mixed>(&french_peers(), &[], None, 0);
+    cold_gateway::<Mixed, 50_000>(&french_peers(), &[], None, 0);
 }
 
 #[test]
 fn cold_france_uses_three_sources_when_the_first_is_silent() {
-    cold_gateway::<BoardFrance>(&french_peers(), &[0], None, 0);
+    cold_gateway::<BoardFrance, 50_000>(&french_peers(), &[0], None, 0);
 }
 
 #[test]
 fn cold_france_rejects_a_source_thirty_seconds_fast() {
-    cold_gateway::<BoardFrance>(&french_peers(), &[], Some(0), 0);
+    cold_gateway::<BoardFrance, 50_000>(&french_peers(), &[], Some(0), 0);
 }
 
 #[test]
 fn cold_france_never_steps_on_two_sources_alone() {
-    cold_gateway::<BoardFrance>(&french_peers(), &[2, 3], None, 0);
+    cold_gateway::<BoardFrance, 50_000>(&french_peers(), &[2, 3], None, 0);
 }
 
 #[test]
 fn cold_france_recovers_quickly_when_the_phy_needs_seven_seconds() {
     type Mixed = ntp_fpga::config::ServerCmac<BoardFrance>;
-    cold_gateway::<Mixed>(&french_peers(), &[], None, 7);
+    // At 50,000x four 31.25 ms retries are offered every ~16 MII model
+    // cycles, while an ARP frame occupies 168 cycles. The native engine
+    // really produces those retries; the impossible accelerated backlog
+    // would expire queued NTP nonces before their physical SFD. Keep the
+    // same seven-second link delay and 30-second acquisition bound, but
+    // scale the clock so the retry stream fits the modeled wire rate.
+    cold_gateway::<Mixed, 4_000>(&french_peers(), &[], None, 7);
 }
 
 fn french_peers() -> [u32; 4] {
@@ -1387,10 +1393,10 @@ fn french_peers() -> [u32; 4] {
 
 /// Cold start on the complete split-clock MII model. The remote endpoints
 /// are synthetic, so no test traffic ever reaches the public servers.
-fn cold_gateway<C: ConfigSet + 'static>(
+fn cold_gateway<C: ConfigSet + 'static, const A: u64>(
     peers: &[u32], silent: &[usize], fast: Option<usize>, link_delay_s: u64,
 ) {
-    const CYCLES_PER_S: u64 = 100_000_000 / 50_000;
+    let cycles_per_s = 100_000_000 / A;
     const GATEWAY_MAC: u64 = 0x0200_0000_00fe;
     const AFTER_STEP: u32 = 4_006_330_756;
     let gateway = u32::from_be_bytes([192, 168, 0, 1]);
@@ -1413,16 +1419,16 @@ fn cold_gateway<C: ConfigSet + 'static>(
     );
     let majority = peers.len() / 2 + 1;
     let enough = peers.len() - silent.len() >= majority;
-    let mut board = pins_with_clock::<C, WarpClock<50_000>>(|_| {});
+    let mut board = pins_with_clock::<C, WarpClock<A>>(|_| {});
     let mut polls = [0u64; 4];
     let mut post_step = [0u64; 4];
     let mut saw_gateway = false;
     let mut unsynced = false;
-    let mut next_probe = 15 * CYCLES_PER_S;
+    let mut next_probe = 15 * cycles_per_s;
     let offset = ((AFTER_STEP as u64) << 32).wrapping_sub((CLOCK_START >> 32) as u64);
     // Bound end-to-end acquisition, including the second set of samples
     // after the step. One ordinary 64 s poll would already miss this.
-    for cycle in 0..30 * CYCLES_PER_S {
+    for cycle in 0..30 * cycles_per_s {
         let frame = board.cycle();
         board.times.0.clear();
         if !enough {
@@ -1433,13 +1439,13 @@ fn cold_gateway<C: ConfigSet + 'static>(
             board.send(&probe, 12);
             // The final sample still has to cross the filter and servo.
             // Observe once per simulated second until the 30 s deadline.
-            next_probe = cycle + CYCLES_PER_S;
+            next_probe = cycle + cycles_per_s;
         }
         let Some(frame) = frame else { continue };
         match kind(&frame.bytes) {
             Kind::ArpReq(ip) => {
                 assert_eq!(ip, gateway, "resolve the next hop, not the public address");
-                if cycle < link_delay_s * CYCLES_PER_S { continue; }
+                if cycle < link_delay_s * cycles_per_s { continue; }
                 board.send(&gateway_reply, 12);
                 saw_gateway = true;
             }
@@ -1483,7 +1489,9 @@ fn cold_gateway<C: ConfigSet + 'static>(
         }
     }
     assert!(polls[..peers.len()].iter().all(|&n| n >= 4), "missing initial polls: {polls:?}");
-    assert!(!enough && unsynced, "no stratum 2 after {polls:?} polls ({post_step:?} after step)");
+    assert!(!enough && unsynced, "no stratum 2 after {polls:?} polls ({post_step:?} after step), servo={}, stratum={}, offset={}, dispersion={}, delay={}, t4={}",
+        board.p.servo_st.get().raw(), board.p.str0.get().raw(), board.p.off0.get().raw() as u64 as i64,
+        board.p.dsp0.get().raw(), board.p.dly0.get().raw(), board.p.t40.get().raw());
 }
 
 // ------------------------------------------------------------ clocks bench

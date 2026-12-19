@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fully word-wide NTP client/server data path. Byte ports occur only at
-//! the MII boundary and inside the explicitly isolated ARP/ICMP branches.
+//! the MII boundary.
 use crate::arp::ArpEntry;
 use crate::config::{Config, ConfigSet};
 use crate::control32::{ArpControl32 as Arp, Icmp4Control32 as IcmpEcho, Icmp6Control32 as Icmpv6};

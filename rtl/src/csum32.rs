@@ -17,6 +17,16 @@ use super::stream32::{word_bytes, FrameWord32};
 use txhdl::types::{Bit, U};
 use txhdl::{assume, check, lower, with, Trace};
 
+/// Sum the two network-order 16-bit words, zero-padding an incomplete last beat.
+#[lower]
+pub fn word_sum(data: U<32>, keep: U<4>) -> U<32> {
+    let a = mux(keep.bit(3), data.slice::<24, 8>(), U::<8>::from(0u8));
+    let b = mux(keep.bit(2), data.slice::<16, 8>(), U::<8>::from(0u8));
+    let c = mux(keep.bit(1), data.slice::<8, 8>(), U::<8>::from(0u8));
+    let d = mux(keep.bit(0), data.slice::<0, 8>(), U::<8>::from(0u8));
+    a.concat::<8, 16>(b).zext::<32>() + c.concat::<8, 16>(d).zext::<32>()
+}
+
 /// Prove the compact IPv4 arithmetic independently of its packet controller.
 #[derive(Trace, Default)]
 pub struct FoldedSumEquiv {}
