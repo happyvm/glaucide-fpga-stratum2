@@ -79,3 +79,5 @@ Les confirmations longues supplémentaires et le dernier tir IPv4 xleave à 16 3
 À 01:08:20 UTC, après plus de cinq minutes sans tirs, la carte était toujours non synchronisée. Les 20 nouvelles requêtes amont enregistrées depuis le relevé de fin de tir avaient reçu leurs réponses. Les quatre reach étaient encore à 255. La télémétrie de récupération est disponible dans [recovery.csv](recovery.csv).
 
 [Détail des tirs et des compteurs](summary.csv). Les journaux, programmes de banc et relevés bruts sont conservés dans le répertoire local ignoré out/opt-sel-reset/mode-max. Les clés ne sont pas publiées. Q02 reste ouvert pour les mesures complètes de latence par profil et de précision sous charge.
+
+**Suivi :** le [rapport de correction du servo](../servo-spike-holdover-20261219/README.md) documente la reproduction du défaut, le nouveau bitstream et la reprise des tirs interrompus.

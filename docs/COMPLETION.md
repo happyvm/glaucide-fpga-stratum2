@@ -123,6 +123,11 @@ les réponses réellement entrelacées et les effets de capacité du cache.
 Le volet Q02 relatif aux distributions de latence et à la précision
 sous charge reste ouvert.
 
+Le [rejeu après correction du servo](reports/servo-spike-holdover-20261219/README.md)
+termine les confirmations interrompues par la désynchronisation.
+Le rejeu et les tirs mixtes totalisent 20,98 millions de requêtes,
+avec la synchronisation maintenue pendant toute la campagne.
+
 **Acceptation :** aucune perte inexpliquée au débit contractuel pour chaque profil ; surcharge maîtrisée sans blocage ; débit maximal et limites publiés. Le gigabit simulé ne constitue pas une qualification gigabit physique.
 
 ## 14. Sécurité globale — 85 % → 100 %

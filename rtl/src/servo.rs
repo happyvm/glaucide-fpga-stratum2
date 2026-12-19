@@ -24,7 +24,7 @@
 //! | `step` | `Out<U<96>>` | to `DisciplinedClock.step`: the last commanded step (two's complement, 2^-64 s), held; 0 after reset |
 //! | `step_en` | `Out<Bit>` | to `DisciplinedClock.step_en`: high for exactly one cycle per step |
 //! | `state` | `Out<U<3>>` | discipline state, below (for diagnostics and the sync state T4.6) |
-//! | `synced` | `Out<Bit>` | `state` is FREQ or SYNC **and** the last accepted update is less than 2^(pl+3) s old (8 poll intervals) |
+//! | `synced` | `Out<Bit>` | FREQ, SYNC or a rejected small spike while the last accepted update is less than 2^(pl+3) s old (8 poll intervals) |
 //! | `corrected_at` | `Out<U<64>>` | Local 32.32 time of the last accepted correction, including the offset on a step |
 //!
 //! All outputs are registers or a 2:1 mux of registers (`trim`, `synced`):
@@ -72,7 +72,7 @@
 //! | NSET | `!big` | process (no integral) | FREQ, `fc` = 0 |
 //! | FREQ (3) / SYNC (4) | `huge` | ignore | PANIC |
 //! | FREQ / SYNC | `big` | ignore | SPIK |
-//! | SYNC | `!big & spk` | ignore (spike) | SPIK |
+//! | SYNC | `!big & spk` | ignore (spike), hold synchronization | SPIK |
 //! | SYNC | `!big & !spk` | process, `KI_SYNC` | SYNC |
 //! | FREQ | `!big` | process, `KI_FREQ`; `fc` = `spk` ? 0 : min(`fc`+1, 4) | SYNC if `fc` reaches 4, else FREQ |
 //! | SPIK (2) / PANIC (5) | `huge` | ignore | PANIC |
@@ -94,8 +94,8 @@
 //! STEPOUT; above PANICT it is never followed (PANIC is reported through
 //! `state` and `synced` = 0). RFC 5905 would step in both cases.
 //!
-//! **Ignore**: only `st` changes (and nothing else); the previous outputs
-//! hold, the slew of the last processed update runs to its expiry.
+//! **Ignore**: the discipline state and spike holdover flag may change;
+//! the last correction and trim remain unchanged until the slew expires.
 //!
 //! **Process** (sequential, see « Arithmetic »): in cycle P `tl = now_s`,
 //! `pl = pn`, `muv` = 1, `tr = freq` (the old slew stops at once), and the
@@ -141,7 +141,8 @@
 //!
 //! Every cycle: `sx <= (el ≥ 2^(16+pl))` and `x8 <= (el ≥ 2^(19+pl))`
 //! (current `time`, registers `tl`, `pl`). `trim = sx ? freq : tr`;
-//! `synced = (st == FREQ | st == SYNC) & !x8`. So the slew of an update
+//! A rejected small spike retains synchronization during holdover. Large
+//! offsets and panic still invalidate synchronization immediately. So the slew of an update
 //! lasts one poll interval 2^pl s of local time (the trim falls back to
 //! `freq` alone): if no update follows (holdover, `valid` = 0, spikes), the
 //! clock keeps the learnt frequency and never steps. `sx`/`x8` lag `time`
@@ -441,6 +442,9 @@ pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
     pub muv: Reg<Bit>,
     /// SPIK: slewing a persistent large offset.
     pub slw: Reg<Bit>,
+    /// SPIK entered only by the small-offset jitter gate from SYNC.
+    /// The last correction remains valid until its normal holdover expires.
+    pub small_spike: Reg<Bit>,
     /// Consecutive non-spike updates in FREQ.
     pub fc: Reg<U<3>>,
     /// Last step word and the step pulse.
@@ -717,7 +721,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let se = self.se.get();
             let stp = self.stp.get();
             let o_trim = mux(self.sx.get(), freq, tr);
-            let o_synced = fs & !self.x8.get();
+            let o_synced = (fs | self.small_spike.get()) & !self.x8.get();
             let cyc = m_cyc.zext::<8>();
             let cnt8 = cnt.zext::<8>();
             let pl8 = pl.zext::<8>();
@@ -792,8 +796,9 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 "PANIC is entered only on an offset above PANICT"
             );
             check!(
-                !o_synced | Bit::from(st == FREQ) | Bit::from(st == SYNC),
-                "synced only in FREQ or SYNC"
+                !o_synced | Bit::from(st == FREQ) | Bit::from(st == SYNC)
+                    | (Bit::from(st == SPIK) & self.small_spike.get()),
+                "synced only in FREQ, SYNC or small-spike holdover"
             );
             // Step: only from NSET on an offset above STEPT, one cycle, at most once.
             check!(
@@ -925,6 +930,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 sx: past_poll(el, pl),
                 x8: past_8polls(el, pl),
                 ev ? st: st_n,
+                ev ? small_spike: s_sync & spk,
                 p_freq ? fc: fc_n,
                 (p_nset | do_step) ? fc: U::<3>::from(0u8),
                 p_spkbig ? slw: Bit::One,

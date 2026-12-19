@@ -127,6 +127,7 @@ class Servo:
         self.pl = 0  # poll exponent of the last accepted update (0 after reset)
         self.fresh = True  # no mu yet: the next integral term is 0
         self.slw = False  # SPIK: slewing a persistent large offset
+        self.small_spike = False  # rejected jitter spike while holding lock
         self.cnt = 0  # processed updates in FREQ (saturating at FREQ_N)
         self.stp = 0  # last step word (96 bits)
         # Statistics (not in the RTL).
@@ -153,7 +154,7 @@ class Servo:
         expired = el >= (1 << (16 + self.pl))
         trim = self.freq if expired else self.tr
         recent = el < (1 << (16 + self.pl + RECENT_SHIFT))
-        synced = self.st in (FREQ, SYNC) and recent
+        synced = (self.st in (FREQ, SYNC) or self.small_spike) and recent
         return trim, synced
 
     # -- the event
@@ -191,6 +192,7 @@ class Servo:
             pn = self.poll_clamp(poll)
             m = min(el >> pn, 1 << 16)
             st = self.st
+            self.small_spike = st == SYNC and not big and spk
             proc = None  # (ki, integral enabled)
             if st == NSET:
                 if big:

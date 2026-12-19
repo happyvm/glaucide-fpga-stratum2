@@ -1,5 +1,14 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Holdover du servo sur petit spike, 19 décembre 2026
+
+Le profil Arty A7-100T à 100/50/25 MHz avec quatre amonts français,
+1 024 clés de banc CMAC et instrumentation UART a été régénéré puis
+placé-routé sous Vivado 2026.1. Avec 50 ps d'incertitude de hold,
+le WNS est de +1,482 ns et le WHS de +10 ps. Le bitstream est validé
+sur la carte. Le [rapport de correction du servo](reports/servo-spike-holdover-20261219/README.md)
+contient les marges par domaine, les ressources et les résultats physiques.
+
 ## Sélection et redémarrage du filtre, 18 décembre 2026
 
 Trois versions du même profil ont été routées avec Vivado 2026.1 sur

@@ -144,6 +144,7 @@ class FixedPoint(unittest.TestCase):
         f = sv.freq
         o = sv.update(True, q(0.002), q(1e-4), now, 6)
         self.assertEqual((o["state"], o["kind"], sv.freq), (S.SPIK, "ignore", f))
+        self.assertTrue(o["synced"])
         # 3 * jitter above 2 ms: not a spike.
         sv2 = S.Servo()
         sv2.__dict__.update({k: v for k, v in sv.__dict__.items()})

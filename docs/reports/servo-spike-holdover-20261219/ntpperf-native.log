@@ -1,0 +1,10 @@
+start -B 50
+               |          responses            |        response time (ns)
+rate   clients |  lost invalid   basic  xleave |    min    mean     max stddev
+50           5   0.00%   0.00% 100.00%   0.00%       +0   +2273  +10101   4238
+end -B 50 {'sent': 161, 'received': 161} {(2, 0, '52417c88'): 43, (0, 3, '52415445'): 118} rc 0
+start -I 50
+               |          responses            |        response time (ns)
+rate   clients |  lost invalid   basic  xleave |    min    mean     max stddev
+50           5   0.00%   0.00%  96.69%   3.31%   +10095  +10113  +10125     14
+end -I 50 {'sent': 161, 'received': 161} {(2, 0, '52417c88'): 43, (0, 3, '52415445'): 118} rc 0

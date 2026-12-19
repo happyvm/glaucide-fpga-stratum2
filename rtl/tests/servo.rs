@@ -578,6 +578,7 @@ fn spike_is_ignored_once() {
     assert!(obs.iter().all(|o| o.trim == before.trim && !o.step_en));
     for o in &obs[2..] {
         assert_eq!(o.state, SPIK);
+        assert!(o.synced);
     }
     now += 64 * Q32;
     // Next normal update: SYNC again.
@@ -640,7 +641,7 @@ fn rfc5905_s11_3_locked_spike_gate_preserves_the_reference_until_a_fresh_update(
                 let result = *obs.last().unwrap();
                 let rejected = magnitude > gate;
                 assert_eq!(result.state, if rejected { SPIK } else { SYNC });
-                assert_eq!(result.synced, !rejected);
+                assert!(result.synced);
                 assert_eq!(
                     b.corrected_at.get().raw() as u64,
                     if rejected { 80 * Q32 } else { t }
@@ -672,6 +673,71 @@ fn rfc5905_s11_3_locked_spike_gate_preserves_the_reference_until_a_fresh_update(
                 }
             }
         }
+    }
+}
+
+#[test]
+fn repeated_millisecond_spikes_preserve_lock_until_holdover_expires() {
+    for sign in [-1.0, 1.0] {
+        let mut b = bench_profile::<true, true>();
+        b.cycle();
+        for i in 1..=5 {
+            let t = i * 64 * Q32;
+            b.event(
+                Selected { t4: U::from(t), ..sel(true, 0, 0) },
+                t, 6, SETTLE,
+            );
+        }
+        assert_eq!(b.cycle().state, SYNC);
+        let mut last_correction = 320 * Q32;
+        for i in 1..=12 {
+            let t = (320 + i * 16) * Q32;
+            let sample = Selected {
+                t4: U::from(t),
+                peer: U::from((i % 4) as u8),
+                ..sel(true, q32(sign * 0.00151), q32(0.00038))
+            };
+            let obs = b.event(sample, t, 6, SETTLE);
+            assert!(obs.iter().all(|o| o.synced && !o.step_en), "event {i}");
+            if i % 2 == 0 {
+                last_correction = t;
+                assert_eq!(obs.last().unwrap().state, SYNC);
+            } else {
+                assert_eq!(obs.last().unwrap().state, SPIK);
+            }
+            assert_eq!(b.corrected_at.get().raw() as u64, last_correction);
+        }
+        let t = last_correction + 16 * Q32;
+        b.event(
+            Selected {
+                t4: U::from(t),
+                ..sel(true, q32(sign * 0.00151), q32(0.00038))
+            },
+            t, 6, SETTLE,
+        );
+        b.set_now(last_correction + 511 * Q32);
+        b.cycle();
+        assert!(b.cycle().synced);
+        b.set_now(last_correction + 512 * Q32);
+        b.cycle();
+        assert!(!b.cycle().synced);
+        let t = last_correction + 513 * Q32;
+        let recovered = b.event(
+            Selected { t4: U::from(t), ..sel(true, 0, 0) },
+            t, 6, SETTLE,
+        );
+        assert!(recovered.last().unwrap().synced);
+        let t = t + 16 * Q32;
+        b.event(
+            Selected { t4: U::from(t), ..sel(true, q32(sign * 0.00151), 0) },
+            t, 6, SETTLE,
+        );
+        let t = t + 16 * Q32;
+        let large = b.event(
+            Selected { t4: U::from(t), ..sel(true, q32(sign * 0.2), 0) },
+            t, 6, SETTLE,
+        );
+        assert!(!large.last().unwrap().synced);
     }
 }
 
