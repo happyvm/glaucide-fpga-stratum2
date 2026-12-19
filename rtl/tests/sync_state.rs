@@ -16,8 +16,11 @@ const SETTLE: usize = 8;
 
 #[path = "support/ntp_rfc_sync_matrix.rs"]
 mod rfc_sync_matrix;
+#[path = "support/cosim.rs"]
+mod cosim;
 
 struct Bench {
+    _capture: Option<cosim::Capture>,
     sim: Running<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>,
     sel: Tx<Selected>,
     time: Out<U<96>>,
@@ -62,21 +65,27 @@ fn bench_for_epoch<const TAGGED: bool>() -> Bench {
     let (rs_o, root_disp) = signal::<U<32>, DefaultClock>();
     let (leap_o, leap) = signal::<U<2>, DefaultClock>();
     let d: &'static mut SyncStateOf<TAGGED> = Box::leak(Box::default());
+    let refs = REFS.map(|r| tie(U::<32>::from(r)));
+    let (boundary_o, boundary) = signal::<U<32>, DefaultClock>();
+    let capture = cosim::Capture::start(
+        || SyncStateOf::<TAGGED>::lowered("dut"),
+        &[
+            ("dut", d), ("sel", &sel_r), ("time", &time_i),
+            ("servo_synced", &servo_i), ("corrected_at", &corrected_i),
+            ("precision", &prec_i), ("peer_ref0", &refs[0]),
+            ("peer_ref1", &refs[1]), ("peer_ref2", &refs[2]), ("peer_ref3", &refs[3]),
+            ("synced", &synced), ("stratum", &stratum), ("ref_id", &ref_id),
+            ("ref_ts", &ref_ts), ("root_delay", &root_delay), ("root_disp", &root_disp),
+            ("leap", &leap), ("leap_boundary", &boundary),
+        ],
+    );
+    let [peer_ref0, peer_ref1, peer_ref2, peer_ref3] = refs;
     let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(d.run(
-        (
-            sel_r,
-            time_i,
-            servo_i,
-            corrected_i,
-            prec_i,
-            tie(U::<32>::from(REFS[0])),
-            tie(U::<32>::from(REFS[1])),
-            tie(U::<32>::from(REFS[2])),
-            tie(U::<32>::from(REFS[3])),
-        ),
-        (synced_o, stratum_o, ref_id_o, ref_ts_o, rd_o, rs_o, leap_o, signal::<U<32>, DefaultClock>().0),
+        (sel_r, time_i, servo_i, corrected_i, prec_i, peer_ref0, peer_ref1, peer_ref2, peer_ref3),
+        (synced_o, stratum_o, ref_id_o, ref_ts_o, rd_o, rs_o, leap_o, boundary_o),
     ));
     let b = Bench {
+        _capture: capture,
         sim: Running::new(fut),
         sel,
         time,

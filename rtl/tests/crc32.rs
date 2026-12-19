@@ -5,6 +5,8 @@ use ntp_fpga::crc32::{crc32_step, Crc, FrameCrc, INIT, POLY};
 use ntp_fpga::stream::FrameByte;
 use txhdl::comp::{chan, DefaultClock, Running, Unit};
 use txhdl::types::U;
+#[path = "support/cosim.rs"]
+mod cosim;
 
 /// A 60-byte frame: destination and source in the `02:00:00:00:00:xx`
 /// fixture range, EtherType 0x0800, a 46-byte payload.
@@ -61,6 +63,10 @@ fn run(frames: &[Vec<u8>]) -> Vec<Crc> {
     let (tx, rx) = chan::<FrameByte, DefaultClock>();
     let (out_tx, out) = chan::<Crc, DefaultClock>();
     let mut unit = FrameCrc::default();
+    let _capture = cosim::Capture::start(
+        || FrameCrc::lowered("dut"),
+        & [("dut", &unit), ("bytes", &rx), ("out", &out_tx)],
+    );
     let mut sim = Running::new(unit.run(rx, out_tx));
     let mut bytes: Vec<FrameByte> = Vec::new();
     for f in frames {

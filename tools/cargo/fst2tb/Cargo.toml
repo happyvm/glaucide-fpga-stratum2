@@ -1,0 +1,13 @@
+[package]
+name = "glaucide-fst2tb"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[[bin]]
+name = "fst2tb"
+path = "../../../third_party/hdl-txhdl/tools/fst2tb/main.rs"
+
+[dependencies]
+wellen = "=0.25.6"

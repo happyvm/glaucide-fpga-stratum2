@@ -54,6 +54,26 @@ jobs:
           path: out/*.v
           if-no-files-found: error
 
+  cosim:
+    name: Rust scenarios replayed on generated Verilog
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: tools/setup.sh
+      - name: Install Icarus Verilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog
+      - name: Replay instrumented scenarios
+        run: bash tools/cosim/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cosim-results
+          path: out/cosim/run.*/
+          if-no-files-found: warn
+
   fmt:
     name: rustfmt (ntp_fpga, non blocking)
     # The existing code is not rustfmt-clean yet, and the vendored TxHDL crates
