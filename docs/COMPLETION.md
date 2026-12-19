@@ -134,6 +134,12 @@ quatre profils isolés. Elle mesure les KoD, pertes et replis xleave en
 trafic régulier et en rafales. Une brève transition de synchronisation
 observée dans un tir interrompu reste à caractériser.
 
+Le [suivi de la grâce de sélection](reports/selection-grace-20261219/README.md)
+reproduit une désynchronisation transitoire lors d'une perte momentanée
+de majorité et vérifie le correctif sur trois rejeux à 250 000 clients.
+La télémétrie distingue désormais les sélections vides et les pertes de
+synchronisation du servo et du serveur.
+
 **Acceptation :** aucune perte inexpliquée au débit contractuel pour chaque profil ; surcharge maîtrisée sans blocage ; débit maximal et limites publiés. Le gigabit simulé ne constitue pas une qualification gigabit physique.
 
 ## 14. Sécurité globale — 85 % → 100 %

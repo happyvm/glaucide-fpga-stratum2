@@ -859,6 +859,24 @@ fn rfc8633_a4_leap_vote_requires_a_majority_of_configured_sources() {
 }
 
 #[test]
+fn one_poll_round_can_temporarily_lose_a_majority_before_recovering() {
+    const NOW: u64 = 350 << 32;
+    const OFFSET: u64 = (1u64 << 32) / 50; // 20 ms, below the servo step threshold.
+    let stat = |peer, offset| (NOW, Stat {
+        peer, valid: 1, reach: 255, stratum: 1,
+        delay: 1 << 22, offset, t4: NOW, ..Stat::default()
+    });
+    let mut events: Vec<_> = (0..4).map(|p| stat(p, OFFSET.wrapping_neg())).collect();
+    events.extend((0..4).map(|p| stat(p, OFFSET)));
+    let output = drive(4, &events, true, |_| 0, |_| true);
+    assert_eq!(output[3].sel.valid, 1);
+    assert_eq!(output[4].sel.valid, 1);
+    assert_eq!(output[5].sel, Sel::default());
+    assert_eq!(output[6].sel.valid, 1);
+    assert_eq!(output[7].sel.valid, 1);
+}
+
+#[test]
 fn rfc5905_s11_2_1_two_disjoint_pairs_cannot_retain_an_old_majority() {
     const NOW: u64 = 350 << 32;
     // Exercise every partition into two disjoint pairs, both at startup

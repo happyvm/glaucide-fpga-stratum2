@@ -79,3 +79,5 @@ Le cache xleave est limité à 1 024 ensembles de deux voies dans chacune des pa
 Les résultats démontrent une capacité de service classique d'un million d'adresses IPv4 indépendantes ou de préfixes IPv6 indépendants à poll 64 s, dans les distributions et cadencements mesurés. Un million de clients derrière un même NAT IPv4 ou dans un même /64 IPv6 ne constituent pas un million de clés de limiteur indépendantes.
 
 [Résultats détaillés par profil et phase](summary.csv), [compteurs FPGA par essai](runs.csv), [télémétrie](monitor.csv), [journal du tir interrompu](interrupted.log). Les programmes du banc, journaux bruts et clés restent localement dans out/population64 et dans le dossier privé de clés de banc.
+
+Le [suivi de la désynchronisation transitoire](../selection-grace-20261219/README.md) documente la reproduction d'une perte momentanée de majorité, la correction, les diagnostics supplémentaires et les trois rejeux physiques à 250 000 clients sans réponse non synchronisée.

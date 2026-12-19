@@ -29,7 +29,7 @@
 //! (1 <= stratum <= 14)` of the popped value (stratum 0 is not a source;
 //! 15 would give 16 once incremented, see below). At the edge it is popped
 //! (time `now_pop = time >> 32` of that edge):
-//! * `v <= usable` (also when the value is not valid: that clears `v`);
+//! * `v <= usable` (an invalid selection clears the raw selection validity);
 //! * if `usable`: `peer, stratum, root_delay, root_disp, delay, disp,
 //!   offset, jitter, t4` are sampled together. Reselection can refresh the peer's
 //!   dispersion without causing a new clock correction.
@@ -45,8 +45,12 @@
 //! boundary correctly and treats a backward step as zero age.
 //! [`SYNC_TIMEOUT_S`] = 1024 s (ntpd's NTP_MAXAGE order of magnitude). The
 //! age is measured from the servo's `corrected_at`. Only dispersion ages
-//! from `Selected.t4`. A non-usable `Selected` (invalid, stratum 0, 15, 16...)
-//! clears `v` and so makes `ok` low at once. `servo_synced` is used live.
+//! from `Selected.t4`. The selector can temporarily have no majority while
+//! the four peers are updated one at a time. Its canonical empty result
+//! (invalid, stratum zero) preserves the last usable selection for at most
+//! 100 ms, provided the servo is still converged and fresh. Repeated empty
+//! results cannot renew the grace period. Other unusable selections, clock
+//! epoch changes and loss of servo lock invalidate it immediately.
 //!
 //! # Outputs, with `ok` the value computed as above
 //!
@@ -120,6 +124,8 @@ use txhdl::{check, cover, lower, with, Trace};
 pub const SYNC_TIMEOUT_S: u64 = 1024;
 /// The timeout in 32.32.
 pub const SYNC_TIMEOUT_Q32: u64 = SYNC_TIMEOUT_S << 32;
+/// Bound the transient loss of consensus while a poll's peers are updated.
+pub const SELECTION_GRACE_Q32: u64 = (1u64 << 32) / 10;
 /// Highest usable stratum of a source (we announce one more, at most 15).
 pub const MAX_SRC_STRATUM: u8 = 14;
 
@@ -216,6 +222,8 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub stored_epoch: Reg<Bit>,
     // ---- S: the last usable Selected ----
     pub v: Reg<Bit>,
+    pub selection_pending: Reg<Bit>,
+    pub selection_lost_at: Reg<U<64>>,
     pub peer: Reg<U<2>>,
     pub s_st: Reg<U<8>>,
     pub s_rdl: Reg<U<32>>,
@@ -253,6 +261,8 @@ pub struct SyncStateOf<const TAGGED: bool> {
     // ---- monitors (only read by check!/cover!; pruned in synthesis) ----
     // The last usable Selected as it was popped, and whether one ever was.
     pub ms_v: Reg<Bit>,
+    pub ms_pending: Reg<Bit>,
+    pub ms_lost_at: Reg<U<64>>,
     pub ms_ever: Reg<Bit>,
     pub ms_peer: Reg<U<2>>,
     pub ms_st: Reg<U<8>>,
@@ -374,7 +384,15 @@ impl<const TAGGED: bool>
             let age = crate::ntp_types::elapsed(now, t4);
             let fresh =
                 Bit::from(crate::ntp_types::elapsed(now, upd) <= U::<64>::from(SYNC_TIMEOUT_Q32));
-            let ok1 = self.v.get() & servo_synced.get() & fresh & in_epoch;
+            let pending = self.selection_pending.get();
+            let expired = Bit::from(crate::ntp_types::elapsed(now, self.selection_lost_at.get())
+                >= U::<64>::from(SELECTION_GRACE_Q32));
+            let discipline_ok = servo_synced.get() & fresh & in_epoch;
+            let empty = !s.valid & Bit::from(s.stratum == 0u8);
+            let start_grace = pop & empty & self.v.get() & discipline_ok;
+            let clear_grace = !discipline_ok | expired | (pop & !empty);
+            let hold_selection = pending & !expired;
+            let ok1 = (self.v.get() | hold_selection) & discipline_ok;
             let jit = self.jit.get();
             let floor = prec_floor(precision.get());
             let jmax = mux(Bit::from(jit > floor), jit, floor);
@@ -419,7 +437,14 @@ impl<const TAGGED: bool>
             let ms_t4 = self.ms_t4.get();
             let m_stale =
                 !(now - ms_upd).bit(63) & Bit::from(now - ms_upd > U::<64>::from(1024u64 << 32));
-            let e_ok = ms_v & servo_synced.get() & !m_stale & in_epoch;
+            let m_age_lost = now - self.ms_lost_at.get();
+            let m_expired = !m_age_lost.bit(63)
+                & Bit::from(m_age_lost >= SELECTION_GRACE_Q32);
+            let m_empty = !s.valid & Bit::from(s.stratum == 0u8);
+            let m_discipline = servo_synced.get() & !m_stale & in_epoch;
+            let m_start = pop & m_empty & ms_v & m_discipline;
+            let m_clear = !m_discipline | m_expired | (pop & !m_empty);
+            let e_ok = (ms_v | (self.ms_pending.get() & !m_expired)) & m_discipline;
             let mp = self.ms_peer.get();
             let e_rid = mux(
                 mp == 0,
@@ -558,6 +583,9 @@ impl<const TAGGED: bool>
                 !(self.v.get() ^ ms_v),
                 "v: the last Selected popped was usable (valid, stratum 1..=14)"
             );
+            check!(Bit::from(pending == self.ms_pending.get())
+                & Bit::from(self.selection_lost_at.get() == self.ms_lost_at.get()),
+                "selection grace follows the first empty result and is never renewed by another empty result");
             check!(
                 Bit::from(self.peer.get() == mp)
                     & Bit::from(self.s_st.get() == ms_st)
@@ -623,7 +651,7 @@ impl<const TAGGED: bool>
                 Bit::from(self.o_st.get() == self.x3_pst.get()),
                 "the output stage holds the stratum expected"
             );
-            check!(!(o_ok ^ x3_ok), "synced iff, three cycles earlier, the last Selected was usable, the servo converged and the update was at most 1024 s old");
+            check!(!(o_ok ^ x3_ok), "synced iff, three cycles earlier, selection was usable or in bounded grace, the servo converged and the correction was fresh");
             check!(
                 !o_ok | self.ms_ever.get(),
                 "synced only after a usable Selected"
@@ -683,7 +711,12 @@ impl<const TAGGED: bool>
             );
 
             with!(self <= {
-                pop ? { v: usable, leap_vote: mux(usable, s.leap, U::<2>::from(0u8)) },
+                pop ? v: usable,
+                clear_grace & !start_grace ? selection_pending: Bit::Zero,
+                start_grace ? { selection_pending: Bit::One, selection_lost_at: now },
+                pop & usable ? leap_vote: s.leap,
+                !(pop & usable) & ((pop & !start_grace & (!empty | !hold_selection))
+                    | (pending & clear_grace)) ? leap_vote: U::<2>::from(0u8),
                 new_calendar ? {
                     calendar_second: seconds, calendar_valid: Bit::One,
                     calendar_stage: U::<5>::from(16u8),
@@ -742,6 +775,8 @@ impl<const TAGGED: bool>
                 },
                 // Monitors.
                 pop ? ms_v: m_usable,
+                m_clear & !m_start ? ms_pending: Bit::Zero,
+                m_start ? { ms_pending: Bit::One, ms_lost_at: now },
                 pop & m_usable ? {
                     ms_ever: Bit::One,
                     ms_peer: s.peer,

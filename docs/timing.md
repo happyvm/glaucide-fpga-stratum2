@@ -1,5 +1,15 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Grâce de sélection, 19 décembre 2026
+
+Le profil Arty A7-100T à 100/50/25 MHz avec quatre amonts français,
+1 024 clés de banc CMAC et diagnostics UART a été placé-routé sous
+Vivado 2026.1. Le WNS est de +2,646 ns et le WHS de +5 ps après
+application des 50 ps d'incertitude supplémentaires en hold.
+Le [rapport de qualification](reports/selection-grace-20261219/README.md)
+contient les marges par domaine, les ressources et le rejeu physique.
+
+
 ## Holdover du servo sur petit spike, 19 décembre 2026
 
 Le profil Arty A7-100T à 100/50/25 MHz avec quatre amonts français,

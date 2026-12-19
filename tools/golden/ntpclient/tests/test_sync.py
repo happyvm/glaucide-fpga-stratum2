@@ -72,6 +72,15 @@ class SyncTest(unittest.TestCase):
         self.assertFalse(sync.outputs(st, edge + 1, True, 0xE8, REFS)[0].synced)
         self.assertFalse(sync.outputs(st, NOW, False, 0xE8, REFS)[0].synced)
 
+    def test_empty_selection_grace_is_bounded_and_keeps_reference(self):
+        st = sync.pop(State(), sel(), NOW)
+        st = sync.pop(st, sync.Selected(), NOW, now=NOW+1)
+        deadline = NOW + 1 + sync.SELECTION_GRACE_Q32
+        self.assertTrue(sync.outputs(st, deadline-1, True, 0xE8, REFS)[0].synced)
+        st = sync.pop(st, sync.Selected(), NOW, now=deadline-1)
+        self.assertFalse(sync.outputs(st, deadline, True, 0xE8, REFS)[0].synced)
+        self.assertFalse(sync.outputs(st, NOW+2, False, 0xE8, REFS)[0].synced)
+
     def test_dispersion_refresh_is_not_a_correction(self):
         st = sync.pop(State(), sel(), NOW)
         first, st = sync.outputs(st, NOW, True, 0xE8, REFS)

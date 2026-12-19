@@ -70,6 +70,14 @@ fn simulate_metrics<C: ConfigSet>(
     plan: impl IntoIterator<Item = (u8, u8)>,
     metrics: impl Fn(u64, u8) -> (u32, i64, u32, u32),
 ) -> Vec<Snapshot> {
+    simulate_metrics_at::<C>(plan, metrics, 0)
+}
+
+fn simulate_metrics_at<C: ConfigSet>(
+    plan: impl IntoIterator<Item = (u8, u8)>,
+    metrics: impl Fn(u64, u8) -> (u32, i64, u32, u32),
+    after_round: u64,
+) -> Vec<Snapshot> {
     const SETTLE: u64 = ntp_fpga::clock_filter::MAX_EVENT_CYCLES
         + ntp_fpga::selection::MAX_EVENT_CYCLES as u64
         + 100;
@@ -137,6 +145,15 @@ fn simulate_metrics<C: ConfigSet>(
                 "round {round}, peer {peer}"
             );
         }
+        // The simulator holds the NTP time constant during each peer's
+        // processing. Explicitly advance it when checking a persistent loss
+        // of majority beyond the bounded selection grace.
+        if after_round != 0 {
+            time.set(U::new(((t4.wrapping_add(after_round) as u128) << 32) | 1));
+            for _ in 0..SETTLE {
+                sim.cycle();
+            }
+        }
         snapshots.push((
             synced.get().to_bool(),
             stratum.get().raw(),
@@ -192,10 +209,10 @@ fn rfc1305_s3_2_1_selection_accepts_small_negative_root_delay_samples() {
 #[test]
 fn rfc8633_s3_2_two_time_scales_without_a_majority_raise_the_alarm() {
     for group in [0b0011u8, 0b0101, 0b1001] {
-        let snapshots = simulate_metrics::<BoardFrance>([(0xf, 1); 12], |_, peer| {
+        let snapshots = simulate_metrics_at::<BoardFrance>([(0xf, 1); 12], |_, peer| {
             let theta = if group & (1 << peer) == 0 { 0 } else { 1 << 28 };
             (u32::from_be_bytes(*b"GPS\0"), theta, 0, 0)
-        });
+        }, ntp_fpga::sync_state::SELECTION_GRACE_Q32);
         for &(locked, level, _, _, _) in &snapshots[7..] {
             assert_eq!((locked, level), (false, 16), "group={group:04b}");
         }
@@ -340,11 +357,11 @@ fn rfc5905_s11_2_1_local_reference_cannot_supply_a_startup_majority() {
 
 #[test]
 fn rfc5905_s11_2_1_loop_on_the_system_peer_fails_over_and_recovers() {
-    let trace = simulate_refs::<Test>([(3, 2); 24], |round, peer| match (round, peer) {
+    let trace = simulate_metrics_at::<Test>([(3, 2); 24], |round, peer| (match (round, peer) {
         (8..=15, 0) => LOCAL_REFS[1],
         (12..=15, 1) => LOCAL_REFS[0],
         _ => EXTERNAL,
-    });
+    }, 0, 0, 0), ntp_fpga::sync_state::SELECTION_GRACE_Q32);
     assert_eq!((trace[7].0, trace[7].2), (true, 0xc000_0263));
     for s in &trace[8..12] {
         assert_eq!((s.0, s.1, s.2), (true, 3, 0xb70a_6091));
@@ -390,7 +407,11 @@ fn four_peer_outage(round: usize) -> (u8, u8) {
 #[test]
 fn four_peers_fail_over_across_era_then_recover_from_total_loss() {
     let ids = BoardFrance::UPSTREAM.map(|(_, ip, _)| ip as u32);
-    let snapshots = simulate::<BoardFrance>((0..32).map(four_peer_outage));
+    let snapshots = simulate_metrics_at::<BoardFrance>(
+        (0..32).map(four_peer_outage),
+        |_, _| (u32::from_be_bytes(*b"GPS\0"), 0, 0, 0),
+        ntp_fpga::sync_state::SELECTION_GRACE_Q32,
+    );
     let (locked, level, id, _, _) = snapshots[7];
     assert!(locked && level == 2 && ids.contains(&id));
 

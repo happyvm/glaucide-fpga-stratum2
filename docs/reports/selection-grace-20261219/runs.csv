@@ -1,0 +1,4 @@
+run,population,scenario,sent,received,fpga_ntp_rx,fpga_mii_rx,fpga_mii_tx,fpga_time,fpga_kod,fpga_xleave,fpga_xleave_fallback,fpga_unsynced,fpga_fcs,fpga_underrun,upstream_miss,synced_after,pcap_drop
+mixed-250000-1,250000,mixed,750000,750000,750003,755398,750019,750003,0,0,500003,0,0,0,0,1,0
+mixed-250000-2,250000,mixed,750000,750000,750003,754496,750018,750003,0,0,500003,0,0,0,0,1,0
+mixed-250000-3,250000,mixed,750000,750000,750003,755649,750019,750003,0,0,500003,0,0,0,0,1,0

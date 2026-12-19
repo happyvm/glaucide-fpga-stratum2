@@ -14,7 +14,7 @@ import uart_load as uart
 from uart_exporter import Telemetry
 
 
-def line(seq, *, valid=True, offset=-1, counts=None):
+def line(seq, *, valid=True, offset=-1, counts=None, flags=1 << 20):
     words = [0] * 26 if counts is None else list(counts)
     header = (int(valid) << 30) | seq
     for _, names in uart.RECORDS:
@@ -22,7 +22,7 @@ def line(seq, *, valid=True, offset=-1, counts=None):
         for name in names:
             value = offset if name == "offset" else 1 << 32
             words.extend([(value >> 32) & 0xFFFFFFFF, value & 0xFFFFFFFF])
-    return "D 7 " + " ".join(f"{word:08X}" for word in words + [1 << 20])
+    return "D 7 " + " ".join(f"{word:08X}" for word in words + [flags])
 
 
 def rows(lines, summary=False):
@@ -32,6 +32,15 @@ def rows(lines, summary=False):
 
 
 class LoadSnapshots(unittest.TestCase):
+    def test_short_sync_transitions_are_retained_in_status_counters(self):
+        telemetry = Telemetry()
+        flags = (5 << 28) | (2 << 26) | (1 << 24) | (4 << 21) | (1 << 20) | (1 << 19)
+        self.assertTrue(telemetry.ingest(line(1, flags=flags)))
+        metrics = telemetry.metrics()
+        for name, value in [("empty_selection_count_saturated", 5), ("servo_loss_count_saturated", 2),
+                            ("sync_loss_count_saturated", 1), ("servo_state", 4), ("servo_synced", 1)]:
+            self.assertIn(f"glaucide_{name} {value}\n", metrics)
+
     def test_legacy_and_counter_rollover(self):
         old = "D 7 FFFFFFFF" + " 00000000" * 22
         new = "12:00:01 D 7 00000001" + " 00000000" * 21 + " 00100000"

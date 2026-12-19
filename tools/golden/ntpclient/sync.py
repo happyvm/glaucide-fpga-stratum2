@@ -13,6 +13,7 @@ PHI_Q32 = 64425                 # 15 ppm in 2^-32 s per second (rtl/src/ntp_type
 MIN_INCREMENT_Q32 = ((1 << 32) + 199) // 200  # Figure 6, 5 ms rounded up
 SYNC_TIMEOUT_S = 1024
 SYNC_TIMEOUT_Q32 = SYNC_TIMEOUT_S << 32
+SELECTION_GRACE_Q32 = (1 << 32) // 10
 MAX_SRC_STRATUM = 14
 M32 = 0xFFFFFFFF
 M64 = (1 << 64) - 1
@@ -39,6 +40,7 @@ class State:
     v: bool = False
     sel: Selected = Selected()
     upd: int = 0
+    selection_lost_at: Optional[int] = None
     ref_id: int = 0       # held outputs while unsynchronised
     ref_ts: int = 0
     root_delay: int = 0
@@ -84,11 +86,19 @@ def usable(sel: Selected) -> bool:
     return sel.valid and 1 <= sel.stratum <= MAX_SRC_STRATUM
 
 
-def pop(state: State, sel: Selected, corrected_at: int) -> State:
+def pop(state: State, sel: Selected, corrected_at: int, now=None, servo_synced=True) -> State:
     """Sample the servo's correction time separately from the peer statistics."""
+    now = corrected_at if now is None else now
     if not usable(sel):
-        return replace(state, v=False)
-    return replace(state, v=True, sel=sel, upd=corrected_at)
+        empty = not sel.valid and sel.stratum == 0
+        if empty and servo_synced and fresh(state, now):
+            if state.v:
+                return replace(state, v=False, selection_lost_at=now)
+            if (state.selection_lost_at is not None
+                    and elapsed(now, state.selection_lost_at) < SELECTION_GRACE_Q32):
+                return state
+        return replace(state, v=False, selection_lost_at=None)
+    return replace(state, v=True, sel=sel, upd=corrected_at, selection_lost_at=None)
 
 
 def elapsed(now: int, then: int) -> int:
@@ -124,7 +134,11 @@ def leap_window(now: int) -> bool:
 
 def outputs(state: State, now: int, servo_synced: bool, precision: int, peer_refs) -> (Out, State):
     """Steady-state outputs and the new held values (ref_id, ref_ts, roots)."""
-    ok = state.v and servo_synced and fresh(state, now)
+    discipline_ok = servo_synced and fresh(state, now)
+    if state.selection_lost_at is not None and (
+            not discipline_ok or elapsed(now, state.selection_lost_at) >= SELECTION_GRACE_Q32):
+        state = replace(state, selection_lost_at=None)
+    ok = (state.v or state.selection_lost_at is not None) and discipline_ok
     if ok:
         s = state.sel
         held = replace(state, ref_id=peer_refs[s.peer], ref_ts=(state.upd & ~M32 & M64) or 1,

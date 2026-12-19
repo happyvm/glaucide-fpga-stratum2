@@ -3,7 +3,7 @@
 //! the Python reference `tools/golden/ntpclient/sync.py` (see
 //! `tools/golden/ntpclient/tests/test_sync.py`).
 use ntp_fpga::ntp_types::Selected;
-use ntp_fpga::sync_state::{SyncState, SyncStateOf, SYNC_TIMEOUT_Q32};
+use ntp_fpga::sync_state::{SyncState, SyncStateOf, SELECTION_GRACE_Q32, SYNC_TIMEOUT_Q32};
 use txhdl::comp::{chan, signal, tie, DefaultClock, In, Out, Running, Tx, Unit};
 use txhdl::types::{Bit, U};
 
@@ -393,6 +393,77 @@ fn an_unusable_selected_clears_sync_and_keeps_the_held_values() {
     let s = b.settle();
     assert!(s.synced);
     assert_eq!((s.ref_id, s.ref_ts), (REFS[0], NOW + (10 << 32)));
+}
+
+#[test]
+fn transient_loss_of_selection_between_peer_updates_preserves_sync() {
+    let mut b = bench_for_epoch::<true>();
+    b.push(sel());
+    let good = b.settle();
+    assert!(good.synced);
+    let start = NOW + (1 << 32);
+    b.set_time(start);
+    // Selection emits a zero-valued Selected when the intervals of two
+    // pairs of sources temporarily have no strict majority.
+    b.push(Selected::default());
+    assert!(b.settle().synced);
+    for delay_ms in [1, 5, 15, 50] {
+        b.set_time(start + ((delay_ms as u64) << 32) / 1000);
+        b.push(Selected::default());
+        let held = b.settle();
+        assert!(held.synced);
+        assert_eq!((held.stratum, held.ref_id, held.ref_ts), (2, good.ref_id, good.ref_ts));
+    }
+    let recovered = start + (60u64 << 32) / 1000;
+    b.set_time(recovered);
+    b.corrected_at.set(U::from(recovered));
+    b.push(Selected { peer: U::from(2u8), t4: U::from(recovered), ..sel() });
+    let now = b.settle();
+    assert!(now.synced);
+    assert_eq!(now.ref_id, REFS[2]);
+}
+
+#[test]
+fn selection_grace_expires_without_a_new_majority_and_cannot_be_renewed() {
+    let mut b = bench();
+    b.push(sel());
+    assert!(b.settle().synced);
+    let start = NOW + (1 << 32);
+    b.set_time(start);
+    b.push(Selected::default());
+    assert!(b.settle().synced);
+    b.set_time(start + SELECTION_GRACE_Q32 - 1);
+    b.push(Selected::default());
+    assert!(b.settle().synced);
+    b.set_time(start + SELECTION_GRACE_Q32);
+    assert!(unsynced(b.settle()));
+    b.push(Selected::default());
+    assert!(unsynced(b.settle()));
+    b.push(sel());
+    assert!(b.settle().synced);
+}
+
+#[test]
+fn discipline_loss_or_epoch_change_bypasses_selection_grace() {
+    let mut b = bench_for_epoch::<true>();
+    b.push(sel());
+    assert!(b.settle().synced);
+    b.push(Selected::default());
+    assert!(b.settle().synced);
+    b.servo.set(Bit::Zero);
+    assert!(unsynced(b.settle()));
+    b.servo.set(Bit::One);
+    assert!(unsynced(b.settle()));
+    b.push(sel());
+    assert!(b.settle().synced);
+    b.push(Selected::default());
+    assert!(b.settle().synced);
+    b.time.set(U::new(((NOW as u128) << 32) | 1));
+    assert!(unsynced(b.settle()));
+    b.push(Selected { epoch: Bit::One, ..sel() });
+    assert!(b.settle().synced);
+    b.push(Selected { epoch: Bit::One, valid: Bit::One, stratum: U::from(16u8), ..sel() });
+    assert!(unsynced(b.settle()));
 }
 
 #[test]

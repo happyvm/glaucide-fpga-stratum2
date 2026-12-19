@@ -88,12 +88,30 @@ set top [replace_one $top {  arty_top_core_sync_engine_filter filter(
   reg [63:0] debug_last_t4;
   reg [11:0] debug_disp_q8;
   reg [6:0] debug_seen;
+  // Saturating event counts in previously reserved status bits. They survive
+  // short transitions that a periodic UART snapshot cannot otherwise see.
+  reg [2:0] debug_empty_selection;
+  reg [1:0] debug_servo_loss, debug_sync_loss;
+  reg debug_prev_servo, debug_prev_sync;
   always @(posedge clk_sync) begin
     if (rst_sync) begin
       debug_last_t4 <= 0;
       debug_disp_q8 <= 0;
       debug_seen <= 0;
+      debug_empty_selection <= 0;
+      debug_servo_loss <= 0;
+      debug_sync_loss <= 0;
+      debug_prev_servo <= 0;
+      debug_prev_sync <= 0;
     end else begin
+      debug_prev_servo <= ssync;
+      debug_prev_sync <= synced;
+      if (sel_rx_valid && sel_rx_ready && !sel_rx_data[492] && synced && debug_empty_selection != 3'd7)
+        debug_empty_selection <= debug_empty_selection + 1'b1;
+      if (debug_prev_servo && !ssync && debug_servo_loss != 2'd3)
+        debug_servo_loss <= debug_servo_loss + 1'b1;
+      if (debug_prev_sync && !synced && debug_sync_loss != 2'd3)
+        debug_sync_loss <= debug_sync_loss + 1'b1;
       if (debug_stat) debug_seen[0] <= 1'b1;
       if (debug_stat && debug_peer_valid) begin
         debug_seen[1] <= 1'b1;
@@ -109,7 +127,7 @@ set top [replace_one $top {  arty_top_core_sync_engine_filter filter(
       if (step_en) debug_seen[6] <= 1'b1;
     end
   end
-  assign debug_discipline = {7'b0, state_o, synced, ssync, debug_seen, debug_disp_q8};
+  assign debug_discipline = {debug_empty_selection, debug_servo_loss, debug_sync_loss, state_o, synced, ssync, debug_seen, debug_disp_q8};
   arty_top_core_sync_engine_filter filter(
 }]
 set load_wiring {}

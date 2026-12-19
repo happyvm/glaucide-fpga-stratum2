@@ -33,7 +33,12 @@ class Telemetry:
         _, (_, phy, flags, counts, samples) = latest
         output.extend((f"glaucide_uart_snapshot_age_seconds {age:.3f}",
                        f"glaucide_phy_status {int(phy)}",
-                       f"glaucide_synced {(flags >> 20) & 1}"))
+                       f"glaucide_synced {(flags >> 20) & 1}",
+                       f"glaucide_servo_synced {(flags >> 19) & 1}",
+                       f"glaucide_servo_state {(flags >> 21) & 7}",
+                       f"glaucide_empty_selection_count_saturated {(flags >> 28) & 7}",
+                       f"glaucide_servo_loss_count_saturated {(flags >> 26) & 3}",
+                       f"glaucide_sync_loss_count_saturated {(flags >> 24) & 3}"))
         for name, value in zip((*COUNTERS, *XLEAVE, *REJECTS), counts):
             output.append(f"glaucide_{name}_total {value}")
         for stage, names in RECORDS:
