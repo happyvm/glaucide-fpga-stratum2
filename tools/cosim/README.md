@@ -12,7 +12,7 @@ bash tools/cosim/run.sh --jobs 4 --timeout 600
 # Un scénario ou une suite précise
 bash tools/cosim/run.sh sync_state:transient_loss_of_selection_between_peer_updates_preserves_sync
 bash tools/cosim/run.sh ntp_client
-# Répartition déterministe de l'inventaire pour la CI
+# Répartition déterministe de l'inventaire en processus locaux
 bash tools/cosim/run.sh --shard 0/12
 ```
 
@@ -57,7 +57,7 @@ transitoires et seuls les journaux et métadonnées sont archivés. `--keep`
 conserve tous les fichiers pour le diagnostic ; `GLAUCIDE_COSIM_OUTPUT` permet
 de modifier le répertoire d'archivage. `--previous` reprend une campagne en
 excluant les réussites des rapports fournis (à utiliser sur une révision
-compatible). La CI utilise douze fragments et échoue si un scénario déclaré
+compatible). Le lanceur local accepte plusieurs fragments et échoue si un scénario déclaré
 couvert ne produit pas de rejeu ou si sa comparaison échoue.
 
 ## Périmètre exact
