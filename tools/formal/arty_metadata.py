@@ -25,6 +25,9 @@ def domains(rtl):
     sn = 0xff0200000000000000000001ff000000 | constant("sn_low", 24)
     mac = constant("local_mac", 48)
     sn_mac = 0x3333ff000000 | constant("sn_low", 24)
+    yield f"wire [127:0] local_ll = 128'h{ll:x};"
+    yield f"wire [127:0] local_gua = 128'h{gua:x};"
+    yield f"wire [127:0] solicited_node = 128'h{sn:x};"
     yield f"wire [127:0] v4 = 128'h{v4:x};"
     yield f"wire [127:0] v6 = use_ll ? 128'h{ll:x} : 128'h{gua:x};"
     yield f"wire [127:0] icmp_dst = multicast ? 128'h{sn:x} : v6;"
@@ -48,7 +51,6 @@ def packets():
     yield "i4m", "x[175:144], v4[31:0], 8'd1, x[143:128], x[127:80], x[79:72], x[63:0]"
     yield "u4m", "96'b0, x[400:369], v4, 8'd17, x[264:193], 1'b0, x[63:0], 71'b0"
     # Keep IP lengths and quotes unrestricted before the UDP length check.
-    yield "i", "x[528:401], icmp_dst, 8'd58, x[264:193], multicast, x[191:100], 1'b0, 42'b0"
     yield "i6m", "x[400:273], icmp_dst, 8'd58, x[136:65], multicast, x[63:0]"
     yield "u6m", "x[528:401], v6, 8'd17, x[264:193], 1'b0, x[191:57]"
     yield "open6m", "1'b1, x[415:288], v6, 32'b0, x[127:0]"
@@ -93,6 +95,24 @@ def harness(rtl):
         yield block
         yield f"assign {name}_compact_rx_data = valid ? {name}_compact_tx_data : {width}'b0;"
         checks.append(f"({name}_rx_data == (valid ? {name}_tx_data : {full}'b0))")
+    # The unvalidated destination is the low 128 bits of the IPv6 prefix
+    # data field. Admission only observes equality to three local addresses.
+    full, width, block = re.findall(
+        r"  // IPv6 prefix: (\d+) -> (\d+) bits, preserving the destination class.\n(.*?)\x60ifdef CHECK_METADATA",
+        rtl, re.S)[0]
+    if (int(full), int(width)) != (418, 292):
+        raise ValueError("unexpected IPv6 prefix layout")
+    yield "wire [417:0] h_tx_data = x[417:0];"
+    yield "wire [417:0] h_rx_data;"
+    yield "wire h_rx_valid = valid;"
+    yield block
+    yield "assign h_compact_rx_data = valid ? h_compact_tx_data : 292'b0;"
+    yield "wire [127:0] before_dst = h_tx_data[161:34], after_dst = h_rx_data[161:34];"
+    yield "wire [2:0] before_class = {before_dst == local_ll, before_dst == local_gua, before_dst == solicited_node};"
+    yield "wire [2:0] after_class = {after_dst == local_ll, after_dst == local_gua, after_dst == solicited_node};"
+    checks.append("(!valid ? h_rx_data == 0 : (before_class == after_class && "
+                  "(!(|before_class) || before_dst == after_dst) && "
+                  "h_rx_data[417:162] == h_tx_data[417:162] && h_rx_data[33:0] == h_tx_data[33:0]))")
     yield "assign ok = " + " &&\n".join(checks) + ";"
     yield "endmodule"
 
@@ -105,4 +125,4 @@ if __name__ == "__main__":
         Path(work, "check.v").write_text("\n".join(harness(source)))
         subprocess.run(["yosys", "-q", "-p", "read_verilog -noautowire check.v; "
                         "prep -top check; sat -verify -prove ok 1"], cwd=work, check=True)
-    print(f"PASS: {len(dict(packets()))} metadata codecs, valid and idle outputs")
+    print(f"PASS: {len(dict(packets()))} exact metadata codecs and IPv6 prefix admission, valid and idle outputs")

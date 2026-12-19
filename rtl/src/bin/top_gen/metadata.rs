@@ -12,6 +12,7 @@ use ntp_fpga::ipv6_tx::Ip6TxReq;
 use ntp_fpga::net50::ip_rx32::IpDesc32;
 use ntp_fpga::ntp_client32::{CMAC_LEN, REQ_LEN};
 use ntp_fpga::ntp_server::NtpReplyMeta;
+use ntp_fpga::net50::prefix32::PrefixHead32;
 use ntp_fpga::stream::Meta;
 use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
@@ -173,6 +174,109 @@ fn specialize<T: Value>(rtl: &mut String, module: &str, name: &str, rules: &[(&s
     rtl.replace_range(start + offset..start + offset + original.len(), &block);
 }
 
+// The IPv6 classifier only uses the destination to compare against these
+// three configured addresses. A foreign destination never reaches a packet
+// consumer. Encode its comparison class before the queue and reconstruct
+// admitted addresses exactly. Every foreign address decodes to a miss.
+fn compact_ipv6_prefix(rtl: &mut String, ll: u128, gua: u128, sn: u128) {
+    let (lo, size) = PrefixHead32::field_bits(&["data"]).unwrap();
+    assert_eq!(size, 384);
+    let full = PrefixHead32::WIDTH;
+    let width = full - 126;
+    let miss = (0..=3).find(|v| ![ll, gua, sn].contains(v)).unwrap();
+    let dst = bits("h_tx_data", lo, 128);
+    let upper = bits("h_tx_data", lo + 128, full - lo - 128);
+    let lower = bits("h_tx_data", 0, lo);
+    let store_upper = bits("stored", lo + 2, full - lo - 128);
+    let store_lower = bits("stored", 0, lo);
+    let tag = bits("stored", lo, 2);
+    let mut replacement = format!(r#"  // IPv6 prefix: {full} -> {width} bits, preserving the destination class.
+  wire [{last}:0] h_compact_tx_data, h_compact_rx_data;
+  function [1:0] h_destination_class;
+    input [127:0] address;
+    h_destination_class = address == 128'h{ll:x} ? 2'd1 :
+                          address == 128'h{gua:x} ? 2'd2 :
+                          address == 128'h{sn:x} ? 2'd3 : 2'd0;
+  endfunction
+  function [{full_last}:0] h_unpack;
+    input [{last}:0] stored;
+    input valid;
+    reg [127:0] destination;
+    begin
+      case ({tag})
+        2'd1: destination = 128'h{ll:x};
+        2'd2: destination = 128'h{gua:x};
+        2'd3: destination = 128'h{sn:x};
+        default: destination = 128'h{miss:x};
+      endcase
+      h_unpack = valid ? {{{store_upper}, destination, {store_lower}}} : {full}'b0;
+    end
+  endfunction
+  assign h_compact_tx_data = {{{upper}, h_destination_class({dst}), {lower}}};
+  assign h_rx_data = h_unpack(h_compact_rx_data, h_rx_valid);
+`ifdef CHECK_METADATA
+  wire [{full_last}:0] h_checked = h_unpack(h_compact_tx_data, 1'b1);
+  always @(posedge clk_net)
+    if (!rst_net && h_tx_valid && h_tx_ready) begin
+      assert ({{h_checked[{full_last}:{dst_end}], h_checked[{low_last}:0]}} === {{{upper}, {lower}}});
+      assert (h_destination_class(h_checked[{dst_last}:{lo}]) == h_destination_class({dst}));
+      if (h_destination_class({dst}) != 0)
+        assert (h_checked[{dst_last}:{lo}] === {dst});
+    end
+`endif
+"#, last=width-1, full_last=full-1, dst_end=lo+128, dst_last=lo+127, low_last=lo-1);
+    replacement.push_str(&instance("h", width, "compact_"));
+    replace_in_module(rtl, "arty_top_core_ipv6_rx", &instance("h", full, ""), &replacement);
+}
+
+// Restrict edits to one named module and an exact instance/connection.
+fn replace_in_module(rtl: &mut String, module: &str, old: &str, new: &str) {
+    let anchor = format!("module {module}(\n");
+    let start = rtl.find(&anchor).unwrap_or_else(|| panic!("missing {module}"));
+    let body = rtl[start..].split_once("\nendmodule").unwrap().0;
+    let mut matches = body.match_indices(old);
+    let offset = matches.next().unwrap_or_else(|| panic!("missing {module} connection: {old}")).0;
+    assert!(matches.next().is_none(), "ambiguous {module} connection");
+    rtl.replace_range(start + offset..start + offset + old.len(), new);
+}
+
+// Move the stateless descriptor conversion to the input of a single
+// four-entry RAM-backed queue. Both original two-entry ready boundaries
+// are represented by the two logical occupancies inside the chain.
+fn fuse_metadata_channels(rtl: &mut String) {
+    for (module, channel, width) in [("arty_top_core_ipv4_rx", "i4m", 168),
+                                        ("arty_top_core_ipv6_rx", "i6m", 266)] {
+        let old = instance("i", IpDesc32::WIDTH, "");
+        replace_in_module(rtl, module, &old, "  assign i_tx_ready = im_ready;");
+        for (old, new) in [(".inp_data(i_rx_data)", ".inp_data(i_tx_data)"),
+                           (".inp_valid(i_rx_valid)", ".inp_valid(i_tx_valid)"),
+                           (".inp_ready(i_rx_ready)", ".inp_ready()")] {
+            replace_in_module(rtl, module, old, new);
+        }
+        for declaration in [format!("  wire [{}:0] i_rx_data;\n", IpDesc32::WIDTH - 1),
+                            "  wire i_rx_valid;\n".to_owned(), "  wire i_rx_ready;\n".to_owned()] {
+            replace_in_module(rtl, module, &declaration, "");
+        }
+        let old = instance(channel, width, "compact_");
+        replace_in_module(rtl, "arty_top_core", &old, &old.replacen("txhdl_chan", "txhdl_chan_chain", 1));
+    }
+
+    // IPv4 UDP's metadata adapter runs between u4m and m_chan. Feed its
+    // data mapping to the UDP parser from the chain output. The parser sees
+    // valid directly and its ready acknowledges the chain, avoiding a
+    // combinational dependency between generated sender and receiver.
+    let module = "arty_top_core_udp4_rx";
+    replace_in_module(rtl, module, &instance("m", Meta::WIDTH, ""),
+        "  assign m_rx_data = m_tx_data;\n  assign m_rx_valid = meta_valid;\n  assign meta_ready = m_rx_ready;\n  assign m_tx_ready = m_rx_ready;");
+    replace_in_module(rtl, module, ".inp_ready(meta_ready)", ".inp_ready()");
+    replace_in_module(rtl, module, ".out_valid(m_tx_valid)", ".out_valid()");
+    replace_in_module(rtl, module, "  wire m_tx_valid;\n", "");
+    let old = instance("u4m", 168, "compact_");
+    replace_in_module(rtl, "arty_top_core", &old, &old.replacen("txhdl_chan", "txhdl_chan_chain", 1));
+    rtl.push('\n');
+    rtl.push_str(&include_str!("../../../hdl/arty_metadata_chain.v").replace("\r\n", "\n"));
+}
+
 pub fn compact<C: ConfigSet>(rtl: &mut String) {
     let core = "arty_top_core";
     let ll = eui64_link_local(C::LOCAL_MAC);
@@ -182,6 +286,7 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
     let local6 = Pair(ll, gua, None);
     let local_ip = Pair(ll, gua, Some(("family", false, v4)));
     let icmp_dst = Pair(ll, gua, Some(("multicast", true, sn)));
+    compact_ipv6_prefix(rtl, ll, gua, sn);
 
     // The Ethernet classifier admits only our MAC, broadcast and the
     // two explicit IPv6 multicast MACs. Retain the source and timestamp.
@@ -210,16 +315,6 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
 
     // IpClass32 admits only our own destinations. Do not truncate IP lengths
     // before UDP validation or discard the original IPv6 quote/fragment.
-    specialize::<IpDesc32>(
-        rtl,
-        "arty_top_core_ipv6_rx",
-        "i",
-        &[
-            ("dst", icmp_dst),
-            ("proto", Fixed(58)),
-            ("ipv6_atomic", Fixed(0)), ("ipv6_fragment", Fixed(0)),
-        ],
-    );
     specialize::<Ip6Meta>(rtl, core, "i6m", &[("dst", icmp_dst), ("next", Fixed(58))]);
     specialize::<IpDesc32>(
         rtl,
@@ -310,6 +405,7 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
         }
         specialize::<Ip6TxReq>(rtl, core, name, &rules);
     }
+    fuse_metadata_channels(rtl);
 }
 
 #[cfg(test)]
@@ -322,11 +418,12 @@ mod tests {
         let full = split_board::<BoardFrance>(None, Channels::Full);
         let rtl = split_board::<BoardFrance>(None, Channels::Compact);
         let count = |s: &str| s.matches("  arty_top_txhdl_chan").count();
-        assert_eq!(count(&rtl), count(&full));
+        assert_eq!(count(&rtl) + 3, count(&full));
         assert_eq!(full.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 2);
-        assert_eq!(rtl.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 1);
-        assert!(rtl.contains(&instance("i", 294, "compact_")));
-        assert_eq!(rtl.matches("bits per slot").count(), 33);
+        assert_eq!(rtl.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 0);
+        assert!(rtl.contains(&instance("h", PrefixHead32::WIDTH - 126, "compact_")));
+        assert_eq!(rtl.matches("arty_top_txhdl_chan_chain #(.W(").count(), 3);
+        assert_eq!(rtl.matches("bits per slot").count(), 32);
         assert!(!full.contains("compact_tx_data"));
         assert!(rtl.contains(&instance("s6m", 268, "compact_")));
         assert!(rtl.contains(&instance("n4m", 187, "compact_")));

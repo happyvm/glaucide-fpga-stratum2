@@ -61,9 +61,18 @@ def ipv6_control(out):
 def rejected(out):
     src, dst = ADDRESSES[6]
     payload = ntp.NtpPacket(xmit_ts=0x123456789ABCFFFF).build()
-    foreign = dst[:-1] + b"\x03"  # same selector bit as the configured address
-    wrong = udp.UdpDatagram(40001, 123, payload).build(src, foreign)
-    send(out, eth.ETHERTYPE_IPV6, ipv6.IPv6Packet(src, foreign, 17, wrong).build())
+    # Exercise foreign addresses in each destination class, including the
+    # canonical miss representative itself and a near match to solicited-node.
+    ll = LINK_LOCAL[1]
+    sn = ipv6.solicited_node(ll)
+    for foreign, mac_dst in [
+        (dst[:-1] + b"\x03", BOARD),
+        (ll[:-1] + b"\x03", BOARD),
+        (sn[:-1] + b"\x03", ipv6.multicast_mac(sn)),
+        (bytes(16), BOARD),
+    ]:
+        wrong = udp.UdpDatagram(40001, 123, payload).build(src, foreign)
+        send(out, eth.ETHERTYPE_IPV6, ipv6.IPv6Packet(src, foreign, 17, wrong).build(), mac_dst)
     segment = udp.UdpDatagram(40001, 123, payload).build(src, dst)
     for offset in [4, 44]:  # high length bits matter until UDP validation
         bad = bytearray(ipv6.IPv6Packet(src, dst, 17, segment).build())
@@ -248,7 +257,7 @@ def run(generator):
         check_replies(candidate, expected, control)
         print(f"PASS: {len(candidate)} identical MII nibbles and cycles, "
               "six NTP replies (IPv4/IPv6 plain and CMAC), five ICMP replies, "
-              "three drops, two upstream polls and two stale replies")
+              "six drops, two upstream polls and two stale replies")
         french_polls(generator, directory)
 
 
