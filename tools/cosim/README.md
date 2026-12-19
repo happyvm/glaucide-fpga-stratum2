@@ -89,6 +89,10 @@ instrumentés. Le nombre historique de 1 479 tests Rust réussis n'est donc pas
 le nombre de scénarios Glaucide à abaisser en Verilog. Les tests de génération
 et de code hôte doivent rester comptabilisés séparément des rejeux matériels.
 
+Le [rapport complet du 19 décembre 2026](../../docs/reports/cosim-local-20261219/README.md)
+contient un résultat pour chacun des 1 124 tests Glaucide actifs, sans échec
+restant, et le détail des six tests qualifiés en mode transactionnel.
+
 La première campagne de généralisation a mis en évidence une différence de
 publication du stratum et du RefID de `ClientSync` : en simulation Rust, les
 consommateurs de fils directs étaient évalués avant les producteurs, alors que
