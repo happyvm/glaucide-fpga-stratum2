@@ -3,9 +3,9 @@
 use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use super::csum::{csum_add, csum_fold};
 use super::eth_tx::EthHdr;
-use super::stream32::{word_bytes, word_keep, FrameWord32};
+use super::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
 use txhdl::types::{Bit, U};
-use txhdl::{lower, with, Trace};
+use txhdl::{assume, check, cover, lower, with, Trace};
 
 /// EtherType of IPv4.
 pub const ET_IPV4: u16 = 0x0800;
@@ -128,6 +128,20 @@ impl Unit<(Rx<IpTxReq>, Rx<FrameWord32>, In<U<32>>), (Tx<EthHdr>, Tx<FrameWord32
             let data = mux(send_h, hb, pb.data);
             let last = (send_h & h_end & bad) | (go & p_last);
             let err = (send_h & h_end & bad) | (go & p_err);
+            // The input contract comes from the word stream producer.
+            assume!(!pv | word_keep_valid(pb.keep), "FrameWord32: keep is contiguous and nonempty");
+            assume!(!pv | pb.last | Bit::from(pb.keep == 15u8), "FrameWord32: partial only with last");
+            assume!(!pv | !pb.err | pb.last, "FrameWord32: err only with last");
+            let expected_header = mux(cnt == 0u8, self.m_ha.get().slice::<96, 32>(), mux(cnt == 4u8, self.m_ha.get().slice::<64, 32>(), mux(cnt == 8u8, self.m_ha.get().slice::<32, 32>(), mux(cnt == 12u8, self.m_ha.get().slice::<0, 32>(), self.m_hb.get()))));
+            check!(!is_hdr | (Bit::from(cnt < 20u8) & Bit::from((cnt & 3u8) == 0u8)), "IPv4 header position is aligned and bounded");
+            check!(!send_h | Bit::from(hb == expected_header), "IPv4 emitted header matches the captured request image");
+            check!(!is_pay | Bit::from(n < len), "IPv4 forwarding has bytes remaining");
+            check!(!go | !p_last | p_err | (Bit::from(n + count == len) & pb.last & !pb.err), "IPv4 good final beat has exactly the declared length");
+            check!(!go | !clipped | (p_last & p_err), "IPv4 overlong input is explicitly aborted");
+            check!(!err | last, "FrameWord32: err only with last");
+            cover!(go & p_last & !p_err, "IPv4 packet is transmitted complete");
+            cover!(go & p_last & p_err, "IPv4 payload length or error aborts a packet");
+            cover!(is_drain & pv & pb.last, "IPv4 drains a rejected packet before continuing");
             if (send_h | go).to_bool() {
                 let keep = mux(
                     send_h,

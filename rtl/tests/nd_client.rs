@@ -7,16 +7,24 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/native_rx_adapters.rs"]
+mod rx_adapters;
+#[path = "support/native_tx_adapters.rs"]
+mod tx_adapters;
 use crate::cosim::Running;
 use ntp_fpga::arp::ArpEntry;
-use ntp_fpga::eth_rx::{EthMeta, EthRx};
+use ntp_fpga::eth_rx::EthMeta;
+use rx_adapters::Eth as EthRx;
 use ntp_fpga::eth_tx::EthHdr;
-use ntp_fpga::icmpv6::{Icmpv6, NdLearn};
-use ntp_fpga::ipv6_rx::{Ip6Meta, Ipv6Rx};
-use ntp_fpga::ipv6_tx::{Ip6TxReq, Ipv6Tx};
+use ntp_fpga::icmpv6::NdLearn;
+type Icmpv6 = rx_adapters::Icmp6<ntp_fpga::arp::Board>;
+use ntp_fpga::ipv6_rx::Ip6Meta;
+use rx_adapters::V6 as Ipv6Rx;
+use ntp_fpga::ipv6_tx::Ip6TxReq;
+use tx_adapters::Ip6 as Ipv6Tx;
 use ntp_fpga::nbr_cache::NbrCache;
 use ntp_fpga::stream::{FrameByte, Ts};
-use ntp_fpga::tx_arb::TxArb;
+use tx_adapters::Arb as TxArb;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 

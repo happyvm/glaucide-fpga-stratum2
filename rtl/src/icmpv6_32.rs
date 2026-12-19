@@ -12,7 +12,7 @@ use super::ipv6_tx::Ip6TxReq;
 use super::stream32::FrameWord32;
 use std::marker::PhantomData;
 use txhdl::types::{Bit, U};
-use txhdl::{check, lower, with, Trace};
+use txhdl::{check, cover, lower, with, Trace};
 
 const IDLE: u8 = 0;
 const ECHO: u8 = 1;
@@ -267,6 +267,14 @@ impl<T: ArpTiming>
             );
             check!(!rs_go | !self.own.get(), "never solicit a local address");
 
+            check!(!learn_go | (self.is_na.get() & self.solicited.get() & self.na_s.get() & self.source_target.get()), "NDP learning requires a solicited advertisement for the queried target");
+            check!(!learn_go | (self.option_seen.get() & !self.option_bad.get() & unicast_dst), "NDP learning requires a valid link-layer option and unicast destination");
+            check!(!ns_reply | (self.own.get() & self.non_multicast.get() & self.target_group.get()), "NDP only answers solicitations for a local unicast target");
+            check!(!(ns_reply & self.unspecified.get()) | dad_ok, "DAD solicitation has no source-link-layer option and is multicast");
+            cover!(learn_go, "a solicited neighbor advertisement is learned");
+            cover!(ns_reply, "a local neighbor solicitation is answered");
+            cover!(rs_go, "resolution emits a neighbor solicitation");
+            cover!(ndp_end & (bad | !csum_ok(sum)), "invalid NDP is rejected");
             with!(self <= {
                 own: own_now, to_target: to_target,
                 target_group: to_target | Bit::from(dst == target_group),

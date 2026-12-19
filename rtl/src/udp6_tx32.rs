@@ -4,10 +4,10 @@ use super::comp::{mux, Clock, DefaultClock, Mem, Reg, Rx, Tx, Unit};
 use super::csum::{csum_add, udp_csum_final};
 use super::fcs32::mask_word;
 use super::ipv6_tx::Ip6TxReq;
-use super::stream32::{word_bytes, word_keep, FrameWord32};
+use super::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
 use super::udp6_rx::words8_into;
 use txhdl::types::{Bit, U};
-use txhdl::{lower, with, Trace};
+use txhdl::{assume, check, cover, lower, with, Trace};
 
 /// Largest payload buffered, in bytes.
 pub const MAX_PAYLOAD: usize = 128;
@@ -133,6 +133,16 @@ impl Unit<(Rx<Udp6TxReq>, Rx<FrameWord32>), (Tx<Ip6TxReq>, Tx<FrameWord32>)> for
                 });
             }
 
+            assume!(!take_p | word_keep_valid(b.keep), "FrameWord32: keep is contiguous and nonempty");
+            assume!(!take_p | b.last | Bit::from(b.keep == 15u8), "FrameWord32: partial only with last");
+            assume!(!take_p | !b.err | b.last, "FrameWord32: err only with last");
+            check!(Bit::from(n <= 128u8), "UDP6 payload never exceeds the store-and-forward buffer");
+            check!(!send_q | Bit::from(tot == n.zext::<16>() + 8u8), "UDP6 length includes its eight-byte header");
+            check!(!send_q | Bit::from(self.checksum.get() != 0u8), "UDP6 never transmits an absent checksum");
+            check!(!is_out | (Bit::from(oc < n + 8u8) & Bit::from((oc & 3u8) == 0u8)), "UDP6 output offset is aligned and within the datagram");
+            check!(!(send_o & o_last) | !in_hdr, "UDP6 final beat belongs to the payload");
+            cover!(send_o & o_last & !self.abort.get(), "UDP6 datagram is emitted complete");
+            cover!(send_o & o_last & self.abort.get(), "UDP6 invalid payload aborts output");
             with!(self <= {
                 take_r ? {
                     st: U::<3>::from(COLLECT),

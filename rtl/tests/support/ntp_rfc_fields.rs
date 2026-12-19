@@ -2,12 +2,12 @@
 // RFC 5905 §§6–8. Internal fixed-point values and the wire header are
 // checked independently of the Python exchange vectors.
 
-fn check_wide_timestamp_differences<const WIDE: bool, const TAGGED: bool>() {
+fn check_wide_timestamp_differences<const TAGGED: bool>() {
     let start = 0u64.wrapping_sub(SEC / 64);
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for theta in [i64::MIN + 4096, -(1i64 << 62), 1 << 62, i64::MAX - 4096] {
             for (out, back) in [(747u64, 124), (124, 747)] {
-                let mut b = bench_profile::<WIDE, TAGGED>();
+                let mut b = bench_profile::<TAGGED>();
                 b.set_ntp(start);
                 b.slot(0, peer, v6, true);
                 b.until_reqs(1, 300);
@@ -41,19 +41,18 @@ fn check_wide_timestamp_differences<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc5905_s8_first_order_differences_are_widened_before_averaging() {
-    check_wide_timestamp_differences::<false, false>();
-    check_wide_timestamp_differences::<true, false>();
-    check_wide_timestamp_differences::<true, true>();
+    check_wide_timestamp_differences::<false>();
+    check_wide_timestamp_differences::<true>();
 }
 
-fn check_subtick_offset_rounding<const WIDE: bool, const TAGGED: bool>() {
+fn check_subtick_offset_rounding<const TAGGED: bool>() {
     const START: u64 = u64::MAX - 0x7ff;
     const BACK: u64 = 512;
     const RESIDENCE: u64 = 4096;
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for bias in [-64i64, 0, 64] {
             for asymmetry in -17i64..=17 {
-                let mut b = bench_profile::<WIDE, TAGGED>();
+                let mut b = bench_profile::<TAGGED>();
                 b.set_ntp(START);
                 b.slot(0, peer, v6, true);
                 b.until_reqs(1, 300);
@@ -88,13 +87,12 @@ fn check_subtick_offset_rounding<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc5905_s8_subtick_rounding_is_consistent_across_era_and_client_widths() {
-    check_subtick_offset_rounding::<false, false>();
-    check_subtick_offset_rounding::<true, false>();
-    check_subtick_offset_rounding::<true, true>();
+    check_subtick_offset_rounding::<false>();
+    check_subtick_offset_rounding::<true>();
 }
 
-fn check_wire_metadata<const WIDE: bool, const TAGGED: bool>(v6: bool, base: u8) {
-    let mut b = bench_profile::<WIDE, TAGGED>();
+fn check_wire_metadata<const TAGGED: bool>(v6: bool, base: u8) {
+    let mut b = bench_profile::<TAGGED>();
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
     b.slot(0, peer, v6, true);
     b.until_reqs(1, 300);
@@ -131,7 +129,7 @@ fn rfc5905_a5_1_1_client_rejects_reference_time_later_than_transmit() {
         for t3 in [u64::MAX, 1] {
             let t1 = t3.wrapping_sub(2 * ms);
             for reference in [0, t3.wrapping_sub(2), t3, t3.wrapping_add(2)] {
-                let mut b = bench_profile::<true, true>();
+                let mut b = bench_profile::<true>();
                 b.set_ntp(t1);
                 b.slot(0, peer, v6, true);
                 b.until_reqs(1, 300);
@@ -159,15 +157,15 @@ fn rfc5905_a5_1_1_client_rejects_reference_time_later_than_transmit() {
 fn rfc5905_s7_3_wire_metadata_is_independent_of_version_and_precision_boundaries() {
     for v6 in [false, true] {
         for base in [0, 1, 2, 0x7f, 0x80, 0xdf, 0xe0, 0xe1, 0xfe, 0xff] {
-            check_wire_metadata::<false, false>(v6, base);
-            check_wire_metadata::<true, false>(v6, base);
-            check_wire_metadata::<true, true>(v6, base);
+            check_wire_metadata::<false>(v6, base);
+            check_wire_metadata::<false>(v6, base);
+            check_wire_metadata::<true>(v6, base);
         }
     }
 }
 
-fn check_short_reply<const WIDE: bool, const TAGGED: bool>(v6: bool, kiss: bool) {
-    let mut b = bench_profile::<WIDE, TAGGED>();
+fn check_short_reply<const TAGGED: bool>(v6: bool, kiss: bool) {
+    let mut b = bench_profile::<TAGGED>();
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
     b.slot(0, peer, v6, true);
     b.until_reqs(1, 300);
@@ -201,15 +199,15 @@ fn check_short_reply<const WIDE: bool, const TAGGED: bool>(v6: bool, kiss: bool)
 fn rfc5905_s9_2_every_nonempty_short_header_leaves_the_association_open() {
     for v6 in [false, true] {
         for kiss in [false, true] {
-            check_short_reply::<false, false>(v6, kiss);
-            check_short_reply::<true, false>(v6, kiss);
-            check_short_reply::<true, true>(v6, kiss);
+            check_short_reply::<false>(v6, kiss);
+            check_short_reply::<false>(v6, kiss);
+            check_short_reply::<true>(v6, kiss);
         }
     }
 }
 
-fn check_endpoint_bits<const WIDE: bool, const TAGGED: bool>(v6: bool) {
-    let mut b = bench_profile::<WIDE, TAGGED>();
+fn check_endpoint_bits<const TAGGED: bool>(v6: bool) {
+    let mut b = bench_profile::<TAGGED>();
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
     b.slot(0, peer, v6, true);
     b.until_reqs(1, 300);
@@ -250,9 +248,9 @@ fn check_endpoint_bits<const WIDE: bool, const TAGGED: bool>(v6: bool) {
 #[test]
 fn rfc5905_s9_1_all_address_and_source_port_bits_bind_the_kiss_to_its_peer() {
     for v6 in [false, true] {
-        check_endpoint_bits::<false, false>(v6);
-        check_endpoint_bits::<true, false>(v6);
-        check_endpoint_bits::<true, true>(v6);
+        check_endpoint_bits::<false>(v6);
+        check_endpoint_bits::<false>(v6);
+        check_endpoint_bits::<true>(v6);
     }
 }
 
@@ -260,7 +258,7 @@ fn rfc5905_s9_1_all_address_and_source_port_bits_bind_the_kiss_to_its_peer() {
 fn rfc5905_s7_3_outgoing_poll_preserves_all_signed_precision_encodings() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for precision in i8::MIN..=i8::MAX {
-            let mut board = bench_profile::<true, true>();
+            let mut board = bench_profile::<true>();
             board.prec.set(U::from(precision as u8));
             board.slot(0, peer, v6, true);
             board.until_reqs(1, 300);
@@ -273,9 +271,9 @@ fn rfc5905_s7_3_outgoing_poll_preserves_all_signed_precision_encodings() {
 
 #[test]
 fn rfc5905_s7_3_rate_backoff_is_reflected_in_the_next_request_poll_field() {
-    fn check<const WIDE: bool, const TAGGED: bool>() {
+    fn check<const TAGGED: bool>() {
         for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
-            let mut board = bench_profile::<WIDE, TAGGED>();
+            let mut board = bench_profile::<TAGGED>();
             board.poll.set(U::from(6u8));
             board.slot(0, peer, v6, true);
             board.until_reqs(1, 300);
@@ -290,11 +288,11 @@ fn rfc5905_s7_3_rate_backoff_is_reflected_in_the_next_request_poll_field() {
             assert_eq!(board.misses.len(), 1);
             // Verify the scheduler independently from the packet header.
             expect_next_poll(&mut board, 128 * SEC);
-            assert_eq!(board.reqs[1].bytes[2], 7, "wide={WIDE}, tagged={TAGGED}, v6={v6}");
+            assert_eq!(board.reqs[1].bytes[2], 7, "tagged={TAGGED}, v6={v6}");
         }
     }
 
-    check::<false, false>();
-    check::<true, false>();
-    check::<true, true>();
+    check::<false>();
+    check::<false>();
+    check::<true>();
 }

@@ -4,8 +4,12 @@
 //! or from the bitwise reference below, not from the unit.
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::FrameWord32;
 use cosim::Running;
-use ntp_fpga::csum::{Csum, CsumOut};
+use ntp_fpga::csum::CsumOut;
+use ntp_fpga::csum32::Csum32 as Csum;
 use ntp_fpga::stream::FrameByte;
 use txhdl::comp::{chan, signal, DefaultClock, Unit};
 use txhdl::types::{Bit,U};
@@ -75,58 +79,35 @@ fn lcg_bytes(n: usize, seed: u64) -> Vec<u8> {
 /// the second byte, once the first is surely taken: the unit must ignore
 /// it. Returns one `CsumOut` per stream.
 fn run(streams: &[(Vec<u8>, u32)], garbage: Option<u32>, sequential: bool) -> Vec<CsumOut> {
-    let (tx, rx) = chan::<FrameByte, DefaultClock>();
-    let (seed_out, seed) = signal::<U<32>, DefaultClock>();
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+    let (seed_tx, seed) = chan::<U<16>, DefaultClock>();
     let (out_tx, out) = chan::<CsumOut, DefaultClock>();
     let mut unit = Csum::default();
     let mut sim = Running::new(cosim::replay_run!(unit, (rx, seed), out_tx));
-
-    // (byte, index in its stream, seed to set when it is sent) in order.
-    let mut queue: Vec<(FrameByte, usize, Option<u32>)> = Vec::new();
-    for (data, s) in streams {
-        let n = data.len();
-        for (i, &d) in data.iter().enumerate() {
-            let set = if i == 0 { Some(*s) } else { garbage };
-            queue.push((FrameByte::new(d, i + 1 == n, false), i, set));
-        }
-    }
-    // Cycles the first byte of the current stream has been out for: the
-    // second byte, the one carrying the garbage seed, waits for this.
-    const FIRST_TAKEN: usize = 16;
-    let mut next = 0;
+    let (mut next_seed, mut next_stream, mut offset) = (0, 0, 0);
     let mut got = Vec::new();
-    let mut stream_index = 0;
-    let mut since_first = FIRST_TAKEN;
-    let limit = queue.len() * 8 + 200;
-    for _ in 0..limit {
-        if next < queue.len() && tx.ready().to_bool() {
-            let (byte, index, set) = queue[next];
-            let gate = if index == 0 {
-                // A new stream's seed waits for the previous checksum.
-                !sequential || got.len() >= stream_index
-            } else {
-                index != 1 || since_first >= FIRST_TAKEN
-            };
-            if gate {
-                if index == 0 {
-                    stream_index += 1;
-                    since_first = 0;
-                }
-                if let Some(v) = set {
-                    seed_out.set(U::<32>::from(v));
-                }
-                tx.send(byte);
-                next += 1;
-            }
+    let limit = streams.iter().map(|(data, _)| data.len() * 8 + 30).sum::<usize>() + 200;
+    for t in 0..limit {
+        // Queue one seed per frame independently of payload backpressure. When the
+        // previous byte-interface test changed its seed mid-frame, queue the next
+        // frame's seed early instead: it must never affect the current frame.
+        if next_seed < streams.len() && seed_tx.ready().to_bool()
+            && (!sequential || next_seed == 0 || got.len() >= next_seed || garbage.is_some()) {
+            let mut s = streams[next_seed].1;
+            while s >> 16 != 0 { s = (s & 0xffff) + (s >> 16); }
+            seed_tx.send(U::<16>::from(s as u16));
+            next_seed += 1;
         }
-        since_first = since_first.saturating_add(1);
-        if let Some(c) = out.recv() {
-            got.push(c);
+        if next_stream < streams.len() && next_stream < next_seed && tx.ready().to_bool()
+            && (!sequential || got.len() >= next_stream) && (garbage.is_none() || t % 3 != 0) {
+            let (word, next) = word_io::beat(&streams[next_stream].0, offset, false);
+            tx.send(word);
+            offset = next;
+            if word.last.to_bool() { next_stream += 1; offset = 0; }
         }
+        if let Some(c) = out.recv() { got.push(c); }
         sim.cycle();
-        if got.len() == streams.len() {
-            break;
-        }
+        if got.len() == streams.len() { break; }
     }
     assert_eq!(got.len(), streams.len(), "one checksum per stream");
     got

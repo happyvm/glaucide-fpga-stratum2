@@ -7,10 +7,10 @@
 //! MII unpacker and its registered output channels. SFD capture is independent
 //! of payload packing. The physical MII remains a byte interface.
 use crate::clocks::ClkTx;
-use crate::stream32::{word_bytes, word_keep, FrameWord32};
+use crate::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
 use txhdl::comp::{join2, mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{check, cover, lower, with, Trace, Transaction, Value};
+use txhdl::{assume, check, cover, lower, with, Trace, Transaction, Value};
 
 /// One transaction per successful frame. The type bit travels through the
 /// same FIFO as the stamp so client nonces never alias server T2 cookies.
@@ -297,6 +297,9 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                     let cookie_full = Bit::from((cookie_wr ^ cookie_rd) == 64u8);
                     let cookie_room = !tagged | !b.last | !cookie_full;
                     let take = bv & ((!full & cookie_room) | abort_in);
+                    assume!(!take | word_keep_valid(b.keep), "FrameWord32: keep is contiguous and nonempty");
+                    assume!(!take | b.last | Bit::from(b.keep == 15u8), "FrameWord32: partial only with last");
+                    assume!(!take | !b.err | b.last, "FrameWord32: err only with last");
                     check!(!take | Bit::from(b.keep == 8u8) | Bit::from(b.keep == 12u8)
                         | Bit::from(b.keep == 14u8) | Bit::from(b.keep == 15u8),
                         "accepted beat has contiguous nonempty keep");

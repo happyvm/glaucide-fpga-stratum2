@@ -20,7 +20,6 @@ pub use crate::ipv4_rx;
 pub use crate::ipv4_tx;
 pub use crate::ipv6_rx;
 pub use crate::ipv6_tx;
-pub use crate::ntp_client;
 pub use crate::ntp_server;
 pub use crate::ntp_types;
 pub use crate::refid;
@@ -53,8 +52,6 @@ pub mod eth_rx32;
 pub mod eth_tx32;
 #[path = "fcs32.rs"]
 pub mod fcs32;
-#[path = "icmp_echo.rs"]
-pub mod icmp_echo;
 #[path = "icmp_echo32.rs"]
 pub mod icmp_echo32;
 #[path = "icmpv6.rs"]

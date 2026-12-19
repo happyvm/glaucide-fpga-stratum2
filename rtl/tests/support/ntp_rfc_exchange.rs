@@ -128,7 +128,7 @@ fn rfc5905_s6_client_accepts_server_captures_at_the_exact_era_boundary() {
             (0u64.wrapping_sub(path), 0, 0u64.wrapping_sub(path), 1),
             (0, 0, 1, 1),
         ] {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             let t1 = t2.wrapping_sub(path);
             b.set_ntp(t1);
             b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);

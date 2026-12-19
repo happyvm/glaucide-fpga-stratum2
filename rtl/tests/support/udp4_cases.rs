@@ -5,13 +5,17 @@
 // udp4_tx -> ipv4_tx -> tx_arb source 2 -> eth_tx against `ntp4_basic.hex`,
 // and the lowering to Verilog.
 use crate::cosim::Running;
-use ntp_fpga::eth_rx::{EthMeta, EthRx};
-use ntp_fpga::eth_tx::{EthHdr, EthTx};
-use ntp_fpga::ipv4_rx::{IpMeta, Ipv4Rx};
-use ntp_fpga::ipv4_tx::{IpTxReq, Ipv4Tx};
+use ntp_fpga::eth_rx::EthMeta;
+use rx_adapters::Eth as EthRx;
+use ntp_fpga::eth_tx::EthHdr;
+use tx_adapters::Eth as EthTx;
+use ntp_fpga::ipv4_rx::IpMeta;
+use rx_adapters::V4 as Ipv4Rx;
+use ntp_fpga::ipv4_tx::IpTxReq;
+use tx_adapters::Ip4 as Ipv4Tx;
 use ntp_fpga::stream::{FrameByte, Meta, Ts};
-use ntp_fpga::tx_arb::TxArb;
-use ntp_fpga::udp4_rx::Udp4Rx;
+use tx_adapters::Arb as TxArb;
+use rx_adapters::Udp4 as Udp4Rx;
 use ntp_fpga::udp4_tx::UdpTxReq;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::U;

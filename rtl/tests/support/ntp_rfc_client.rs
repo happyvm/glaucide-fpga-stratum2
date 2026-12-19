@@ -3,7 +3,7 @@
 // board's 32-bit path with a real TX confirmation distinct from the nonce.
 fn rfc_poll(v6: bool) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     b.poll.set(U::from(4u8));
     b.rnd.set(U::from(0x1357_9bdfu64));
     b.slot(0, peer, v6, true);
@@ -23,7 +23,7 @@ fn rfc_time_reply(q: &ReqOut, t1: u64) -> Reply {
 
 // Even if the entropy cancels the entire fraction during second zero,
 // only the wire nonce may move. Delay and offset must use the real T1.
-fn check_origin_at_wrap<const WIDE: bool, const TAGGED: bool>() {
+fn check_origin_at_wrap<const TAGGED: bool>() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
         for (t1, entropy, wire) in [
@@ -33,13 +33,13 @@ fn check_origin_at_wrap<const WIDE: bool, const TAGGED: bool>() {
             (SEC + 17, 17, SEC),
             (0, 0x8000_0000, 0x8000_0000),
         ] {
-            let mut b = bench_profile::<WIDE, TAGGED>();
+            let mut b = bench_profile::<TAGGED>();
             b.set_ntp(t1);
             b.rnd.set(U::from(entropy));
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
             let q = b.reqs[0].clone();
-            assert_eq!(q.t1(), wire, "v6={v6}, wide={WIDE}, T1={t1}");
+            assert_eq!(q.t1(), wire, "v6={v6}, T1={t1}");
             if TAGGED {
                 b.confirm(wire, t1);
             }
@@ -54,16 +54,15 @@ fn check_origin_at_wrap<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc5905_s6_nonzero_request_timestamp_preserves_the_measured_t1() {
-    check_origin_at_wrap::<true, true>();
-    check_origin_at_wrap::<true, false>();
-    check_origin_at_wrap::<false, false>();
+    check_origin_at_wrap::<true>();
+    check_origin_at_wrap::<false>();
 }
 
 #[test]
 fn rfc8633_s5_4_empty_origin_cannot_disable_a_peer_at_the_era_boundary() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         let t1 = 0x1234u64;
         b.set_ntp(t1);
         b.rnd.set(U::from(t1));
@@ -86,11 +85,11 @@ fn rfc8633_s5_4_empty_origin_cannot_disable_a_peer_at_the_era_boundary() {
 
 // RFC 5905 §6 reserves the all-zero timestamp for unknown time. The
 // board needs both server timestamps for the four-timestamp calculation.
-fn check_unknown_time<const WIDE: bool, const TAGGED: bool>() {
+fn check_unknown_time<const TAGGED: bool>() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
         for field in [32..40, 40..48, 32..48] {
-            let mut b = bench_profile::<WIDE, TAGGED>();
+            let mut b = bench_profile::<TAGGED>();
             b.rnd.set(U::from(0x1357_9bdfu64));
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -104,7 +103,7 @@ fn check_unknown_time<const WIDE: bool, const TAGGED: bool>() {
             b.feed(unknown);
             assert!(
                 b.samples_got.is_empty() && b.misses.is_empty(),
-                "unknown timestamp at {field:?}, wide={WIDE}, tagged={TAGGED}, v6={v6}"
+                "unknown timestamp at {field:?}, tagged={TAGGED}, v6={v6}"
             );
             b.feed(valid);
             assert_eq!(b.samples_got.len(), 1);
@@ -116,17 +115,16 @@ fn check_unknown_time<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc5905_s6_unknown_server_time_cannot_discipline_the_clock() {
-    check_unknown_time::<true, true>();
-    check_unknown_time::<true, false>();
-    check_unknown_time::<false, false>();
+    check_unknown_time::<true>();
+    check_unknown_time::<false>();
 }
 
 // RFC 5905 §8 checks T3 independently of the echoed Origin. An ordinary
 // replay of the entire previous reply only exercises the Origin check.
-fn check_frozen_upstream<const WIDE: bool, const TAGGED: bool>() {
+fn check_frozen_upstream<const TAGGED: bool>() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
-        let mut b = bench_profile::<WIDE, TAGGED>();
+        let mut b = bench_profile::<TAGGED>();
         b.rnd_seq = true;
         b.slot(0, peer, v6, true);
         b.until_reqs(1, 300);
@@ -150,7 +148,7 @@ fn check_frozen_upstream<const WIDE: bool, const TAGGED: bool>() {
         assert_eq!(
             b.samples_got.len(),
             1,
-            "reused T3 with a fresh Origin, wide={WIDE}, tagged={TAGGED}, v6={v6}"
+            "reused T3 with a fresh Origin, tagged={TAGGED}, v6={v6}"
         );
         assert!(b.misses.is_empty());
         b.feed(current);
@@ -162,9 +160,8 @@ fn check_frozen_upstream<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc5905_s8_frozen_t3_with_current_origin_is_rejected() {
-    check_frozen_upstream::<true, true>();
-    check_frozen_upstream::<true, false>();
-    check_frozen_upstream::<false, false>();
+    check_frozen_upstream::<true>();
+    check_frozen_upstream::<false>();
 }
 
 #[test]
@@ -174,7 +171,7 @@ fn rfc5905_s6_nonzero_times_on_either_side_of_the_era_are_valid() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
         for (t2, t3) in [(u64::MAX, 1u64), (1, 1), (SEC, SEC), (u64::MAX, u64::MAX)] {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             b.prec.set(U::from((-32i8) as u8));
             let t1 = t2.wrapping_sub(16);
             b.set_ntp(t1);
@@ -207,7 +204,7 @@ fn rfc5905_a5_1_1_client_orders_reference_time_across_the_era() {
             (1, 2, 0), // Unknown reference time is allowed.
         ] {
             let t1 = t3.wrapping_sub(16);
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             b.set_ntp(t1);
             b.prec.set(U::from((-32i8) as u8));
             b.slot(0, peer, v6, true);
@@ -235,7 +232,7 @@ fn rfc5905_a5_1_1_client_orders_reference_time_across_the_era() {
 
 #[test]
 fn rfc5905_s8_t3_history_is_local_to_each_association() {
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     let peers = [
         (PEER4 as u128, false),
         (PEER6, true),
@@ -267,7 +264,7 @@ fn rfc5905_s8_t3_history_is_local_to_each_association() {
 fn rfc5905_s8_ambiguous_tx_confirmation_cannot_supply_t1_to_either_poll() {
     for base in [T0, u64::MAX - SEC + 1] {
         let peers = [(PEER4 as u128, false), (PEER6, true)];
-        let mut board = bench_profile::<true, true>();
+        let mut board = bench_profile::<true>();
         board.set_ntp(base);
         board.poll.set(U::from(4u8));
         for (slot, (peer, v6)) in peers.into_iter().enumerate() {
@@ -317,7 +314,7 @@ fn rfc5905_s8_tx_confirmation_wait_has_a_bounded_commit_edge() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for rate in [false, true] {
             for wait in [29u128, 30, 31] {
-                let mut board = bench_profile::<true, true>();
+                let mut board = bench_profile::<true>();
                 let counter = board.stamp_wait.as_ref().unwrap().clone();
                 board.slot(0, peer, v6, true);
                 board.until_reqs(1, 300);
@@ -365,7 +362,7 @@ fn four_confirmed_polls() -> (Bench<impl Future<Output = ()>>, [ReqOut; 4]) {
         (PEER4_OFF as u128, false),
         (PEER6_LL, true),
     ];
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     b.poll.set(U::from(4u8));
     for (slot, (addr, v6)) in peers.into_iter().enumerate() {
         b.slot(slot, addr, v6, true);
@@ -412,7 +409,7 @@ fn rfc5905_s9_1_concurrent_polls_require_each_associations_own_origin() {
 #[test]
 fn rfc5905_s9_1_current_client_prefers_first_slot_at_a_shared_udp_endpoint() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         b.rnd.set(U::from(0x1357_9bdfu64));
         b.slot(1, peer, v6, true);
         b.slot(2, peer, v6, true);
@@ -576,7 +573,7 @@ impl ConfigSet for InterleavedPeer {
 #[test]
 fn native_origin_cannot_mix_nonce_and_interleaved_token_halves() {
     for v6 in [false, true] {
-        let mut b = bench_config::<true, true, InterleavedPeer>();
+        let mut b = bench_config::<true, InterleavedPeer>();
         let start = T0 + SEC / 8;
         b.set_ntp(start);
         b.rnd_seq = true;
@@ -612,7 +609,7 @@ fn native_origin_cannot_mix_nonce_and_interleaved_token_halves() {
 fn rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
-        let mut b = bench_config::<true, true, InterleavedPeer>();
+        let mut b = bench_config::<true, InterleavedPeer>();
         b.poll.set(U::from(4u8));
         b.rnd.set(U::from(0x1357_9bdf_8246_aaceu64));
         b.slot(0, peer, v6, true);
@@ -880,7 +877,7 @@ fn rfc5905_s9_1_replacement_peer_is_isolated_when_the_local_port_repeats() {
         for new_v6 in [false, true] {
             let old_peer = if old_v6 { PEER6 } else { PEER4 as u128 };
             let new_peer = if new_v6 { PEER6 + 1 } else { u128::from(PEER4 + 1) };
-            let mut b = bench_config::<true, true, BoardFrance>();
+            let mut b = bench_config::<true, BoardFrance>();
             b.rnd.set(U::from((0x123u64 << 32) | 1));
             b.slot(0, old_peer, old_v6, true);
             b.until_reqs(1, 300);
@@ -920,7 +917,7 @@ fn rfc9109_s4_reenabled_association_accepts_only_its_new_local_port() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
         for kiss_code in [None, Some(b"DENY"), Some(b"RSTR")] {
-            let mut b = bench_config::<true, true, BoardFrance>();
+            let mut b = bench_config::<true, BoardFrance>();
             b.rnd.set(U::from(1u64 << 32));
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -1038,7 +1035,7 @@ fn rfc8633_s5_4_rate_reaches_the_local_cap_once_per_poll_across_era_rollover() {
     const TICK: u64 = SEC / 64;
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         b.set_ntp(0u64.wrapping_sub(15 * SEC));
         b.poll.set(U::from(4u8));
         b.rnd_seq = true;
@@ -1089,7 +1086,7 @@ fn rfc5905_s7_4_unconfirmed_transmission_cannot_commit_a_kiss() {
     for v6 in [false, true] {
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
         for code in [b"RATE", b"DENY", b"RSTR"] {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
             let q = b.reqs[0].clone();
@@ -1195,7 +1192,7 @@ fn rfc5905_s8_wire_asymmetry_and_clock_offset_across_the_era() {
                 ] {
                     for processing in [0u64, 7, SEC / 4] {
                         let peer = if v6 { PEER6 } else { PEER4 as u128 };
-                        let mut b = bench_profile::<true, true>();
+                        let mut b = bench_profile::<true>();
                         b.set_ntp(start);
                         b.rnd.set(U::from(0xface_b00cu64));
                         b.slot(0, peer, v6, true);
@@ -1277,12 +1274,12 @@ mod ntp_extension_tails {
     include!("ntp_extension_tails.rs");
 }
 
-fn check_opaque_reply_tails<const WIDE: bool, const TAGGED: bool>() {
+fn check_opaque_reply_tails<const TAGGED: bool>() {
     for v6 in [false, true] {
         for (case, tail) in ntp_extension_tails::cases() {
-            let accepted = !WIDE || ntp_extension_tails::valid(&tail);
+            let accepted = ntp_extension_tails::valid(&tail);
             let peer = if v6 { PEER6 } else { PEER4 as u128 };
-            let mut b = bench_profile::<WIDE, TAGGED>();
+            let mut b = bench_profile::<TAGGED>();
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
             let request = b.reqs[0].clone();
@@ -1309,16 +1306,15 @@ fn check_opaque_reply_tails<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc7822_s3_unsigned_native_client_validates_each_field_and_can_recover() {
-    check_opaque_reply_tails::<false, false>();
-    check_opaque_reply_tails::<true, false>();
-    check_opaque_reply_tails::<true, true>();
+    check_opaque_reply_tails::<false>();
+    check_opaque_reply_tails::<true>();
 }
 
-fn check_kiss_tail_matrix<const WIDE: bool, const TAGGED: bool>() {
+fn check_kiss_tail_matrix<const TAGGED: bool>() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for (case, tail) in ntp_extension_tails::cases() {
-            let accepted = !WIDE || ntp_extension_tails::valid(&tail);
-            let mut bench = bench_profile::<WIDE, TAGGED>();
+            let accepted = ntp_extension_tails::valid(&tail);
+            let mut bench = bench_profile::<TAGGED>();
             bench.poll.set(U::from(4u8));
             bench.slot(0, peer, v6, true);
             bench.until_reqs(1, 300);
@@ -1353,9 +1349,8 @@ fn check_kiss_tail_matrix<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc7822_s3_opaque_trailers_do_not_bypass_kiss_validation() {
-    check_kiss_tail_matrix::<false, false>();
-    check_kiss_tail_matrix::<true, false>();
-    check_kiss_tail_matrix::<true, true>();
+    check_kiss_tail_matrix::<false>();
+    check_kiss_tail_matrix::<true>();
 }
 
 #[test]
@@ -1379,10 +1374,10 @@ fn rfc7822_s3_second_header_in_unknown_field_cannot_override_a_time_reply() {
     }
 }
 
-fn check_mtu_reply<const WIDE: bool, const TAGGED: bool>() {
+fn check_mtu_reply<const TAGGED: bool>() {
     for v6 in [false, true] {
         for many in [false, true] {
-            let mut b = bench_profile::<WIDE, TAGGED>();
+            let mut b = bench_profile::<TAGGED>();
             let peer = if v6 { PEER6 } else { PEER4 as u128 };
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -1406,9 +1401,8 @@ fn check_mtu_reply<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc7822_s3_mtu_extension_chains_are_drained_before_accepting_a_sample() {
-    check_mtu_reply::<false, false>();
-    check_mtu_reply::<true, false>();
-    check_mtu_reply::<true, true>();
+    check_mtu_reply::<false>();
+    check_mtu_reply::<true>();
 }
 
 #[test]

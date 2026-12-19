@@ -1609,14 +1609,14 @@ fn with_client_netlist_has_the_client_side() {
 #[test]
 fn udp_arb_alternates_whole_packets() {
     use ntp_fpga::udp4_tx::UdpTxReq;
-    use ntp_fpga::udp_arb::UdpArb4;
+    use ntp_fpga::udp_arb32::UdpArb432 as UdpArb4;
     use txhdl::comp::DefaultClock;
     let (r0_tx, r0_rx) = chan::<UdpTxReq, DefaultClock>();
-    let (p0_tx, p0_rx) = chan::<FrameByte, DefaultClock>();
+    let (p0_tx, p0_rx) = chan::<ntp_fpga::stream32::FrameWord32, DefaultClock>();
     let (r1_tx, r1_rx) = chan::<UdpTxReq, DefaultClock>();
-    let (p1_tx, p1_rx) = chan::<FrameByte, DefaultClock>();
+    let (p1_tx, p1_rx) = chan::<ntp_fpga::stream32::FrameWord32, DefaultClock>();
     let (q_tx, q_rx) = chan::<UdpTxReq, DefaultClock>();
-    let (y_tx, y_rx) = chan::<FrameByte, DefaultClock>();
+    let (y_tx, y_rx) = chan::<ntp_fpga::stream32::FrameWord32, DefaultClock>();
     let mut arb = UdpArb4::default();
     let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
     // Source s, packet k: sport = s, len = 3 + k, payload bytes 16 s + i.
@@ -1658,12 +1658,13 @@ fn udp_arb_alternates_whole_packets() {
                 }
                 Some(i) => {
                     if pt.ready().to_bool() {
-                        let last = i + 1 == bytes.len();
-                        pt.send(FrameByte::new(bytes[i], last, false));
+                        let (word, next) = word_io::beat(bytes, i, false);
+                        let last = word.last.to_bool();
+                        pt.send(word);
                         pos[s] = if last {
                             (k + 1, None)
                         } else {
-                            (k, Some(i + 1))
+                            (k, Some(next))
                         };
                     }
                 }
@@ -1675,7 +1676,7 @@ fn udp_arb_alternates_whole_packets() {
             }
             if let Some(b) = y_rx.recv() {
                 assert!(cur < out.len(), "payload before its request");
-                out[cur].1.push(b.data.raw() as u8);
+                out[cur].1.extend(word_io::bytes(b).into_iter().map(|b| b.data.raw() as u8));
                 if b.last.to_bool() {
                     cur += 1;
                 }

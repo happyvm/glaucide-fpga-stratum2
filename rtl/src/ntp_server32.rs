@@ -15,7 +15,7 @@ use crate::tx_words32::{peer_slot, TxCompletion};
 use crate::ntp_cmac::{next_key, round_column, word, xtime};
 use core::marker::PhantomData;
 use txhdl::types::{Bit, U};
-use txhdl::{check, lower, with, Trace};
+use txhdl::{check, cover, lower, with, Trace};
 const IDLE: u8 = 0;
 const RECV: u8 = 1;
 const META: u8 = 2;
@@ -800,6 +800,19 @@ impl<C: ConfigSet, const XL: bool>
                 !send_o | Bit::from((k & 3u8) == 0u8),
                 "native32 reply word offsets are aligned"
             );
+            let expected_header = mux(k == 0u8, self.m_ra.get().slice::<96, 32>(), mux(k == 4u8, self.m_ra.get().slice::<64, 32>(), mux(k == 8u8, self.m_ra.get().slice::<32, 32>(), mux(k == 12u8, self.m_ra.get().slice::<0, 32>(), mux(k == 16u8, self.m_rb.get().slice::<96, 32>(), mux(k == 20u8, self.m_rb.get().slice::<64, 32>(), mux(k == 24u8, self.m_rb.get().slice::<32, 32>(), mux(k == 28u8, self.m_rb.get().slice::<0, 32>(), mux(k == 32u8, self.m_rc.get().slice::<32,32>(), mux(k == 36u8, self.m_rc.get().slice::<0,32>(), mux(k == 40u8, t3.slice::<32,32>(), self.m_t3.get().slice::<0,32>())))))))))));
+            check!(!(send_o & Bit::from(k < 48u8)) | Bit::from(data_o == expected_header), "NTP reply header words match the captured reply image and transmit timestamp");
+            check!(!(send_m | send_o) | self.m_go.get(), "only an accepted NTP request emits a reply");
+            check!(!done | !go | (valid & sp_ok), "invalid requests and denied source ports are never answered");
+            check!(!done | !go | (Bit::from(self.m_b0.get().slice::<0,3>() == 3u8) & (Bit::from(self.vn.get() == 3u8) | Bit::from(self.vn.get() == 4u8))), "NTP replies require client mode and version 3 or 4");
+            check!(!done | !go_k | (kod_enable.get() & !allowed & !leaked & Bit::from(s_out == 0u8) & Bit::from(rid == KOD_RATE)), "KoD RATE is emitted only for an enabled rate-limited request");
+            check!(!done | !go_n | allowed | leaked, "normal NTP reply requires rate admission or a leak event");
+            check!(!send_m | (Bit::from(length == 48u8) | (signed & Bit::from(length == 68u8))), "NTP reply has classical or authenticated length");
+            check!(!done | !go | Bit::from(b0.slice::<0,3>() == 4u8), "NTP response has server mode");
+            check!(!done | !go_k | Bit::from(n_rc == org_now), "KoD receive timestamp echoes the request transmit timestamp");
+            cover!(done & go_n, "a valid normal NTP request is answered");
+            cover!(done & go_k, "a rate-limited request receives KoD RATE");
+            cover!(done & !go, "an invalid or disallowed request is silent");
             let lookup_next = self.xl_lookup.get().concat::<32,64>(data);
             let client_rx_next = self.xl_client_rx.get().concat::<32,64>(data);
             let consume = done & xl_reply;

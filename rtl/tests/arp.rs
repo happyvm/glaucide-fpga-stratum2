@@ -4,8 +4,12 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::FrameWord32;
 use crate::cosim::Running;
-use ntp_fpga::arp::{Arp, ArpEntry, ArpTiming, ArpWith, Board, Sim};
+use ntp_fpga::arp::{ArpEntry, ArpTiming, Board, Sim};
+use ntp_fpga::arp32::{ArpWord32 as Arp, ArpWord32With as ArpWith};
 use ntp_fpga::eth_rx::EthMeta;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::stream::FrameByte;
@@ -82,11 +86,11 @@ fn run_t<T: ArpTiming>(s: &Script, cycles: usize, take: impl Fn(usize) -> bool) 
     let (ip_o, ip) = signal::<U<32>, DefaultClock>();
     let (fl_o, fl) = signal::<Bit, DefaultClock>();
     let (mt, mr) = chan::<EthMeta, DefaultClock>();
-    let (pt, pr) = chan::<FrameByte, DefaultClock>();
+    let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let (rt, rr) = chan::<U<32>, DefaultClock>();
     let (lt, lr) = chan::<U<32>, DefaultClock>();
     let (ht, hr) = chan::<EthHdr, DefaultClock>();
-    let (ot, or) = chan::<FrameByte, DefaultClock>();
+    let (ot, or) = chan::<FrameWord32, DefaultClock>();
     let (st, sr) = chan::<ArpEntry, DefaultClock>();
     mac_o.set(U::<48>::from(MAC));
     ip_o.set(U::<32>::from(IP));
@@ -120,9 +124,10 @@ fn run_t<T: ArpTiming>(s: &Script, cycles: usize, take: impl Fn(usize) -> bool) 
                 }
             } else if pt.ready().to_bool() {
                 let k = bi - 1;
-                let last = k + 1 == pl.len();
-                pt.send(FrameByte::new(pl[k], last, last && f.err));
-                bi += 1;
+                let (word, next) = word_io::beat(pl, k, f.err);
+                let last = word.last.to_bool();
+                pt.send(word);
+                bi = next + 1;
                 if last {
                     fi += 1;
                     bi = 0;
@@ -144,13 +149,15 @@ fn run_t<T: ArpTiming>(s: &Script, cycles: usize, take: impl Fn(usize) -> bool) 
             if let Some(h) = hr.recv() {
                 hdrs.push_back((h.dst.raw() as u64, h.ethertype.raw() as u16, t));
             }
-            if let Some(b) = or.recv() {
+            if let Some(word) = or.recv() {
+                for b in word_io::bytes(word) {
                 assert!(!hdrs.is_empty(), "payload byte without hdr");
                 assert!(!b.err.to_bool(), "err on ARP output");
                 cur.push(b.data.raw() as u8);
                 if b.last.to_bool() {
                     let (d, e, c) = hdrs.pop_front().unwrap();
                     out.frames.push((d, e, std::mem::take(&mut cur), c));
+                }
                 }
             }
         }

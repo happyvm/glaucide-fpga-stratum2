@@ -2,10 +2,10 @@
 const OUTCOMES_PER_POLL: u16 = 4;
 const OUTCOME_SEQUENCE_COUNT: u16 = OUTCOMES_PER_POLL.pow(4);
 
-fn check_poll_sequences<const WIDE: bool, const TAGGED: bool>(v6: bool, base: u8) {
+fn check_poll_sequences<const TAGGED: bool>(v6: bool, base: u8) {
     for case in 0..OUTCOME_SEQUENCE_COUNT {
         let start = 0u64.wrapping_sub(4 * SEC);
-        let mut b = bench_profile::<WIDE, TAGGED>();
+        let mut b = bench_profile::<TAGGED>();
         let peer = if v6 { PEER6 } else { PEER4 as u128 };
         b.set_ntp(start);
         b.poll.set(U::from(base));
@@ -63,30 +63,30 @@ fn check_poll_sequences<const WIDE: bool, const TAGGED: bool>(v6: bool, base: u8
 #[test]
 fn rfc5905_s13_2_every_four_poll_outcome_sequence_paces_legacy_peers() {
     for v6 in [false, true] {
-        check_poll_sequences::<false, false>(v6, 4);
+        check_poll_sequences::<false>(v6, 4);
     }
 }
 
 #[test]
 fn rfc5905_s13_2_every_four_poll_outcome_sequence_paces_native_peers() {
     for v6 in [false, true] {
-        check_poll_sequences::<true, false>(v6, 6);
+        check_poll_sequences::<false>(v6, 6);
     }
 }
 
 #[test]
 fn rfc8633_s5_4_every_four_poll_outcome_sequence_caps_confirmed_rate_backoff() {
     for v6 in [false, true] {
-        check_poll_sequences::<true, true>(v6, 9);
+        check_poll_sequences::<true>(v6, 9);
     }
 }
 
-fn check_reopen_after_kiss<const WIDE: bool, const TAGGED: bool>(
+fn check_reopen_after_kiss<const TAGGED: bool>(
     v6: bool,
     code: &[u8; 4],
     phase: usize,
 ) {
-    let mut b = bench_profile::<WIDE, TAGGED>();
+    let mut b = bench_profile::<TAGGED>();
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
     b.rnd_seq = true;
     b.slot(0, peer, v6, true);
@@ -122,9 +122,9 @@ fn rfc5905_s7_4_disabled_association_forgets_rate_deny_and_restrict() {
     for v6 in [false, true] {
         for code in [b"RATE", b"DENY", b"RSTR"] {
             for phase in 0..8 {
-                check_reopen_after_kiss::<false, false>(v6, code, phase);
-                check_reopen_after_kiss::<true, false>(v6, code, phase);
-                check_reopen_after_kiss::<true, true>(v6, code, phase);
+                check_reopen_after_kiss::<false>(v6, code, phase);
+                check_reopen_after_kiss::<false>(v6, code, phase);
+                check_reopen_after_kiss::<true>(v6, code, phase);
             }
         }
     }

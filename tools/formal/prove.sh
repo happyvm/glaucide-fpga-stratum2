@@ -3,7 +3,8 @@
 #   tools/formal/prove.sh <unit> [prove|bmc|cover] [depth]
 # <unit> is a name known to rtl/src/bin/formal_gen.rs.
 # Needs `pip install yowasp-yosys z3-solver` (or native sby, yosys, z3 on PATH).
-# prove = unbounded k-induction (smtbmc, z3); bmc = bounded search; cover = reach cover points.
+# prove = unbounded k-induction; bmc = bounded search; cover = reach cover points.
+# FORMAL_SOLVER selects the SMT solver (default: z3).
 # UNKNOWN or FAIL exits non-zero: a proof must be a PASS.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,27 +17,48 @@ for pair in sby:yowasp-sby yosys:yowasp-yosys yosys-smtbmc:yowasp-yosys-smtbmc y
 done
 export PATH="$shim:$PATH"
 SBY=sby
-work=out/formal/$unit
+work=${FORMAL_WORK_DIR:-out/formal}/$unit
 mkdir -p "$work"
-cargo run -q -p ntp_fpga --bin formal_gen -- "$unit" > "$work/$unit.v"
+if [ -n "${FORMAL_GENERATOR:-}" ]; then
+  "$FORMAL_GENERATOR" "$unit" > "$work/$unit.v"
+else
+  cargo run -q -p ntp_fpga --bin formal_gen -- "$unit" > "$work/$unit.v"
+fi
+multiclock=
+if [ "$unit" = tx_path ]; then
+  # The hardware reset wrapper guarantees a reset edge in both domains.
+  # Insert this test-environment assumption only in the proof artifact.
+  python3 - "$work/$unit.v" tools/formal/tx_path_reset.vh <<'PYEOF'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+source = path.read_text()
+assert source.count("endmodule") == 1, "TX formal top must be a single module"
+path.write_text(source.replace("endmodule", Path(sys.argv[2]).read_text() + "\nendmodule"))
+PYEOF
+  multiclock="multiclock on"
+fi
 # PDR (mode `pdr`) needs a native yosys-abc: YOSYS_ABC=/path/to/yosys-abc (e.g. from
 # `pip install pyosys` in a venv: <venv>/lib/pythonX/site-packages/pyosys/yosys-abc).
 if [ -n "${YOSYS_ABC:-}" ]; then ln -sf "$YOSYS_ABC" "$shim/yosys-abc"; fi
+solver=${FORMAL_SOLVER:-z3}
 case $mode in
   pdr)   engine="abc pdr"; smtmode=prove; aig="aigsmt none" ;;
-  prove) engine="smtbmc z3"; smtmode=prove ;;
-  bmc)   engine="smtbmc z3"; smtmode=bmc ;;
-  cover) engine="smtbmc z3"; smtmode=cover ;;
+  prove) engine="smtbmc $solver"; smtmode=prove ;;
+  bmc)   engine="smtbmc $solver"; smtmode=bmc ;;
+  cover) engine="smtbmc $solver"; smtmode=cover ;;
+  *) echo "Unknown formal mode: $mode" >&2; exit 2 ;;
 esac
 cat > "$work/$unit.sby" <<SBYEOF
 [options]
 mode $smtmode
 depth $depth
 ${aig:-}
+${multiclock}
 [engines]
 $engine
 [script]
-read_verilog -formal -DFORMAL $unit.v
+read_verilog -formal -DFORMAL -unroll-limit 100000 $unit.v
 prep -top $unit
 [files]
 $unit.v

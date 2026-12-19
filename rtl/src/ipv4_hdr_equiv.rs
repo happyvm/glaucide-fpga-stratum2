@@ -7,7 +7,7 @@
 //! (source, destination, protocol, total length): it does not reuse the code under
 //! test (`csum_add`/`csum_fold`): plain 32-bit sums and two explicit folds.
 //! The ten words are those of the table in the header of `ipv4_tx`.
-use crate::ipv4_tx::{ipv4_hdr_cksum, TTL};
+use crate::ipv4_tx32::{ipv4_hdr_cksum, TTL};
 use txhdl::comp::{Clock, DefaultClock, In, Out, Reg, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{check, lower, Trace};

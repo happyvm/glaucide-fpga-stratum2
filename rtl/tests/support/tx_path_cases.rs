@@ -22,7 +22,7 @@ use ntp_fpga::clock::NtpClock;
 use ntp_fpga::clocks::ClkTx;
 use ntp_fpga::mii_tx::MiiTx;
 use ntp_fpga::stream::{FrameByte, Ts};
-use ntp_fpga::tx_path::{TX_STAMP_BIAS, TX_STAMP_BIAS_NS};
+use ntp_fpga::tx_words32::{TX_STAMP_BIAS, TX_STAMP_BIAS_NS};
 use txhdl::comp::{chan, join2, now, signal, Clock, DefaultClock, In, Out, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
@@ -591,7 +591,7 @@ fn latency_of_an_isolated_frame() {
     ] {
         println!("MII {name}: last byte offered -> SFD on the MII: {min} .. {max} ns");
         // Wide pack/unpack adds two SYS and two MII cycles.
-        let extra = if WIDE_TRANSPORT { 100 } else { 0 };
+        let extra = 100;
         assert!(
             min > 780 + extra && max <= 820 + extra,
             "{name}: {min} .. {max}"
@@ -599,7 +599,7 @@ fn latency_of_an_isolated_frame() {
     }
     let (min, max) = latency::<Mii<41, 0>>();
     println!("MII 41 ns: {min} .. {max} ns");
-    let extra = if WIDE_TRANSPORT { 102 } else { 0 };
+    let extra = 102;
     assert!(
         min > 20 + 19 * 41 + extra && max <= 20 + 20 * 41 + extra,
         "{min} .. {max}"

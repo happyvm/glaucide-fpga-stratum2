@@ -1,6 +1,8 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
 use ntp_fpga::top::ArtyBoardSplit32 as BoardUnderTest;
 type CoreW<R, T, C, K> = ntp_fpga::top_split32::ArtyCoreSplit32<R, T, C, K>;
 include!("support/split_client_cases.rs");

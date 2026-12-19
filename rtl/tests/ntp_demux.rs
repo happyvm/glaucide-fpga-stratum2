@@ -3,8 +3,11 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::FrameWord32;
 use crate::cosim::Running;
-use ntp_fpga::ntp_demux::NtpDemux;
+use ntp_fpga::ntp_demux32::NtpDemux32 as NtpDemux;
 use ntp_fpga::stream::{FrameByte, Meta};
 use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
@@ -62,11 +65,11 @@ fn run(
     cli_ok: impl Fn(usize) -> bool,
 ) -> Out {
     let (mt_t, mt) = chan::<Meta, DefaultClock>();
-    let (pt_t, pt) = chan::<FrameByte, DefaultClock>();
+    let (pt_t, pt) = chan::<FrameWord32, DefaultClock>();
     let (sm_t, sm) = chan::<Meta, DefaultClock>();
-    let (sp_t, sp) = chan::<FrameByte, DefaultClock>();
+    let (sp_t, sp) = chan::<FrameWord32, DefaultClock>();
     let (cm_t, cm) = chan::<Meta, DefaultClock>();
-    let (cp_t, cp) = chan::<FrameByte, DefaultClock>();
+    let (cp_t, cp) = chan::<FrameWord32, DefaultClock>();
     let mut dut = NtpDemux::default();
     let mut sim = Running::new(crate::cosim::replay_run!(dut, (mt, pt), (sm_t, sp_t, cm_t, cp_t)));
     // Next datagram whose meta is to be sent; next datagram and byte index
@@ -82,13 +85,14 @@ fn run(
         }
         if pk < dgs.len() && pk < mk && !gap(t) && pt_t.ready().to_bool() {
             let d = &dgs[pk];
-            let last = pi + 1 == d.bytes.len();
-            pt_t.send(FrameByte::new(d.bytes[pi], last, last && d.late_err));
+            let (word, next) = word_io::beat(&d.bytes, pi, d.late_err);
+            let last = word.last.to_bool();
+            pt_t.send(word);
             if last {
                 pk += 1;
                 pi = 0;
             } else {
-                pi += 1;
+                pi = next;
             }
         }
         if srv_ok(t) {
@@ -96,7 +100,7 @@ fn run(
                 out.srv_m.push((t, m));
             }
             if let Some(b) = sp.recv() {
-                out.srv_b.push((t, b));
+                out.srv_b.extend(word_io::bytes(b).into_iter().map(|b| (t, b)));
             }
         }
         if cli_ok(t) {
@@ -104,7 +108,7 @@ fn run(
                 out.cli_m.push((t, m));
             }
             if let Some(b) = cp.recv() {
-                out.cli_b.push((t, b));
+                out.cli_b.extend(word_io::bytes(b).into_iter().map(|b| (t, b)));
             }
         }
         sim.cycle();

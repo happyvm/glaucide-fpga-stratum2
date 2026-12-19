@@ -46,10 +46,10 @@ Le modèle est une recommandation, pas une contrainte. Si un agent bloque, il le
 | T1.4 ✅ | Timestamp au SFD + passage de domaine `clk_rx`/`clk_tx` → `clk_sys` | Opus | T0.1, T1.1, T1.2 | `rtl/src/ts_capture.rs` | Pas de métastabilité par construction (Gray/handshake), erreur de timestamp ≤ 1 cycle `clk_sys` + latence fixe documentée |
 | T1.5 ✅ | Filtre MAC et classification : unicast, broadcast, multicast IPv6 `33:33:ff:xx:xx:xx`, EtherType → ARP/IPv4/IPv6 | Sonnet | T0.1 | `rtl/src/eth_rx.rs` | Test table : chaque classe de trame routée vers la bonne sortie, trames étrangères jetées |
 | T1.6 ✅ | Constructeur de trame Ethernet + padding 60 octets + FCS | Sonnet | T0.1, T1.3 | `rtl/src/eth_tx.rs` | Trame courte rembourrée à 60 + FCS 4 |
-| T1.7 ✅ | Arbitre de sortie : sélectionne ARP/ICMP/UDP v4/v6 vers `eth_tx`, sans interruption de trame | Sonnet | T0.1 | `rtl/src/tx_arb.rs` | Deux demandes simultanées servies l'une après l'autre sans corruption |
+| T1.7 ✅ | Arbitre de sortie : sélectionne ARP/ICMP/UDP v4/v6 vers `eth_tx`, sans interruption de trame | Sonnet | T0.1 | `rtl/src/tx_arb32.rs` | Deux demandes simultanées servies l'une après l'autre sans corruption |
 | T1.8 ✅ | Initialisation PHY : reset, MDIO (lecture ID, auto-négociation, état du lien) | Haiku | T0.1 | `rtl/src/mdio.rs` | Lecture du registre 2/3 simulée avec un PHY modèle |
 | T1.9 ✅ | ARP : réponse + requête (résolution), cache de quelques entrées | Sonnet | T1.5, T1.6, T1.7, T0.3 | `rtl/src/arp.rs` | Réponse ARP identique au vecteur de référence ; entrée mise en cache |
-| T1.12 ✅ | `fcs_check` : retire et vérifie le FCS d'un flux de trame brute (délai de 4 octets), `err` sur `last` si FCS faux | Sonnet | T1.1, T1.3 | `rtl/src/fcs_check.rs` | Trame valide : FCS retiré, pas d'erreur ; un bit modifié : `err` |
+| T1.12 ✅ | `fcs_check` : retire et vérifie le FCS d'un flux de trame brute (délai de 4 octets), `err` sur `last` si FCS faux | Sonnet | T1.1, T1.3 | `rtl/src/fcs32.rs` | Trame valide : FCS retiré, pas d'erreur ; un bit modifié : `err` |
 | T1.10 ✅ | IPv4 : parsing, checksum header, rejet fragments/options ; ICMP echo | Sonnet | T1.5, T1.6, T0.3 | `rtl/src/ipv4.rs`, `rtl/src/icmp.rs` | Ping de référence → réponse identique octet par octet |
 | T1.11 ✅ | Top phase 1 + bitstream ping | Opus | T1.1–T1.10, T0.5 | `rtl/src/top.rs`, `rtl/src/bin/top_gen.rs` | Banc de test : ARP puis ping en boucle complète en simulation ; Verilog généré |
 
@@ -83,7 +83,7 @@ Le modèle est une recommandation, pas une contrainte. Si un agent bloque, il le
 |---|---|---|---|---|---|
 | T4.1 ✅ | Registres de configuration : serveurs amont (v4/v6, statiques, pas de DNS en v1), MAC, adresses, poll ; **prouve** `local_mac` unicast (garant de l'hypothèse de T1.5, voir `docs/formal.md`) | Haiku | T0.1 | `rtl/src/config.rs` | Valeurs par défaut documentées, accès par un bus simple |
 | T4.1b ✅ | `config` : ajouter `GATEWAY_IP6` (passerelle IPv6 statique, link-local ou globale) et le fil `gateway6` ; test et vérification (pas de DHCP, voir `docs/architecture.md`) | Haiku | T4.1 | `rtl/src/config.rs` | Test du fil, adresse non multicast vérifiée à la compilation |
-| T4.2 ✅ | Client NTP : émission de requêtes mode 3 vers N amonts, collecte de T1..T4 (offset, delay) | Opus | T2.3, T3.4, T4.1 | `rtl/src/ntp_client.rs` | Échanges simulés avec un serveur modèle, offset/delay exacts à 1 LSB |
+| T4.2 ✅ | Client NTP : émission de requêtes mode 3 vers N amonts, collecte de T1..T4 (offset, delay) | Opus | T2.3, T3.4, T4.1 | `rtl/src/ntp_client32.rs` | Échanges simulés avec un serveur modèle, offset/delay exacts à 1 LSB |
 | T4.3 ✅ | Filtre d'horloge RFC 5905 (8 échantillons, meilleur delay, dispersion, jitter) | Opus | T4.2 | `rtl/src/clock_filter.rs` | Comparaison au modèle Python sur 1000 échantillons aléatoires |
 | T4.4 ✅ | Sélection et regroupement (clustering) des amonts, rejet des *falsetickers* | Opus | T4.3 | `rtl/src/selection.rs` | Cas : 1 amont faux sur 3 écarté |
 | T4.5 ✅ | Servo PI : écart → trim ppb et sauts (`>128 ms`), anti-windup, états SYNC/SPIK/FREQ | Opus | T2.1, T4.4 | `rtl/src/servo.rs` | Simulation : écart initial 50 ms rattrapé, erreur résiduelle < 1 ms, dérive de 50 ppm compensée |

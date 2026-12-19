@@ -17,9 +17,12 @@ mod security_common;
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/native_tx_adapters.rs"]
+mod tx_adapters;
+use tx_adapters::Server as NtpServer;
 use crate::cosim::Running;
 use ntp_fpga::config::{ConfigSet, Test};
-use ntp_fpga::ntp_server::{rl_index, rl_mult, NtpReplyMeta, NtpServer, KOD_RATE, RL_ENTRIES, RL_LEAK_Q16};
+use ntp_fpga::ntp_server::{rl_index, rl_mult, NtpReplyMeta, KOD_RATE, RL_ENTRIES, RL_LEAK_Q16};
 use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::top::FixedSync;
 use security_common::*;
@@ -504,7 +507,12 @@ fn ipv6_limiter_keyed_on_slash64() {
 fn kod_is_never_larger_than_the_request() {
     let mut reqs: Vec<UReq> = vec![];
     for (i, n) in [48usize, 48, 200, 1472].iter().enumerate() {
-        reqs.push((false, 0xC000_0202, ntp_payload(0x23, *n, 0x1111_0000 + i as u64)));
+        let mut payload = ntp_payload(0x23, *n, 0x1111_0000 + i as u64);
+        if *n > 48 {
+            payload[48..50].copy_from_slice(&0xf900u16.to_be_bytes());
+            payload[50..52].copy_from_slice(&((*n - 48) as u16).to_be_bytes());
+        }
+        reqs.push((false, 0xC000_0202, payload));
     }
     let outs = run_server(&reqs, 1, true);
     assert_eq!(outs.len(), 4, "one normal reply, then one KoD per request");

@@ -6,7 +6,7 @@ use super::prefix32::{PrefixHead32, PrefixStrip32};
 use super::stream::Ts;
 use super::stream32::FrameWord32;
 use txhdl::types::{Bit, U};
-use txhdl::{check, lower, with, Trace};
+use txhdl::{check, cover, lower, with, Trace};
 
 #[derive(Trace, Default)]
 pub struct EthClass32 {
@@ -98,6 +98,15 @@ impl
                 !(fa & fv) & !(fa & fs) & !(fv & fs),
                 "native Ethernet forwards to at most one class"
             );
+            check!(!(fa | fv | fs) | self.active.get(), "an Ethernet class is retained only inside a frame");
+            check!(!(take & valid & a) | (Bit::from(et == ET_ARP) & (own | bcast)), "ARP admission requires its EtherType and local or broadcast destination");
+            check!(!(take & valid & v) | (Bit::from(et == ET_IPV4) & (own | bcast)), "IPv4 admission requires its EtherType and local or broadcast destination");
+            check!(!(take & valid & s) | (Bit::from(et == ET_IPV6) & (own | v6group)), "IPv6 admission requires its EtherType and local or supported multicast destination");
+            check!(!take | !self.active.get(), "new Ethernet metadata cannot overtake the current payload");
+            cover!(take & valid & a, "an ARP frame is classified");
+            cover!(take & valid & v, "an IPv4 frame is classified");
+            cover!(take & valid & s, "an IPv6 frame is classified");
+            cover!(take & valid & !(a | v | s), "a foreign or unsupported Ethernet frame is drained");
             let pass = self.active.get()
                 & Bit::from(words.peek().is_some())
                 & (!(fa | fv | fs) | (fa & ap.ready()) | (fv & vp.ready()) | (fs & sp.ready()));

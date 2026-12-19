@@ -20,7 +20,6 @@ pub use crate::ipv4_rx;
 pub use crate::ipv4_tx;
 pub use crate::ipv6_rx;
 pub use crate::ipv6_tx;
-pub use crate::ntp_client;
 pub use crate::ntp_server;
 pub use crate::ntp_types;
 pub use crate::refid;

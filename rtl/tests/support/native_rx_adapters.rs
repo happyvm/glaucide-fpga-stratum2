@@ -1,12 +1,16 @@
 // Simulation compatibility around the production native IP engines.
 // These gearboxes exist only in tests to reuse every existing byte oracle.
 use ntp_fpga::eth_rx::EthMeta;
+use ntp_fpga::arp::ArpTiming;
+use ntp_fpga::ipv4_tx::IpTxReq;
+use ntp_fpga::ipv6_tx::Ip6TxReq;
+use ntp_fpga::icmpv6::NdLearn;
 use ntp_fpga::ipv4_rx::IpMeta;
 use ntp_fpga::ipv6_rx::Ip6Meta;
 use ntp_fpga::rx_layers32::{Ipv4Rx32, Ipv6Rx32};
-use ntp_fpga::stream::FrameByte;
+use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
-use txhdl::comp::{chan, join2, DefaultClock, In, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, tie, DefaultClock, In, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 #[derive(Trace, Default)]
@@ -147,5 +151,79 @@ impl
             ),
         )
         .await;
+    }
+}
+
+
+#[derive(Trace, Default)]
+pub struct Udp4 {
+    pub metadata: ntp_fpga::udp_meta32::Meta4,
+    pub pack: Pack32<DefaultClock>,
+    pub native: ntp_fpga::udp_rx32::UdpRx32,
+    pub unpack: Unpack32<DefaultClock>,
+}
+#[lower]
+impl Unit<(Rx<IpMeta>, Rx<FrameByte>), (Tx<Meta>, Tx<FrameByte>)> for Udp4 {
+    async fn run(&mut self, (meta, data): (Rx<IpMeta>, Rx<FrameByte>), (out_meta, out): (Tx<Meta>, Tx<FrameByte>)) {
+        let (mt, mr) = chan::<Meta, DefaultClock>();
+        let (wt, wr) = chan::<FrameWord32, DefaultClock>();
+        let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+        join2(self.metadata.run(meta, mt), join2(self.pack.run(data, wt),
+            join2(self.native.run((mr, wr, tie(U::<16>::from(123u16))), (out_meta, pt)), self.unpack.run(pr, out)))).await;
+    }
+}
+
+
+#[derive(Trace, Default)]
+pub struct Udp6 {
+    pub metadata: ntp_fpga::udp_meta32::Meta6,
+    pub pack: Pack32<DefaultClock>,
+    pub native: ntp_fpga::udp_rx32::UdpRx32,
+    pub unpack: Unpack32<DefaultClock>,
+}
+#[lower]
+impl Unit<(Rx<Ip6Meta>, Rx<FrameByte>), (Tx<Meta>, Tx<FrameByte>)> for Udp6 {
+    async fn run(&mut self, (meta, data): (Rx<Ip6Meta>, Rx<FrameByte>), (out_meta, out): (Tx<Meta>, Tx<FrameByte>)) {
+        let (mt, mr) = chan::<Meta, DefaultClock>();
+        let (wt, wr) = chan::<FrameWord32, DefaultClock>();
+        let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+        join2(self.metadata.run(meta, mt), join2(self.pack.run(data, wt),
+            join2(self.native.run((mr, wr, tie(U::<16>::from(123u16))), (out_meta, pt)), self.unpack.run(pr, out)))).await;
+    }
+}
+
+
+#[derive(Trace, Default)]
+pub struct Icmp4 {
+    pub pack: Pack32<DefaultClock>,
+    pub native: ntp_fpga::icmp_echo32::IcmpEcho32,
+    pub unpack: Unpack32<DefaultClock>,
+}
+#[lower]
+impl Unit<(Rx<IpMeta>, Rx<FrameByte>), (Tx<IpTxReq>, Tx<FrameByte>)> for Icmp4 {
+    async fn run(&mut self, (meta, data): (Rx<IpMeta>, Rx<FrameByte>), (req, out): (Tx<IpTxReq>, Tx<FrameByte>)) {
+        let (wt, wr) = chan::<FrameWord32, DefaultClock>();
+        let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+        join2(self.pack.run(data, wt), join2(self.native.run((meta, wr), (req, pt)), self.unpack.run(pr, out))).await;
+    }
+}
+
+#[derive(Trace, Default)]
+pub struct Icmp6<T: ArpTiming> {
+    pub pack: Pack32<DefaultClock>,
+    pub native: ntp_fpga::icmpv6_32::Icmpv6Word32With<T>,
+    pub unpack: Unpack32<DefaultClock>,
+}
+#[lower]
+impl<T: ArpTiming> Unit<
+    (Rx<Ip6Meta>, Rx<FrameByte>, In<U<128>>, In<U<128>>, In<Bit>, In<U<48>>, Rx<U<128>>),
+    (Tx<Ip6TxReq>, Tx<FrameByte>, Tx<NdLearn>)
+> for Icmp6<T> {
+    async fn run(&mut self, (meta, data, ll, gua, gv, mac, resolve):
+        (Rx<Ip6Meta>, Rx<FrameByte>, In<U<128>>, In<U<128>>, In<Bit>, In<U<48>>, Rx<U<128>>),
+        (req, out, learn): (Tx<Ip6TxReq>, Tx<FrameByte>, Tx<NdLearn>)) {
+        let (wt, wr) = chan::<FrameWord32, DefaultClock>();
+        let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+        join2(self.pack.run(data, wt), join2(self.native.run((meta, wr, ll, gua, gv, mac, resolve), (req, pt, learn)), self.unpack.run(pr, out))).await;
     }
 }

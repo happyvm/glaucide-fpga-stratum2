@@ -8,6 +8,9 @@ use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::U;
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::FrameWord32;
 
 use txhdl::comp::Clock;
 crate::cosim::replay_combination!(crc32_step, ntp_fpga::crc32::crc32_step, (crc: U<32>, byte: U<8>) -> U<32>);
@@ -64,14 +67,17 @@ fn lcg_bytes(n: usize) -> Vec<u8> {
 /// Feeds the frames back to back to a `FrameCrc` and collects one `Crc`
 /// per frame.
 fn run(frames: &[Vec<u8>]) -> Vec<Crc> {
-    let (tx, rx) = chan::<FrameByte, DefaultClock>();
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
     let (out_tx, out) = chan::<Crc, DefaultClock>();
     let mut unit = FrameCrc::default();
     let mut sim = Running::new(crate::cosim::replay_run!(unit, rx, out_tx));
-    let mut bytes: Vec<FrameByte> = Vec::new();
+    let mut bytes: Vec<FrameWord32> = Vec::new();
     for f in frames {
-        for (i, &d) in f.iter().enumerate() {
-            bytes.push(FrameByte::new(d, i + 1 == f.len(), false));
+        let mut offset = 0;
+        while offset < f.len() {
+            let (word, next) = word_io::beat(f, offset, false);
+            bytes.push(word);
+            offset = next;
         }
     }
     let mut next = 0;

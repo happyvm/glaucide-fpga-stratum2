@@ -97,7 +97,8 @@ fn check_every_tail_bad_fcs_input_error_runts_and_timestamp_pairing() {
     let mut stamps = Vec::new();
     let mut expected_stamps = Vec::new();
     for id in 0..1600usize {
-        let n = if id < 4 { id + 1 } else { 5 + (id * 73) % 1514 };
+        // RX delivers at most 1518 bytes including FCS; MII tests cover oversized inputs.
+        let n = if id < 4 { id + 1 } else { 5 + (id * 73) % 1510 };
         let mut b: Vec<u8> = (0..n).map(|p| (p * 71 + id * 13) as u8).collect();
         let err = id % 13 == 0;
         stamps.push(U::<64>::from(id as u64 + 1));

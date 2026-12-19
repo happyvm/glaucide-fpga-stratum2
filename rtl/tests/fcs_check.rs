@@ -3,10 +3,13 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::FrameWord32;
 use crate::cosim::Running;
-use ntp_fpga::fcs_check::FcsCheck;
+use ntp_fpga::fcs32::FcsCheck32 as FcsCheck;
 use ntp_fpga::stream::{FrameByte, Ts};
-use txhdl::comp::{chan, signal, DefaultClock, Unit};
+use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::U;
 
 /// Independent bitwise CRC-32 (reflected, poly 0xEDB88320), complemented.
@@ -55,14 +58,7 @@ struct Got {
 /// Feed `input`, one byte per cycle when the unit is ready; the consumer
 /// accepts at cycle `t` when `take(t)`. Returns the output bytes.
 fn run(input: &[FrameByte], take: impl Fn(usize) -> bool) -> Vec<Got> {
-    run_pick(input, take, 0)
-}
-
-/// Same, with the formal witness input `pick` (the symbolic position `p`
-/// the proof quantifies over) held at `pick`: the in-simulation `check!`s of
-/// the delay line run for that position too.
-fn run_pick(input: &[FrameByte], take: impl Fn(usize) -> bool, pick: u16) -> Vec<Got> {
-    run_full(input, take, pick).0
+    run_full(input, take).0
 }
 
 /// Stamp of the `k`-th raw frame of a test stream.
@@ -75,19 +71,16 @@ fn stamp(k: usize) -> u64 {
 fn run_full(
     input: &[FrameByte],
     take: impl Fn(usize) -> bool,
-    pick: u16,
 ) -> (Vec<Got>, Vec<u64>) {
     let n_frames = input.iter().filter(|b| b.last.to_bool()).count();
     let (stx, srx) = chan::<Ts, DefaultClock>();
     let (sotx, sorx) = chan::<Ts, DefaultClock>();
     let mut stamps_out = Vec::new();
     let mut next_stamp = 0;
-    let (tx, rx) = chan::<FrameByte, DefaultClock>();
-    let (otx, orx) = chan::<FrameByte, DefaultClock>();
-    let (pick_out, pick_in) = signal::<U<11>, DefaultClock>();
-    pick_out.set(U::<11>::from(pick));
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+    let (otx, orx) = chan::<FrameWord32, DefaultClock>();
     let mut m = FcsCheck::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(m, (rx, pick_in, srx), (otx, sotx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(m, (rx, srx), (otx, sotx)));
     let mut next = 0;
     let mut out = Vec::new();
     for t in 0..input.len() * 4 + 30 {
@@ -99,16 +92,23 @@ fn run_full(
             stamps_out.push(s.raw() as u64);
         }
         if next < input.len() && tx.ready().to_bool() {
-            tx.send(input[next]);
-            next += 1;
+            let n = input[next..].iter().take(4).position(|b| b.last.to_bool()).map_or(4, |i| i + 1);
+            let payload: Vec<u8> = input[next..next + n].iter().map(|b| b.data.raw() as u8).collect();
+            let end = input[next + n - 1];
+            let (mut word, _) = word_io::beat(&payload, 0, end.err.to_bool());
+            word.last = end.last;
+            tx.send(word);
+            next += n;
         }
         if take(t) {
-            if let Some(b) = orx.recv() {
+            if let Some(word) = orx.recv() {
+                for b in word_io::bytes(word) {
                 out.push(Got {
                     data: b.data.raw() as u8,
                     last: b.last.to_bool(),
                     err: b.err.to_bool(),
                 });
+                }
             }
         }
         sim.cycle();
@@ -309,13 +309,13 @@ fn output_length_is_input_length_minus_four() {
     }
 }
 
-/// The symbolic-position checks hold for every position in simulation too.
+/// Check the retained-word delay at every byte position and all final masks.
 #[test]
 fn delay_line_checks_hold_for_every_position() {
-    let raw = with_fcs(&body(66));
-    for pick in 0..80u16 {
-        let out = run_pick(&bytes(&raw, false), |_| true, pick);
-        assert_eq!(data(&out), raw[..raw.len() - 4].to_vec(), "pick {pick}");
+    for n in 64..=67 {
+        let raw = with_fcs(&body(n));
+        let out = run(&bytes(&raw, false), |_| true);
+        assert_eq!(data(&out), raw[..raw.len() - 4].to_vec());
     }
 }
 
@@ -352,7 +352,7 @@ fn stamps_follow_emitted_frames_only() {
     }
     let patterns: [&dyn Fn(usize) -> bool; 3] = [&|_| true, &|t| t % 3 == 0, &|t| t % 7 < 2];
     for p in patterns {
-        let (o, st) = run_full(&input, p, 0);
+        let (o, st) = run_full(&input, p);
         assert_eq!(frames(&o).len(), expect.len(), "one frame per non-runt");
         assert_eq!(st, expect, "one stamp per emitted frame, in order");
     }

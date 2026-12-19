@@ -3,12 +3,13 @@
 // model, tx_arb source 3) and `ipv6_rx` (rules G1-G8, truncation, err,
 // chain from `eth_rx`) for task T3.1, plus the Verilog lowering.
 use crate::cosim::Running;
-use ntp_fpga::eth_rx::{EthMeta, EthRx};
+use ntp_fpga::eth_rx::EthMeta;
+use rx_adapters::Eth as EthRx;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::ipv6_rx::Ip6Meta;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
 use ntp_fpga::stream::{FrameByte, Ts};
-use ntp_fpga::tx_arb::TxArb;
+use tx_adapters::Arb as TxArb;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 

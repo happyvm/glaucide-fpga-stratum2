@@ -15,7 +15,6 @@ config,rate_secret_is_set_per_configuration,configuration constants
 config,solicited_node_takes_the_low_24_bits,configuration constants
 config,test_set_is_the_golden_model,configuration constants
 config,unicast_predicate,configuration constants
-eth_rx,spec_rows,Rust reference fixture
 eth_rx_native32,spec_rows,Rust reference fixture
 refid,ipv4_is_the_address,const reference ID evaluated during elaboration
 refid,ipv6_is_the_md5_prefix,const reference ID evaluated during elaboration
@@ -46,5 +45,4 @@ ntp_server,default_tx_latency_values,elaboration constants
 security_amplification,old_colliding_sources_now_spread,Rust reference hash distribution
 security_amplification,colliding_set_depends_on_the_secret,Rust reference hash distribution
 stream,frame_byte_roundtrip,Rust value constructor
-tx_path,bias_constant_matches_its_definition,elaboration constant
 tx_transport32,bias_constant_matches_its_definition,elaboration constant

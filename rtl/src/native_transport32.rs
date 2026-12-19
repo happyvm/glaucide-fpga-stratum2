@@ -5,7 +5,7 @@ use crate::rx_path::{
     CreditCdc, EventCdc, RxIngress, EV_COMMIT, EV_SFD, RX_STAMP_BIAS, STAMP_DEPTH,
 };
 use crate::stream::{FrameByte, Ts};
-use crate::stream32::{word_bytes, FrameWord32, Pack32, Unpack32};
+use crate::stream32::{word_bytes, word_keep_valid, FrameWord32, Pack32, Unpack32};
 use crate::tx_words32::{TxCompletion, TxWords32G};
 use txhdl::comp::{chan, join2, mux, Clock, In, Mem, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
@@ -120,10 +120,11 @@ impl<S: Clock>
                 !got | !b.err | b.last,
                 "err only together with last (stream contract 2)"
             );
-            assume!(
-                !got | (m_n < 1517) | b.last,
-                "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)"
-            );
+            let next_bytes = m_n.zext::<12>() + word_bytes(b.keep).zext::<12>();
+            assume!(!got | word_keep_valid(b.keep), "FrameWord32: keep is contiguous and nonempty");
+            assume!(!got | b.last | Bit::from(b.keep == 15u8), "FrameWord32: partial only with last");
+            assume!(!got | (Bit::from(next_bytes <= 1518u16) & (b.last | Bit::from(next_bytes < 1518u16))),
+                "a frame has at most 1518 bytes (IEEE 802.3 4.4.2.3)");
             if give.to_bool() {
                 stamps.send(self.q.read(qh.slice::<0, 4>()));
             }

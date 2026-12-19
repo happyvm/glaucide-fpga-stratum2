@@ -121,11 +121,11 @@ pub struct FrameCounter {
 }
 
 #[lower]
-impl Unit<Rx<FrameByte>, Tx<U<16>>> for FrameCounter {
-    async fn run(&mut self, bytes: Rx<FrameByte>, lens: Tx<U<16>>) {
+impl Unit<Rx<crate::stream32::FrameWord32>, Tx<U<16>>> for FrameCounter {
+    async fn run(&mut self, bytes: Rx<crate::stream32::FrameWord32>, lens: Tx<U<16>>) {
         loop {
             let b = bytes.wait().await;
-            let n = self.count + 1;
+            let n = self.count.get() + crate::stream32::word_bytes(b.keep).zext::<16>();
             if b.last.to_bool() {
                 lens.send(n);
                 self.count.set(0);

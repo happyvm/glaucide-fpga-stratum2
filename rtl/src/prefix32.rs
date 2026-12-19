@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fixed-header extraction and native word realignment. No byte serializer.
 use super::comp::{mux, Clock, DefaultClock, Reg, Rx, Tx, Unit};
-use super::stream32::{word_bytes, word_keep, FrameWord32};
+use super::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
 use txhdl::types::{Bit, U};
-use txhdl::{check, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
+use txhdl::{assume, check, cover, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
 
 /// Header is right aligned to ceil(L/4) words, including the final word's
 /// payload lanes for an unaligned header. complete/payload distinguish a
@@ -107,6 +107,13 @@ impl<const L: usize, const SUM_BITS: usize> Unit<Rx<FrameWord32>, (Tx<PrefixHead
                 !send | last | Bit::from(okeep == 15u8),
                 "FrameWord32: partial only with last"
             );
+            assume!(!have | word_keep_valid(w.keep), "FrameWord32: keep is contiguous and nonempty");
+            assume!(!have | w.last | Bit::from(w.keep == 15u8), "FrameWord32: partial only with last");
+            assume!(!have | !w.err | w.last, "FrameWord32: err only with last");
+            check!(!send_h | !self.payload.get() | self.complete.get(), "a payload descriptor requires a complete prefix");
+            check!(!send | word_keep_valid(okeep), "FrameWord32: keep is contiguous and nonempty");
+            cover!(send_h & !self.complete.get(), "a truncated prefix terminates without payload");
+            cover!(send_h & self.complete.get() & self.payload.get(), "a complete prefix precedes its payload");
             let reset = (send_h & !self.payload.get()) | (send_b & final_body) | send_t;
             with!(self <= {
                 take&hdr ? {count:total,data:data,sum:sum},

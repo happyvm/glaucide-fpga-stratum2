@@ -15,17 +15,26 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/native_rx_adapters.rs"]
+mod rx_adapters;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use crate::cosim::Running;
-use ntp_fpga::arp::{Arp, ArpEntry};
+use ntp_fpga::arp::ArpEntry;
+use ntp_fpga::arp32::ArpWord32 as Arp;
 use ntp_fpga::arp::{ArpTiming, Board, Sim};
-use ntp_fpga::eth_rx::{EthMeta, EthRx};
+use ntp_fpga::eth_rx::EthMeta;
+use rx_adapters::Eth as EthRx;
 use ntp_fpga::eth_tx::EthHdr;
-use ntp_fpga::icmpv6::{Icmpv6With, NdLearn};
-use ntp_fpga::ipv6_rx::{Ip6Meta, Ipv6Rx};
+use ntp_fpga::icmpv6::NdLearn;
+use rx_adapters::Icmp6 as Icmpv6With;
+use ntp_fpga::ipv6_rx::Ip6Meta;
+use rx_adapters::V6 as Ipv6Rx;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
 use ntp_fpga::nbr_cache::NbrCache;
 use ntp_fpga::entropy::Entropy;
-use ntp_fpga::ntp_client::NtpClient;
+use ntp_fpga::ntp_client32::NtpClient32 as NtpClient;
 use ntp_fpga::top_client::ENTROPY_SEED;
 use ntp_fpga::ntp_types::Sample;
 use ntp_fpga::stream::{FrameByte, Meta, Ts};
@@ -175,17 +184,26 @@ fn bench() -> Bench<impl Future<Output = ()>> {
             entropy_stamp_o.set(stamp_register.get());
         }
     };
-    let sim = Running::new(join2(stamp_driver, join2(
+    let (rep_word_t, rep_word_r) = chan::<FrameWord32, DefaultClock>();
+    let (p4_word_t, p4_word_r) = chan::<FrameWord32, DefaultClock>();
+    let (p6_word_t, p6_word_r) = chan::<FrameWord32, DefaultClock>();
+    let mut pack = Pack32::<DefaultClock>::default();
+    let mut unpack4 = Unpack32::<DefaultClock>::default();
+    let mut unpack6 = Unpack32::<DefaultClock>::default();
+    let sim = Running::new(async move { join2(join2(stamp_driver, join2(
         crate::cosim::replay_run!(ent, (tie(U::<64>::from(ENTROPY_SEED)), time_e, rx_stamp), rnd_o),
         crate::cosim::replay_run!(c,
             (
                 a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
-                gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_r, arp_rsp_r,
-                nd_rsp_r,
+                gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_word_r, arp_rsp_r,
+                nd_rsp_r, tie(U::<128>::from(0u8)), tie(Bit::Zero),
             ),
-            (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
+            (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
         ),
-    )));
+    )), join2(
+        crate::cosim::replay_run!(pack, rep_r, rep_word_t),
+        join2(crate::cosim::replay_run!(unpack4, p4_word_r, p4_t), crate::cosim::replay_run!(unpack6, p6_word_r, p6_t))
+    )).await });
     local_mac.set(U::<48>::from(OUR_MAC));
     local_ip4.set(U::<32>::from(LOCAL4));
     netmask.set(U::<32>::from(0xFFFF_FF00u32));
@@ -702,11 +720,11 @@ fn arp_run(resolve: Option<u32>, frames: &[(u64, u64, Vec<u8>)], look: &[u32]) -
     let (ip_o, ip) = signal::<U<32>, DefaultClock>();
     let (fl_o, fl) = signal::<Bit, DefaultClock>();
     let (mt, mr) = chan::<EthMeta, DefaultClock>();
-    let (pt, pr) = chan::<FrameByte, DefaultClock>();
+    let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let (rt, rr) = chan::<U<32>, DefaultClock>();
     let (lt, lr) = chan::<U<32>, DefaultClock>();
     let (ht, hr) = chan::<EthHdr, DefaultClock>();
-    let (ot, or) = chan::<FrameByte, DefaultClock>();
+    let (ot, or) = chan::<FrameWord32, DefaultClock>();
     let (st, sr) = chan::<ArpEntry, DefaultClock>();
     mac_o.set(U::<48>::from(OUR_MAC));
     ip_o.set(U::<32>::from(LOCAL4));
@@ -738,9 +756,10 @@ fn arp_run(resolve: Option<u32>, frames: &[(u64, u64, Vec<u8>)], look: &[u32]) -
                     bi = 1;
                 }
             } else if pt.ready().to_bool() {
-                let last = bi == p.len();
-                pt.send(FrameByte::new(p[bi - 1], last, false));
-                bi += 1;
+                let (word, next) = word_io::beat(p, bi - 1, false);
+                let last = word.last.to_bool();
+                pt.send(word);
+                bi = next + 1;
                 if last {
                     fi += 1;
                     bi = 0;

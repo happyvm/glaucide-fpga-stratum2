@@ -3,20 +3,27 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::FrameWord32;
 use crate::cosim::Running;
 use ntp_fpga::stream::{FrameByte, FrameCounter, MAX_FRAME};
 use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::U;
 
 fn run(frames: &[usize]) -> Vec<u128> {
-    let (tx, rx) = chan::<FrameByte, DefaultClock>();
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
     let (lens_tx, lens) = chan::<U<16>, DefaultClock>();
     let mut c = FrameCounter::default();
     let mut sim = Running::new(crate::cosim::replay_run!(c, rx, lens_tx));
-    let mut bytes: Vec<FrameByte> = Vec::new();
+    let mut bytes: Vec<FrameWord32> = Vec::new();
     for &n in frames {
-        for i in 0..n {
-            bytes.push(FrameByte::new(i as u8, i + 1 == n, false));
+        let data: Vec<u8> = (0..n).map(|i| i as u8).collect();
+        let mut offset = 0;
+        while offset < n {
+            let (word, next) = word_io::beat(&data, offset, false);
+            bytes.push(word);
+            offset = next;
         }
     }
     let mut next = 0;

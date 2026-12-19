@@ -258,14 +258,14 @@ documenté (`rx_path.rs`) est de ±10 ns pour le croisement d'horloge plus 40 ns
 | Constante | Fichier | Rôle | Valeur actuelle |
 |---|---|---|---|
 | `RX_STAMP_LATENCY_PS` (donne `RX_STAMP_BIAS`) | `rtl/src/rx_path.rs` | retranchée de l'horloge pour estimer l'instant du SFD sur le MII : `stamp = (time >> 32) - RX_STAMP_BIAS` | 115 ns (`2 * 40 ns + 3,5 * 10 ns`), soit 494 unités de 2^-32 s |
-| `TX_LATENCY_PS_V4`, `TX_LATENCY_PS_V6` (donnent `TX_LATENCY_V4/V6`) | `rtl/src/ntp_reply_route.rs` | constante K ajoutée au temps échantillonné pour T3 du serveur (par la route) et pour T1 du client (`CLIENT_TX_LATENCY_*`) | 1 885 000 ps (IPv4) ; IPv6 = IPv4 + 200 000 ps |
+| `TX_LATENCY_PS_V4`, `TX_LATENCY_PS_V6` (donnent `TX_LATENCY_V4/V6`) | `rtl/src/ntp_reply_route32.rs` | constante K ajoutée au temps échantillonné pour T3 du serveur (par la route) et pour T1 du client (`CLIENT_TX_LATENCY_*`) | 1 885 000 ps (IPv4) ; IPv6 = IPv4 + 200 000 ps |
 | `SERVER_ARB_ADJ` | `rtl/src/top_client.rs` | +10 ns ajoutés au K du serveur dans la carte avec client | 10 ns |
-| `TX_STAMP_BIAS_NS` | `rtl/src/tx_path.rs` | latence interne du chemin d'horodatage d'émission de `tx_path` | 60 ns |
+| `TX_STAMP_BIAS_NS` | `rtl/src/tx_words32.rs` | latence interne du chemin d'horodatage d'émission de `tx_path` | 60 ns |
 
 Remarques :
 
 - `TX_LATENCY_V4/V6` de `ntp_server.rs` sont des valeurs par défaut du banc d'unité : **la carte utilise celles de
-  `ntp_reply_route.rs`**.
+  `ntp_reply_route32.rs`**.
 - `TX_STAMP_BIAS` n'agit que sur les horodatages produits par `tx_path`, qui sont dans les deux cartes envoyés vers une
   unité d'évacuation (`Drain`) : aucun effet sur NTP aujourd'hui. Un test (`rtl/tests/tx_path.rs`) le fige à 60 ns.
 - Ces constantes sont dans le RTL : toute modification impose de régénérer le Verilog et de **refaire le

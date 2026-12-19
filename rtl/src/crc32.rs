@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Ethernet CRC-32 (IEEE 802.3), eight bits per cycle (task T1.3).
+//! Ethernet CRC-32 (IEEE 802.3), word-wide frame engine and scalar equivalence reference.
 //!
 //! Convention, the one the wire uses: the polynomial is 0xEDB88320, the
 //! reflected form of 0x04C11DB7, so every byte enters least significant
@@ -17,11 +17,11 @@
 //!   of [`RESIDUE`] is 0x2144DF1C, the value `zlib.crc32` returns on a
 //!   frame with its FCS appended.
 //!
-//! [`FrameCrc`] consumes a frame byte stream (T0.1 contract, FCS not
-//! stripped) and sends one [`Crc`] per frame when it sees the byte with
+//! [`FrameCrc`] consumes a frame word stream (T0.1 contract, FCS not
+//! stripped) and sends one [`Crc`] per frame when it sees the word with
 //! `last`: the complemented CRC of all bytes of the frame, and whether the
 //! last four bytes were a correct FCS.
-use crate::stream::FrameByte;
+use crate::stream32::FrameWord32;
 use txhdl::comp::{mux, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, Trace, Transaction as TransactionDerive, Value as ValueDerive};
@@ -67,7 +67,7 @@ pub struct Crc {
     pub residue_ok: Bit,
 }
 
-/// Running CRC over a frame byte stream, one byte per cycle.
+/// Running CRC over a native frame word stream, up to four bytes per cycle.
 #[derive(Trace)]
 pub struct FrameCrc {
     /// The register: reflected, before the final complement.
@@ -86,8 +86,8 @@ impl Default for FrameCrc {
 }
 
 #[lower]
-impl Unit<Rx<FrameByte>, Tx<Crc>> for FrameCrc {
-    async fn run(&mut self, bytes: Rx<FrameByte>, out: Tx<Crc>) {
+impl Unit<Rx<FrameWord32>, Tx<Crc>> for FrameCrc {
+    async fn run(&mut self, bytes: Rx<FrameWord32>, out: Tx<Crc>) {
         loop {
             // Right after a frame's last byte the register is back at INIT.
             // Stated before the wait, so it holds in every cycle and not only
@@ -97,7 +97,7 @@ impl Unit<Rx<FrameByte>, Tx<Crc>> for FrameCrc {
             check!(!seen | at_init, "the CRC register starts a frame at INIT");
             let b = bytes.wait().await;
             let crc = self.crc.get();
-            let next = crc32_step(crc, b.data);
+            let next = crate::fcs32::crc_word(crc, b.data, b.keep);
             let good = Bit::from(next == U::<32>::from(RESIDUE));
             cover!(b.last & good, "a frame ends with a good FCS");
             cover!(b.last & !good, "a frame ends with a bad FCS");

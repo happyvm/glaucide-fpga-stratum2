@@ -43,6 +43,8 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
 use crate::cosim::Running;
 use ntp_fpga::clocks::{ClkRx, ClkRx25, ClkRx45, ClkRxP, ClkTx, ClkTx25, ClkTx35, ClkTxP};
 use ntp_fpga::config::Test;
@@ -1194,14 +1196,14 @@ fn lowers_to_verilog() {
 /// followed by exactly its own payload, nothing is lost or interleaved.
 #[test]
 fn ip_arb_alternates_whole_packets() {
-    use ntp_fpga::ip_arb::IpArb4;
+    use ntp_fpga::ip_arb32::IpArb432 as IpArb4;
     use ntp_fpga::ipv4_tx::IpTxReq;
     let (r0_tx, r0_rx) = chan::<IpTxReq, txhdl::comp::DefaultClock>();
-    let (p0_tx, p0_rx) = chan::<FrameByte, txhdl::comp::DefaultClock>();
+    let (p0_tx, p0_rx) = chan::<ntp_fpga::stream32::FrameWord32, txhdl::comp::DefaultClock>();
     let (r1_tx, r1_rx) = chan::<IpTxReq, txhdl::comp::DefaultClock>();
-    let (p1_tx, p1_rx) = chan::<FrameByte, txhdl::comp::DefaultClock>();
+    let (p1_tx, p1_rx) = chan::<ntp_fpga::stream32::FrameWord32, txhdl::comp::DefaultClock>();
     let (q_tx, q_rx) = chan::<IpTxReq, txhdl::comp::DefaultClock>();
-    let (y_tx, y_rx) = chan::<FrameByte, txhdl::comp::DefaultClock>();
+    let (y_tx, y_rx) = chan::<ntp_fpga::stream32::FrameWord32, txhdl::comp::DefaultClock>();
     let mut arb = IpArb4::default();
     let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
     // Source s, packet k: request len = 3 + k, payload bytes 16 s + i.
@@ -1244,12 +1246,13 @@ fn ip_arb_alternates_whole_packets() {
                 }
                 Some(i) => {
                     if pt.ready().to_bool() {
-                        let last = i + 1 == bytes.len();
-                        pt.send(FrameByte::new(bytes[i], last, false));
+                        let (word, next) = word_io::beat(bytes, i, false);
+                        let last = word.last.to_bool();
+                        pt.send(word);
                         pos[s] = if last {
                             (k + 1, None)
                         } else {
-                            (k, Some(i + 1))
+                            (k, Some(next))
                         };
                     }
                 }
@@ -1263,7 +1266,7 @@ fn ip_arb_alternates_whole_packets() {
                 // Bytes belong to the oldest packet whose last byte has
                 // not come yet (its request was sent first).
                 assert!(cur < out.len(), "payload before its request");
-                out[cur].1.push(b.data.raw() as u8);
+                out[cur].1.extend(word_io::bytes(b).into_iter().map(|b| b.data.raw() as u8));
                 if b.last.to_bool() {
                     cur += 1;
                 }

@@ -5,13 +5,17 @@
 // udp6_tx -> ipv6_tx -> tx_arb source 3 -> eth_tx against `ntp6_basic.hex`
 // and the negative IPv6/UDP vectors, and the lowering to Verilog.
 use crate::cosim::Running;
-use ntp_fpga::eth_rx::{EthMeta, EthRx};
-use ntp_fpga::eth_tx::{EthHdr, EthTx};
-use ntp_fpga::ipv6_rx::{Ip6Meta, Ipv6Rx};
-use ntp_fpga::ipv6_tx::{Ip6TxReq, Ipv6Tx};
+use ntp_fpga::eth_rx::EthMeta;
+use rx_adapters::Eth as EthRx;
+use ntp_fpga::eth_tx::EthHdr;
+use tx_adapters::Eth as EthTx;
+use ntp_fpga::ipv6_rx::Ip6Meta;
+use rx_adapters::V6 as Ipv6Rx;
+use ntp_fpga::ipv6_tx::Ip6TxReq;
+use tx_adapters::Ip6 as Ipv6Tx;
 use ntp_fpga::stream::{FrameByte, Meta, Ts};
-use ntp_fpga::tx_arb::TxArb;
-use ntp_fpga::udp6_rx::Udp6Rx;
+use tx_adapters::Arb as TxArb;
+use rx_adapters::Udp6 as Udp6Rx;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};

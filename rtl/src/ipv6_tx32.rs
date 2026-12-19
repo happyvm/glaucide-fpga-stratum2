@@ -2,9 +2,9 @@
 //! Native32 transmit engine; metadata types are shared with the byte reference.
 use super::comp::{mux, Clock, DefaultClock, Reg, Rx, Tx, Unit};
 use super::eth_tx::EthHdr;
-use super::stream32::{word_bytes, word_keep, FrameWord32};
+use super::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
 use txhdl::types::{Bit, U};
-use txhdl::{lower, with, Trace};
+use txhdl::{assume, check, cover, lower, with, Trace};
 
 /// EtherType of IPv6.
 pub const ET_IPV6: u16 = 0x86DD;
@@ -102,6 +102,20 @@ impl Unit<(Rx<Ip6TxReq>, Rx<FrameWord32>), (Tx<EthHdr>, Tx<FrameWord32>)> for Ip
             let data = mux(send_h, hb, pb.data);
             let last = (send_h & h_end & bad) | (go & p_last);
             let err = (send_h & h_end & bad) | (go & p_err);
+            // The input contract comes from the word stream producer.
+            assume!(!pv | word_keep_valid(pb.keep), "FrameWord32: keep is contiguous and nonempty");
+            assume!(!pv | pb.last | Bit::from(pb.keep == 15u8), "FrameWord32: partial only with last");
+            assume!(!pv | !pb.err | pb.last, "FrameWord32: err only with last");
+            let expected_header = mux(cnt == 0u8, self.m_ha.get().slice::<32, 32>(), mux(cnt == 4u8, self.m_ha.get().slice::<0, 32>(), mux(cnt == 8u8, self.m_hs.get().slice::<96, 32>(), mux(cnt == 12u8, self.m_hs.get().slice::<64, 32>(), mux(cnt == 16u8, self.m_hs.get().slice::<32, 32>(), mux(cnt == 20u8, self.m_hs.get().slice::<0, 32>(), mux(cnt == 24u8, self.m_hd.get().slice::<96, 32>(), mux(cnt == 28u8, self.m_hd.get().slice::<64, 32>(), mux(cnt == 32u8, self.m_hd.get().slice::<32, 32>(), self.m_hd.get().slice::<0, 32>())))))))));
+            check!(!is_hdr | (Bit::from(cnt < 40u8) & Bit::from((cnt & 3u8) == 0u8)), "IPv6 header position is aligned and bounded");
+            check!(!send_h | Bit::from(hb == expected_header), "IPv6 emitted header matches the captured request image");
+            check!(!is_pay | Bit::from(n < len), "IPv6 forwarding has bytes remaining");
+            check!(!go | !p_last | p_err | (Bit::from(n + count == len) & pb.last & !pb.err), "IPv6 good final beat has exactly the declared length");
+            check!(!go | !clipped | (p_last & p_err), "IPv6 overlong input is explicitly aborted");
+            check!(!err | last, "FrameWord32: err only with last");
+            cover!(go & p_last & !p_err, "IPv6 packet is transmitted complete");
+            cover!(go & p_last & p_err, "IPv6 payload length or error aborts a packet");
+            cover!(is_drain & pv & pb.last, "IPv6 drains a rejected packet before continuing");
             if (send_h | go).to_bool() {
                 let keep = mux(
                     send_h,

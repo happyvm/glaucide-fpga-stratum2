@@ -4,9 +4,9 @@ use super::comp::{mux, Clock, DefaultClock, Reg, Rx, Tx, Unit};
 use super::crc32::{INIT, RESIDUE};
 use super::crc32_parallel::{crc1, crc2, crc3, crc4};
 use super::stream::Ts;
-use super::stream32::{word_bytes, word_keep, FrameWord32};
+use super::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
 use txhdl::types::{Bit, U};
-use txhdl::{cover, lower, with, Trace};
+use txhdl::{assume, check, cover, lower, with, Trace};
 
 #[lower]
 pub fn crc_word(crc: U<32>, data: U<32>, keep: U<4>) -> U<32> {
@@ -55,6 +55,9 @@ pub struct FcsCheck32 {
     pub crc: Reg<U<32>>,
     pub ts: Reg<Ts>,
     pub first_out: Reg<Bit>,
+    pub m_raw_bytes: Reg<U<12>>,
+    pub m_out_bytes: Reg<U<12>>,
+    pub m_previous: Reg<U<32>>,
 }
 #[lower]
 impl Unit<(Rx<FrameWord32>, Rx<Ts>), (Tx<FrameWord32>, Tx<Ts>)> for FcsCheck32 {
@@ -71,6 +74,18 @@ impl Unit<(Rx<FrameWord32>, Rx<Ts>), (Tx<FrameWord32>, Tx<Ts>)> for FcsCheck32 {
             let take = Bit::from(inp.peek().is_some())
                 & (held | Bit::from(stamps.peek().is_some()))
                 & (!held | (out.ready() & (!first | ots.ready())));
+            let count = word_bytes(w.keep).zext::<12>();
+            let raw_count = self.m_raw_bytes.get();
+            let out_count = self.m_out_bytes.get();
+            assume!(!take | word_keep_valid(w.keep), "FrameWord32: keep is contiguous and nonempty");
+            assume!(!take | w.last | Bit::from(w.keep == 15u8), "FrameWord32: partial only with last");
+            assume!(!take | !w.err | w.last, "FrameWord32: err only with last");
+            assume!(!take | Bit::from(raw_count + count <= 1518u16), "a frame has at most 1518 bytes (stream contract 3)");
+            check!(!held | Bit::from(self.data.get() == self.m_previous.get()), "FCS output is the previously accepted raw word");
+            check!(!held | Bit::from(raw_count == out_count + 4u8), "FCS removes exactly one retained word from the raw frame");
+            check!(!held | (first == Bit::from(out_count == 0u8)), "FCS timestamps are paired with the first output beat");
+            cover!(take & held & w.last, "FCS emits a frame with its checksum removed");
+            cover!(take & !held & w.last, "a raw runt consumes no output frame or stamp");
             let _ = inp.recv_if(take);
             let ts = stamps.recv_if(take & !held).unwrap_or_default();
             let next = crc_word(
@@ -91,6 +106,9 @@ impl Unit<(Rx<FrameWord32>, Rx<Ts>), (Tx<FrameWord32>, Tx<Ts>)> for FcsCheck32 {
             }
             with!(self <= {
                 take ? {held: !w.last,data:w.data,crc:next,first_out: !held},
+                take ? {m_previous:w.data,m_raw_bytes:raw_count+count},
+                take&held ? m_out_bytes:out_count + mux(w.last,count,U::<12>::from(4u8)),
+                take&w.last ? {m_raw_bytes:U::<12>::from(0u8),m_out_bytes:U::<12>::from(0u8)},
                 take& !held ? ts:ts,
             });
         }
@@ -178,6 +196,12 @@ impl Unit<Rx<FrameWord32>, Tx<FrameWord32>> for FcsAppend32 {
                     err: abort | ((fcs | tail1) & self.error.get()),
                 });
             }
+            assume!(!take | word_keep_valid(w.keep), "FrameWord32: keep is contiguous and nonempty");
+            assume!(!take | w.last | Bit::from(w.keep == 15u8), "FrameWord32: partial only with last");
+            assume!(!take | !w.err | w.last, "FrameWord32: err only with last");
+            check!(!(fcs | tail1) | Bit::from(count >= 60u8), "a complete Ethernet frame is padded to the minimum body length");
+            check!(!tail0 | Bit::from(self.n.get() >= 1u8), "partial final data carries at least one valid byte");
+            check!(!tail1 | Bit::from(self.n.get() <= 4u8), "remaining FCS bytes fit in a word");
             let pad_next = crc_word(self.crc.get(), U::<32>::from(0u8), U::<4>::from(15u8));
             cover!(
                 (fcs | tail1) & Bit::from(count >= 64u8),

@@ -1,4 +1,4 @@
-"""Reference model of rtl/src/ntp_client.rs (task T4.2), standard library only.
+"""Reference model of rtl/src/ntp_client32.rs (task T4.2), standard library only.
 
 The executable form of the module header of ntp_client.rs:
 

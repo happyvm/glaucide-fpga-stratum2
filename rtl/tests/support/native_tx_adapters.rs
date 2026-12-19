@@ -237,3 +237,33 @@ impl
         .await;
     }
 }
+
+
+#[derive(Trace, Default)]
+pub struct Arb {
+    pub p0: Pack32<DefaultClock>,
+    pub p1: Pack32<DefaultClock>,
+    pub p2: Pack32<DefaultClock>,
+    pub p3: Pack32<DefaultClock>,
+    pub native: ntp_fpga::tx_arb32::TxArb32,
+    pub unpack: Unpack32<DefaultClock>,
+}
+#[lower]
+impl Unit<
+    (Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>),
+    (Tx<EthHdr>, Tx<FrameByte>)
+> for Arb {
+    async fn run(&mut self, (h0, p0, h1, p1, h2, p2, h3, p3):
+        (Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>),
+        (header, bytes): (Tx<EthHdr>, Tx<FrameByte>)) {
+        let (w0t, w0r) = chan::<FrameWord32, DefaultClock>();
+        let (w1t, w1r) = chan::<FrameWord32, DefaultClock>();
+        let (w2t, w2r) = chan::<FrameWord32, DefaultClock>();
+        let (w3t, w3r) = chan::<FrameWord32, DefaultClock>();
+        let (ot, or) = chan::<FrameWord32, DefaultClock>();
+        join2(join2(self.p0.run(p0, w0t), self.p1.run(p1, w1t)),
+            join2(join2(self.p2.run(p2, w2t), self.p3.run(p3, w3t)),
+                join2(self.native.run((h0, w0r, h1, w1r, h2, w2r, h3, w3r), (header, ot)), self.unpack.run(or, bytes))))
+            .await;
+    }
+}

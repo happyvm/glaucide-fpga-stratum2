@@ -8,7 +8,7 @@ use super::ipv6_rx::Ip6Meta;
 use super::prefix32::PrefixHead32;
 use super::stream32::{word_bytes, word_keep, FrameWord32};
 use txhdl::types::{Bit, U};
-use txhdl::{check, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
+use txhdl::{check, cover, lower, with, Trace, Transaction as TransactionDerive, Value as ValueDerive};
 
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct IpDesc32 {
@@ -261,11 +261,12 @@ impl<const V6: bool>
             );
             let okeep = mux(held, self.keep.get(), keep);
             let olast = held | end;
+            let oerr = olast & (w.err | (!held & w.last & Bit::from(count < left)));
             let ob = FrameWord32 {
                 data: mux(held, self.data.get(), w.data),
                 keep: okeep,
                 last: olast,
-                err: olast & (w.err | (!held & w.last & Bit::from(count < left))),
+                err: oerr,
             };
             if (take & emit & fi).to_bool() {
                 iw.send(ob);
@@ -289,6 +290,16 @@ impl<const V6: bool>
                 !(take & emit) | olast | Bit::from(okeep == 15u8),
                 "FrameWord32: partial only with last"
             );
+            check!(!(to_i & to_u), "one IP packet can be admitted to only one protocol");
+            check!(!fwd | self.active.get(), "IP payload is forwarded only inside an admitted packet");
+            check!(!(fi & fu), "IP payload stays on one protocol channel");
+            check!(!(take_h & !v6 & (to_i | to_u)) | (valid4 & csum_ok(header_sum)), "IPv4 admission requires the complete valid header checksum");
+            check!(!(take_h & v6 & to_u) | (own & usrc & Bit::from(proto == 17u8)), "IPv6 UDP admission requires local destination and unicast source");
+            check!(!(take_h & v6 & to_i) | ((own | solicited) & Bit::from(proto == 58u8)), "IPv6 ICMP admission permits only local or solicited-node traffic");
+            check!(!(take & emit) | !oerr | olast, "FrameWord32: err only with last");
+            cover!(take_h & to_i, "an IP packet is admitted to ICMP");
+            cover!(take_h & to_u, "an IP packet is admitted to UDP");
+            cover!(take_h & !(to_i | to_u), "an invalid or unsupported IP packet is discarded");
             with!(self <= {
                 take_opt ? {opt_count:next_opt_count,opt_sum:opt_sum,opt_state:next_opt_state,
                     opt_done:last_opt,opt_ended_frame:w.last},

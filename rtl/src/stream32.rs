@@ -3,7 +3,7 @@
 //! keep[3:0] corresponds to data's four bytes in the same order. Non-final
 //! beats have keep=1111; a final beat has 1000,1100,1110 or1111. Frames never
 //! share a beat. err is meaningful only on last. Width converters belong
-//! at the PHY boundary and in compatibility paths for the byte-wide cores.
+//! at the PHY boundary.
 use crate::stream::FrameByte;
 use txhdl::comp::{mux, Clock, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};

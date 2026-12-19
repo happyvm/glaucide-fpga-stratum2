@@ -24,6 +24,10 @@ Validé : `formal_smoke` donne `successful proof by k-induction (PASS)`, et une 
 
 Pour qu'une unité soit prouvable, il faut la déclarer dans `rtl/src/bin/formal_gen.rs`.
 
+Les clés de génération historiques (par exemple `eth_rx`, `udp4_tx`, `ntp_server`) désignent maintenant les moteurs natifs 32 bits. Les octets restent aux interfaces physiques MII et aux convertisseurs de flux. Les propriétés portant sur la longueur et le contenu du paquet tiennent compte de `keep` sur le dernier mot. Le script accepte `FORMAL_SOLVER=bitwuzla` et le mode `pdr` avec ABC. Le banc `tx_path` modélise le reset commun aux deux domaines via `tools/formal/tx_path_reset.vh`.
+
+Un PASS en mode `bmc` valide uniquement les cycles explorés. Le [rapport de migration](reports/word-formal-migration/README.md) distingue cette vérification d'une preuve non bornée.
+
 ## Décision : où écrire les propriétés
 
 **Les propriétés s'écrivent en Rust (`check!`/`assume!`/`cover!` dans l'unité) et se prouvent sur le Verilog généré.** Jamais à la main dans le Verilog ou le VHDL : ces fichiers sont regénérés et les modifications seraient perdues.

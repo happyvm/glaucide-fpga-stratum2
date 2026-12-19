@@ -7,7 +7,7 @@ use super::ipv4_rx::IpMeta;
 use super::ipv4_tx::IpTxReq;
 use super::stream32::FrameWord32;
 use txhdl::types::{Bit, U};
-use txhdl::{check, lower, with, Trace};
+use txhdl::{check, cover, lower, with, Trace};
 
 #[derive(Trace, Default)]
 pub struct IcmpEcho32 {
@@ -64,6 +64,11 @@ impl Unit<(Rx<IpMeta>, Rx<FrameWord32>), (Tx<IpTxReq>, Tx<FrameWord32>)> for Icm
                 !take | !start | req.ready(),
                 "echo descriptor is accepted with its first word"
             );
+            check!(!self.reply.get() | self.active.get(), "echo forwarding belongs to an active request");
+            check!(!(take & first & reply) | valid, "only supported echo request headers generate replies");
+            cover!(take & start, "an IPv4 echo request produces a reply descriptor");
+            cover!(take & first & !valid, "a non-echo or truncated ICMP request is ignored");
+            cover!(take & reply & word.last & !csum_ok(sum), "bad echo checksum aborts the reply");
             with!(self <= {
                 take ? { active: !word.last, reply: reply & !word.last, sum: sum },
             });

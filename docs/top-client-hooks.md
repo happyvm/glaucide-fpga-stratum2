@@ -30,7 +30,7 @@ Les détails et limitations ci-dessous documentent la première intégration du 
 | sorties `cli` des démux | `cmerge` (`MetaArb`, sources 0 = v4, 1 = v6) → `client.meta`, `.rep` | `Meta`, `FrameWord32` |
 | `route` (réponses serveur) | `uarb4` / `uarb6` source 0 | `UdpTxReq` / `Udp6TxReq`, `FrameWord32` |
 | `client.req4/pay4`, `.req6/pay6` | `uarb4` / `uarb6` source 1 | idem |
-| `uarb4` / `uarb6` (`UdpArb4`/`UdpArb6`, `rtl/src/udp_arb.rs`) | `udp4_tx` / `udp6_tx` | idem |
+| `uarb4` / `uarb6` (`UdpArb432`/`UdpArb632`, `rtl/src/udp_arb32.rs`) | `udp4_tx` / `udp6_tx` | idem |
 | `client.arp_lookup`, `.arp_resolve` | `arp.lookup`, `.resolve` | `U<32>` |
 | `arp.lookup_rsp` | `client.arp_rsp` | `ArpEntry` |
 | `client.nd_lookup` / `nbr.rsp` | `nbr.lookup` / `client.nd_rsp` (`NbrCache`, `flush` = 0) | `U<128>` / `ArpEntry` |
@@ -39,7 +39,7 @@ Les détails et limitations ci-dessous documentent la première intégration du 
 | `client.samples`, `.miss` | `sync.samples`, `.miss` (`ClientSync`) | `Sample`, `U<2>` |
 | configuration | tous les fils du client (`up0..3`, adresses, masque, passerelles, `poll_log2`, `precision`) | fils |
 | `clock.time` | client (`time`) | fil |
-| constantes | `client.tx_latency4/6` = `TX_LATENCY_V4/V6` de `ntp_reply_route.rs` | fils |
+| constantes | `client.tx_latency4/6` = `TX_LATENCY_V4/V6` de `ntp_reply_route32.rs` | fils |
 | `route.tx_latency` + 10 ns (`lat`, `LatAdj`) | `server.tx_latency` | fil |
 
 Chaque liaison entre deux unités est un `chan()` registré ; `tx_arb` source 3 et `tx_path.stamps` restent

@@ -72,7 +72,7 @@ impl Unit<(In<U<64>>, In<U<64>>), Out<U<64>>> for LatAdj {
             out.set(
                 inp.get()
                     + U::<64>::new(
-                        crate::ntp_reply_route::ps_to_ntp(super::CLOCK_PERIOD_PS) as u128
+                        crate::ntp_reply_route32::ps_to_ntp(super::CLOCK_PERIOD_PS) as u128
                     )
                     + extra.get(),
             );

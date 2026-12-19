@@ -11,7 +11,7 @@ mod cosim;
 use crate::cosim::Running;
 use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::config::{Board, BoardFrance, ConfigSet};
-use ntp_fpga::ntp_client::{NtpClient, DEADLINE_S, RES_TRIES};
+use ntp_fpga::ntp_client32::{NtpClient32 as NtpClient, DEADLINE_S, RES_TRIES};
 use ntp_fpga::ntp_client32::NtpClient32Of;
 use ntp_fpga::ntp_types::{Sample, PHI_Q32};
 use ntp_fpga::stream::{FrameByte, Meta};
@@ -130,7 +130,7 @@ struct Bench<F: Future<Output = ()>> {
     rsp6: VecDeque<ArpEntry>,
     lookups: Vec<(bool, u128, usize)>,
     resolves: Vec<(bool, u128, usize)>,
-    open: Option<ReqOut>,
+    open: [VecDeque<ReqOut>; 2],
     reqs: Vec<ReqOut>,
     samples_got: Vec<(Sample, usize)>,
     misses: Vec<(u8, usize)>,
@@ -152,18 +152,14 @@ fn rnd_of(t: usize) -> u64 {
 }
 
 fn bench() -> Bench<impl Future<Output = ()>> {
-    bench_with_width::<false>()
+    bench_profile::<false>()
 }
 
-fn bench_with_width<const WIDE: bool>() -> Bench<impl Future<Output = ()>> {
-    bench_profile::<WIDE, false>()
+fn bench_profile<const TAGGED: bool>() -> Bench<impl Future<Output = ()>> {
+    bench_config::<TAGGED, Board>()
 }
 
-fn bench_profile<const WIDE: bool, const TAGGED: bool>() -> Bench<impl Future<Output = ()>> {
-    bench_config::<WIDE, TAGGED, Board>()
-}
-
-fn bench_config<const WIDE: bool, const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output = ()>> {
+fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output = ()>> {
     let (tx_stamp, tx_stamp_i) = signal::<U<128>, DefaultClock>();
     let (stamp_present, stamp_present_i) = signal::<Bit, DefaultClock>();
     let mut up = vec![];
@@ -209,46 +205,34 @@ fn bench_config<const WIDE: bool, const TAGGED: bool, C: ConfigSet>() -> Bench<i
     let (a1, v1, e1) = it.next().unwrap();
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
-    let native = WIDE.then(NtpClient32Of::<TAGGED, C>::default);
-    let stamp_wait = native.as_ref().map(|client| client.stamp_wait.clone());
+    let mut client = NtpClient32Of::<TAGGED, C>::default();
+    let stamp_wait = Some(client.stamp_wait.clone());
     let sim = Running::new(async move {
-        if let Some(mut client) = native {
-            // Share the byte-level scoreboard while the DUT receives and
-            // emits native words, including the final keep and err bits.
-            let (rep_word_t, rep_word_r) = chan::<FrameWord32, DefaultClock>();
-            let (p4_word_t, p4_word_r) = chan::<FrameWord32, DefaultClock>();
-            let (p6_word_t, p6_word_r) = chan::<FrameWord32, DefaultClock>();
-            let mut input = Pack32::<DefaultClock>::default();
-            let mut output4 = Unpack32::<DefaultClock>::default();
-            let mut output6 = Unpack32::<DefaultClock>::default();
-            join2(
-                crate::cosim::replay_run!(client,
-                    (
-                        a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
-                        ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
-                        meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
-                        tx_stamp_i, stamp_present_i,
-                    ),
-                    (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
-                ),
-                join2(
-                    crate::cosim::replay_run!(input, rep_r, rep_word_t),
-                    join2(crate::cosim::replay_run!(output4, p4_word_r, p4_t), crate::cosim::replay_run!(output6, p6_word_r, p6_t)),
-                ),
-            )
-            .await;
-        } else {
-            let mut client = NtpClient::default();
+        // Share the byte-level scoreboard while the DUT receives and
+        // emits native words, including the final keep and err bits.
+        let (rep_word_t, rep_word_r) = chan::<FrameWord32, DefaultClock>();
+        let (p4_word_t, p4_word_r) = chan::<FrameWord32, DefaultClock>();
+        let (p6_word_t, p6_word_r) = chan::<FrameWord32, DefaultClock>();
+        let mut input = Pack32::<DefaultClock>::default();
+        let mut output4 = Unpack32::<DefaultClock>::default();
+        let mut output6 = Unpack32::<DefaultClock>::default();
+        join2(
             crate::cosim::replay_run!(client,
-                    (
-                        a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
-                        ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
-                        meta_r, rep_r, arp_rsp_r, nd_rsp_r,
-                    ),
-                    (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
-                )
-                .await;
-        }
+                (
+                    a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
+                    ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
+                    meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
+                    tx_stamp_i, stamp_present_i,
+                ),
+                (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
+            ),
+            join2(
+                crate::cosim::replay_run!(input, rep_r, rep_word_t),
+                join2(crate::cosim::replay_run!(output4, p4_word_r, p4_t), crate::cosim::replay_run!(output6, p6_word_r, p6_t)),
+            ),
+        )
+        .await;
+
     });
     local_mac.set(U::<48>::from(0x0200_0000_0001u64));
     let b = Bench {
@@ -296,7 +280,7 @@ fn bench_config<const WIDE: bool, const TAGGED: bool, C: ConfigSet>() -> Bench<i
         rsp6: VecDeque::new(),
         lookups: vec![],
         resolves: vec![],
-        open: None,
+        open: Default::default(),
         reqs: vec![],
         samples_got: vec![],
         misses: vec![],
@@ -386,8 +370,7 @@ impl<F: Future<Output = ()>> Bench<F> {
             }
         }
         if let Some(q) = self.req4.recv() {
-            assert!(self.open.is_none(), "request while a payload is open");
-            self.open = Some(ReqOut {
+            self.open[0].push_back(ReqOut {
                 v6: false,
                 dst_mac: q.dst_mac.raw() as u64,
                 dst_ip: q.dst_ip.raw(),
@@ -402,8 +385,7 @@ impl<F: Future<Output = ()>> Bench<F> {
             });
         }
         if let Some(q) = self.req6.recv() {
-            assert!(self.open.is_none(), "request while a payload is open");
-            self.open = Some(ReqOut {
+            self.open[1].push_back(ReqOut {
                 v6: true,
                 dst_mac: q.dst_mac.raw() as u64,
                 dst_ip: q.dst_ip.raw(),
@@ -421,7 +403,7 @@ impl<F: Future<Output = ()>> Bench<F> {
             for v6 in [false, true] {
                 let ch = if v6 { &self.pay6 } else { &self.pay4 };
                 if let Some(b) = ch.recv() {
-                    let o = self.open.as_mut().expect("payload byte before its request");
+                    let o = self.open[v6 as usize].front_mut().expect("payload byte before its request");
                     assert_eq!(o.v6, v6, "payload on the other family");
                     assert!(!b.err.to_bool(), "err in a request");
                     if o.bytes.len() == 40 {
@@ -432,7 +414,7 @@ impl<F: Future<Output = ()>> Bench<F> {
                     let last = b.last.to_bool();
                     assert_eq!(last, o.bytes.len() == 48, "last on byte 47 only");
                     if last {
-                        self.reqs.push(self.open.take().unwrap());
+                        self.reqs.push(self.open[v6 as usize].pop_front().unwrap());
                     }
                 }
             }
@@ -685,20 +667,20 @@ fn vector_lines() -> Vec<String> {
 /// the expected Sample, the expected miss, or nothing.
 #[test]
 fn vectors_replay() {
-    replay_client_vectors::<false, false>();
+    replay_client_vectors::<false>();
 }
 
 #[test]
 fn native_vectors_replay() {
-    replay_client_vectors::<true, false>();
+    replay_client_vectors::<false>();
 }
 
 #[test]
 fn confirmed_tx_vectors_replay() {
-    replay_client_vectors::<true, true>();
+    replay_client_vectors::<true>();
 }
 
-fn replay_client_vectors<const WIDE: bool, const TAGGED: bool>() {
+fn replay_client_vectors<const TAGGED: bool>() {
     let mut n_s = 0;
     let mut n_r = 0;
     for line in vector_lines() {
@@ -719,7 +701,7 @@ fn replay_client_vectors<const WIDE: bool, const TAGGED: bool>() {
         let err = num(f[9]) == 1;
         let t4 = num(f[10]) as u64;
         let pay = hex(f[11]);
-        let mut b = bench_profile::<WIDE, TAGGED>();
+        let mut b = bench_profile::<TAGGED>();
         b.slot(slot, addr, v6, true);
         b.prec.set(U::<8>::from(our));
         b.rnd.set(U::<64>::from(rnd));
@@ -777,7 +759,7 @@ fn replay_client_vectors<const WIDE: bool, const TAGGED: bool>() {
 
 /// The request bytes against `build_request` (the `request` lines), and the
 /// request's addressing for both families.
-fn check_request_bytes<const WIDE: bool>() {
+fn check_request_bytes() {
     let mut n = 0;
     for line in vector_lines() {
         let Some(rest) = line.strip_prefix("request ") else {
@@ -792,7 +774,7 @@ fn check_request_bytes<const WIDE: bool>() {
             num(f[3]) as u64,
         );
         for v6 in [false, true] {
-            let mut b = bench_with_width::<WIDE>();
+            let mut b = bench();
             if v6 {
                 b.slot(2, PEER6, true, true);
             } else {
@@ -823,12 +805,12 @@ fn check_request_bytes<const WIDE: bool>() {
 
 #[test]
 fn request_bytes() {
-    check_request_bytes::<false>();
+    check_request_bytes();
 }
 
 #[test]
 fn native_request_bytes() {
-    check_request_bytes::<true>();
+    check_request_bytes();
 }
 
 /// T1 = (time >> 32) + tx_latency of the cycle before byte 40 is sent:
@@ -846,12 +828,12 @@ fn t1_sampling_cycle() {
         let base = b.ntp();
         // hold the payload channel for `hold` cycles once the request is out
         for _ in 0..300 {
-            if b.open.is_some() {
+            if b.open.iter().any(|q| !q.is_empty()) {
                 break;
             }
             b.cycle();
         }
-        assert!(b.open.is_some());
+        assert!(b.open.iter().any(|q| !q.is_empty()));
         b.hold_pay = true;
         b.run(hold);
         b.hold_pay = false;
@@ -865,7 +847,7 @@ fn t1_sampling_cycle() {
     assert!(deltas.iter().all(|&d| d == deltas[0]), "{deltas:?}");
     // byte 40 is written into the channel in cycle S and read by the bench
     // in S + 1; t1p was loaded at the end of S - 1 from the time of S - 1.
-    assert_eq!(deltas[0], 2, "{deltas:?}");
+    assert_eq!(deltas[0], 10, "native word-to-byte observation delay: {deltas:?}");
 }
 
 /// Era wrap of T1 itself: (time >> 32) + latency crosses 2^64.
@@ -990,7 +972,7 @@ fn poll_interval_clamped() {
 fn native_regular_poll_decodes_all_exponents_at_the_exact_tick() {
     let tick = SEC / 64;
     for poll in (3u8..=18).chain([0, 255]) {
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         let v6 = poll % 2 != 0;
         b.poll.set(U::from(poll));
         b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
@@ -1016,12 +998,12 @@ fn native_regular_poll_decodes_all_exponents_at_the_exact_tick() {
 
 // ------------------------------------------------------------ addressing
 
-fn first_request<const WIDE: bool>(
+fn first_request(
     slot_addr: u128,
     v6: bool,
     gua_valid: bool,
 ) -> (Vec<(bool, u128, usize)>, ReqOut) {
-    let mut b = bench_with_width::<WIDE>();
+    let mut b = bench();
     b.gua_valid.set(Bit::from_bool(gua_valid));
     b.slot(3, slot_addr, v6, true);
     b.wait_reqs(1);
@@ -1030,7 +1012,7 @@ fn first_request<const WIDE: bool>(
 
 #[test]
 fn next_hop_ipv4() {
-    let (l, q) = first_request::<false>(PEER4 as u128, false, true);
+    let (l, q) = first_request(PEER4 as u128, false, true);
     assert_eq!(
         l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
         vec![(false, PEER4 as u128)]
@@ -1039,7 +1021,7 @@ fn next_hop_ipv4() {
         (q.dst_ip, q.dst_mac),
         (PEER4 as u128, mac_of(PEER4 as u128))
     );
-    let (l, q) = first_request::<false>(PEER4_OFF as u128, false, true);
+    let (l, q) = first_request(PEER4_OFF as u128, false, true);
     assert_eq!(
         l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
         vec![(false, GW4 as u128)]
@@ -1050,7 +1032,7 @@ fn next_hop_ipv4() {
     );
 }
 
-fn check_next_hop_ipv6<const WIDE: bool>() {
+fn check_next_hop_ipv6() {
     let same64 = (GUA & (u128::MAX << 64)) | u64::MAX as u128;
     let adjacent64 = GUA ^ (1u128 << 64);
     let ll_last = 0xfebf_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
@@ -1068,7 +1050,7 @@ fn check_next_hop_ipv6<const WIDE: bool>() {
         (PEER6_OFF, true, GW6, GUA),
     ];
     for (peer, gv, nh, src) in cases {
-        let (l, q) = first_request::<WIDE>(peer, true, gv);
+        let (l, q) = first_request(peer, true, gv);
         assert_eq!(
             l.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(),
             vec![(true, nh)]
@@ -1082,18 +1064,18 @@ fn check_next_hop_ipv6<const WIDE: bool>() {
 
 #[test]
 fn next_hop_ipv6() {
-    check_next_hop_ipv6::<false>();
+    check_next_hop_ipv6();
 }
 
 #[test]
 fn native_next_hop_ipv6() {
-    check_next_hop_ipv6::<true>();
+    check_next_hop_ipv6();
 }
 
 #[test]
 fn native_ipv6_routed_poll_resolves_gateway_but_checks_remote_source() {
     let gateway_mac = 0x0200_0000_0042;
-    let mut b = bench_with_width::<true>();
+    let mut b = bench();
     b.all_found = false;
     b.tab6.insert(PEER6_OFF, mac_of(PEER6_OFF));
     b.slot(0, PEER6_OFF, true, true);
@@ -1159,7 +1141,7 @@ fn lookup_miss_resolve_hit() {
 #[test]
 fn tagged_startup_bounds_resolution_and_counts_the_first_real_poll() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         b.all_found = false;
         b.slot(0, peer, v6, true);
         b.run(300);
@@ -1251,23 +1233,17 @@ fn deadline_miss_once() {
 // ------------------------------------------------------------ bad replies
 
 fn one_request(v6: bool) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
-    one_request_with_width::<false>(v6)
-}
-
-fn one_request_with_width<const WIDE: bool>(
-    v6: bool,
-) -> (Bench<impl Future<Output = ()>>, ReqOut, u128) {
     let peer = if v6 { PEER6 } else { PEER4 as u128 };
-    let mut b = bench_with_width::<WIDE>();
+    let mut b = bench();
     b.slot(0, peer, v6, true);
     b.until_reqs(1, 300);
     let q = b.reqs[0].clone();
     (b, q, peer)
 }
 
-fn check_invalid_replies<const WIDE: bool>() {
+fn check_invalid_replies() {
     for v6 in [false, true] {
-        let (mut b, q, peer) = one_request_with_width::<WIDE>(v6);
+        let (mut b, q, peer) = one_request(v6);
         let t1 = q.t1();
         let g = good_reply(&q, peer, 0);
         let mut bad = vec![];
@@ -1313,12 +1289,12 @@ fn check_invalid_replies<const WIDE: bool>() {
 
 #[test]
 fn spoofed_replies_dropped() {
-    check_invalid_replies::<false>();
+    check_invalid_replies();
 }
 
 #[test]
 fn native_spoofed_replies_dropped() {
-    check_invalid_replies::<true>();
+    check_invalid_replies();
 }
 
 /// Authentic but unusable replies (KoD, stratum 16, leap 3): no sample, one
@@ -1340,12 +1316,12 @@ fn unusable_replies_are_misses() {
     }
 }
 
-fn classify_leap_and_stratum<const WIDE: bool>() {
+fn classify_leap_and_stratum() {
     for v6 in [false, true] {
         for version in [3, 4] {
             for leap in 0..=3 {
                 for stratum in [0, 1, 2, 14, 15, 16, 17, u8::MAX] {
-                    let (mut b, poll, peer) = one_request_with_width::<WIDE>(v6);
+                    let (mut b, poll, peer) = one_request(v6);
                     let mut reply = good_reply(&poll, peer, SEC / 3);
                     reply.pay[0] = (leap << 6) | (version << 3) | 4;
                     reply.pay[1] = stratum;
@@ -1367,19 +1343,19 @@ fn classify_leap_and_stratum<const WIDE: bool>() {
 
 #[test]
 fn v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
-    classify_leap_and_stratum::<false>();
+    classify_leap_and_stratum();
 }
 
 #[test]
 fn native_v3_and_v4_classify_authentic_leap_and_stratum_boundaries() {
-    classify_leap_and_stratum::<true>();
+    classify_leap_and_stratum();
 }
 
 #[test]
 fn confirmed_client_classifies_every_first_octet_before_applying_a_kiss() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for first in 0..=u8::MAX {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
             let q = b.reqs[0].clone();
@@ -1405,7 +1381,7 @@ fn nonzero_stratum_never_applies_a_kiss_code_to_the_scheduler() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for code in [b"RATE", b"DENY", b"RSTR"] {
             for (stratum, leap) in [(1, 0), (15, 2), (1, 3), (16, 3), (255, 0)] {
-                let mut b = bench_profile::<true, true>();
+                let mut b = bench_profile::<true>();
                 b.slot(0, peer, v6, true);
                 b.until_reqs(1, 300);
                 let q = b.reqs[0].clone();
@@ -1428,9 +1404,9 @@ fn nonzero_stratum_never_applies_a_kiss_code_to_the_scheduler() {
     }
 }
 
-fn check_precision_and_root_fields<const WIDE: bool>() {
+fn check_precision_and_root_fields() {
     for peer_precision in 0..=u8::MAX {
-        let (mut b, poll, peer) = one_request_with_width::<WIDE>(peer_precision % 2 != 0);
+        let (mut b, poll, peer) = one_request(peer_precision % 2 != 0);
         let local_precision = peer_precision.wrapping_mul(73).wrapping_add(29);
         b.prec.set(U::from(local_precision));
         let mut reply = good_reply(&poll, peer, 0);
@@ -1449,18 +1425,18 @@ fn check_precision_and_root_fields<const WIDE: bool>() {
 
 #[test]
 fn precision_and_root_fields_keep_their_full_wire_ranges() {
-    check_precision_and_root_fields::<false>();
+    check_precision_and_root_fields();
 }
 
 #[test]
 fn native_precision_and_root_fields_keep_their_full_wire_ranges() {
-    check_precision_and_root_fields::<true>();
+    check_precision_and_root_fields();
 }
 
-fn check_extension_tails<const WIDE: bool>() {
+fn check_extension_tails() {
     for v6 in [false, true] {
         for extra in [0, 1, 2, 3, 4, 5, 6, 7, 127, 1404] {
-            let (mut b, poll, peer) = one_request_with_width::<WIDE>(v6);
+            let (mut b, poll, peer) = one_request(v6);
             let mut good = good_reply(&poll, peer, SEC / 8);
             good.pay[0] = 0x5c; // LI=1, VN=3, mode=4
             good.pay.extend(std::iter::repeat_n(0xbc, extra));
@@ -1469,7 +1445,7 @@ fn check_extension_tails<const WIDE: bool>() {
             b.feed(corrupt);
             assert!(b.misses.is_empty() && b.samples_got.is_empty());
             b.feed(good.clone());
-            if WIDE && extra != 0 {
+            if extra != 0 {
                 assert!(b.misses.is_empty() && b.samples_got.is_empty());
                 good.pay.truncate(48);
                 b.feed(good.clone());
@@ -1483,15 +1459,15 @@ fn check_extension_tails<const WIDE: bool>() {
 
 #[test]
 fn extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
-    check_extension_tails::<false>();
+    check_extension_tails();
 }
 
 #[test]
 fn native_extension_tails_are_drained_and_late_errors_leave_the_poll_open() {
-    check_extension_tails::<true>();
+    check_extension_tails();
 }
 
-fn check_fractional_offset_and_delay<const WIDE: bool>() {
+fn check_fractional_offset_and_delay() {
     // a = T2-T1, b = T3-T4. Expected offset=floor((a+b)/2),
     // At precision -32, delay=max(1,a-b) in units of 2^-32 seconds.
     let cases: [(i64, i64, i64, u64); 6] = [
@@ -1504,7 +1480,7 @@ fn check_fractional_offset_and_delay<const WIDE: bool>() {
     ];
     for start in [T0, u64::MAX - 4] {
         for (a, b, offset, delay) in cases {
-            let mut bench = bench_with_width::<WIDE>();
+            let mut bench = bench();
             bench.prec.set(U::from(0xe0u8));
             bench.set_ntp(start);
             bench.slot(0, PEER6, true, true);
@@ -1528,12 +1504,12 @@ fn check_fractional_offset_and_delay<const WIDE: bool>() {
 
 #[test]
 fn fractional_offset_rounds_down_and_delay_clamps_to_precision() {
-    check_fractional_offset_and_delay::<false>();
+    check_fractional_offset_and_delay();
 }
 
 #[test]
 fn native_fractional_offset_rounds_down_and_delay_clamps_to_precision() {
-    check_fractional_offset_and_delay::<true>();
+    check_fractional_offset_and_delay();
 }
 
 #[test]
@@ -1555,9 +1531,12 @@ fn err_reply_ignored() {
     r.err = true;
     b.feed(r);
     assert!(b.samples_got.is_empty() && b.misses.is_empty());
-    // with extension bytes after the 48: accepted
+    // A valid final extension (RFC 7822) is accepted after the failed reply.
     let mut g = good_reply(&q, peer, 0);
-    g.pay.extend_from_slice(&[0xAB; 20]);
+    let mut ext = [0xAB; 28];
+    ext[..2].copy_from_slice(&0xf900u16.to_be_bytes());
+    ext[2..4].copy_from_slice(&28u16.to_be_bytes());
+    g.pay.extend_from_slice(&ext);
     b.feed(g.clone());
     assert_eq!(b.samples_got.len(), 1);
     check_good(&b.samples_got[0].0, &q, &g, 0);
@@ -1712,7 +1691,7 @@ fn origin_is_the_nonce() {
         let t1 = b.ntp().wrapping_add(if v6 { 8891 } else { 8032 });
         let sent = q.t1();
         assert_eq!(sent >> 32, t1 >> 32, "seconds of T1");
-        assert_eq!(sent, nonce(t1, rnd_of(q.t40 - 1)), "fraction: T1 ^ rnd of cycle S");
+        assert_eq!(sent, nonce(t1, rnd_of(q.t40 - 9)), "fraction: T1 ^ rnd of cycle S");
         assert_ne!(sent, t1);
         b.rnd_seq = false;
         let qr = with_t1(&q, t1);
@@ -1740,7 +1719,7 @@ fn origin_is_the_nonce() {
 fn native_reply_uses_wire_nonce_but_measures_from_hardware_t1() {
     let entropy = 0x1357_9bdf_2468_ace0;
     for (peer, v6, latency) in [(PEER4 as u128, false, 8032u64), (PEER6, true, 8891)] {
-        let mut b = bench_with_width::<true>();
+        let mut b = bench();
         b.set_ntp(T0 + SEC / 3);
         b.rnd.set(U::from(entropy));
         if v6 {
@@ -1942,9 +1921,9 @@ fn kod_needs_the_origin_and_is_cleared_by_disable() {
     b.until_reqs(2, 600);
 }
 
-fn check_expired_kod_across_era_rollover<const WIDE: bool>() {
+fn check_expired_kod_across_era_rollover() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
-        let mut b = bench_with_width::<WIDE>();
+        let mut b = bench();
         b.set_ntp(u64::MAX - SEC / 2);
         b.slot(0, peer, v6, true);
         b.until_reqs(1, 300);
@@ -1976,18 +1955,18 @@ fn check_expired_kod_across_era_rollover<const WIDE: bool>() {
 
 #[test]
 fn expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
-    check_expired_kod_across_era_rollover::<false>();
+    check_expired_kod_across_era_rollover();
 }
 
 #[test]
 fn native_expired_kod_cannot_close_a_new_request_even_across_era_rollover() {
-    check_expired_kod_across_era_rollover::<true>();
+    check_expired_kod_across_era_rollover();
 }
 
-fn check_reply_at_deadline<const WIDE: bool>() {
+fn check_reply_at_deadline() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for expired in [false, true] {
-            let mut b = bench_with_width::<WIDE>();
+            let mut b = bench();
             b.set_ntp(T0 + SEC / 2);
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -2021,12 +2000,12 @@ fn check_reply_at_deadline<const WIDE: bool>() {
 
 #[test]
 fn last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
-    check_reply_at_deadline::<false>();
+    check_reply_at_deadline();
 }
 
 #[test]
 fn native_last_fraction_before_deadline_is_accepted_but_expired_poll_is_closed() {
-    check_reply_at_deadline::<true>();
+    check_reply_at_deadline();
 }
 
 #[test]
@@ -2070,7 +2049,7 @@ fn duplicate_ipv6_rate_only_backs_off_its_own_slot_once() {
 fn native_replies_check_all_tail_masks_across_the_ntp_era() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for extra in [0, 1, 2, 3, 127, 1404] {
-            let mut b = bench_with_width::<true>();
+            let mut b = bench();
             b.set_ntp(u64::MAX - SEC / 1000);
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -2107,7 +2086,7 @@ fn native_samples_resume_in_reply_order_after_output_backpressure() {
         (PEER4_OFF as u128, false),
         (PEER6_LL, true),
     ];
-    let mut b = bench_with_width::<true>();
+    let mut b = bench();
     for (slot, (peer, v6)) in peers.into_iter().enumerate() {
         b.slot(slot, peer, v6, true);
     }
@@ -2147,7 +2126,7 @@ fn native_samples_resume_in_reply_order_after_output_backpressure() {
 #[test]
 fn native_duplicate_rate_without_backpressure_recovers_after_one_interval() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
-        let mut b = bench_with_width::<true>();
+        let mut b = bench();
         b.poll.set(U::from(4u8));
         b.slot(0, peer, v6, true);
         b.until_reqs(1, 300);
@@ -2171,10 +2150,10 @@ fn native_duplicate_rate_without_backpressure_recovers_after_one_interval() {
     }
 }
 
-fn check_kod_state_after_reenabling_slot<const WIDE: bool>() {
+fn check_kod_state_after_reenabling_slot() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for code in [b"RATE", b"DENY", b"RSTR"] {
-            let mut b = bench_with_width::<WIDE>();
+            let mut b = bench();
             b.poll.set(U::from(4u8));
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -2207,17 +2186,17 @@ fn check_kod_state_after_reenabling_slot<const WIDE: bool>() {
 
 #[test]
 fn kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
-    check_kod_state_after_reenabling_slot::<false>();
+    check_kod_state_after_reenabling_slot();
 }
 
 #[test]
 fn native_kod_state_clears_and_sampling_resumes_when_a_slot_is_reenabled() {
-    check_kod_state_after_reenabling_slot::<true>();
+    check_kod_state_after_reenabling_slot();
 }
 
-fn check_corrupt_and_short_kisses<const WIDE: bool>() {
+fn check_corrupt_and_short_kisses() {
     for v6 in [false, true] {
-        let (mut b, request, peer) = one_request_with_width::<WIDE>(v6);
+        let (mut b, request, peer) = one_request(v6);
         for code in [b"RATE", b"DENY", b"RSTR"] {
             let mut corrupt = kod_reply(&request, peer, code);
             corrupt.pay.extend_from_slice(&[0x5a; 9]);
@@ -2242,16 +2221,16 @@ fn check_corrupt_and_short_kisses<const WIDE: bool>() {
 
 #[test]
 fn corrupt_and_short_kisses_do_not_close_a_poll() {
-    check_corrupt_and_short_kisses::<false>();
+    check_corrupt_and_short_kisses();
 }
 
 #[test]
 fn native_corrupt_and_short_kisses_do_not_close_a_poll() {
-    check_corrupt_and_short_kisses::<true>();
+    check_corrupt_and_short_kisses();
 }
 
-fn next_poll_after_stalled_miss<const WIDE: bool>(code: &[u8; 4]) -> u32 {
-    let mut b = bench_with_width::<WIDE>();
+fn next_poll_after_stalled_miss(code: &[u8; 4]) -> u32 {
+    let mut b = bench();
     b.poll.set(U::from(4u8));
     for (slot, (peer, v6)) in [(PEER4 as u128, false), (PEER6, true), (PEER6_LL, true)]
         .into_iter()
@@ -2286,22 +2265,22 @@ fn next_poll_after_stalled_miss<const WIDE: bool>(code: &[u8; 4]) -> u32 {
 
 #[test]
 fn unknown_kiss_preserves_iburst_after_a_stalled_miss() {
-    assert_eq!(next_poll_after_stalled_miss::<false>(b"INIT"), 2);
+    assert_eq!(next_poll_after_stalled_miss(b"INIT"), 2);
 }
 
 #[test]
 fn native_unknown_kiss_preserves_iburst_after_a_stalled_miss() {
-    assert_eq!(next_poll_after_stalled_miss::<true>(b"INIT"), 2);
+    assert_eq!(next_poll_after_stalled_miss(b"INIT"), 2);
 }
 
 #[test]
 fn rate_backs_off_once_when_miss_output_is_blocked() {
-    assert_eq!(next_poll_after_stalled_miss::<false>(b"RATE"), 32);
+    assert_eq!(next_poll_after_stalled_miss(b"RATE"), 32);
 }
 
 #[test]
 fn native_rate_backs_off_once_when_miss_output_is_blocked() {
-    assert_eq!(next_poll_after_stalled_miss::<true>(b"RATE"), 32);
+    assert_eq!(next_poll_after_stalled_miss(b"RATE"), 32);
 }
 
 #[test]
@@ -2340,7 +2319,7 @@ fn confirmed_t1_survives_rollover_and_out_of_order_completions() {
         (PEER6_LL, true),
     ];
     for base in [T0, u64::MAX - SEC + 1] {
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         b.set_ntp(base);
         b.rnd_seq = true;
         for (i, (peer, v6)) in peers.into_iter().enumerate() {
@@ -2379,7 +2358,7 @@ fn confirmed_t1_survives_rollover_and_out_of_order_completions() {
 #[test]
 fn client_waits_briefly_for_completion_and_never_uses_an_unconfirmed_t1() {
     for late in [false, true] {
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         b.slot(0, PEER4 as u128, false, true);
         b.until_reqs(1, 300);
         let nonce = b.reqs[0].t1();
@@ -2414,7 +2393,7 @@ fn client_waits_briefly_for_completion_and_never_uses_an_unconfirmed_t1() {
 
 #[test]
 fn client_discards_a_pre_step_poll_even_if_the_stamp_arrives_late() {
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     b.slot(0, PEER4 as u128, false, true);
     b.until_reqs(1, 300);
     let q = b.reqs[0].clone();
@@ -2427,7 +2406,7 @@ fn client_discards_a_pre_step_poll_even_if_the_stamp_arrives_late() {
 #[test]
 fn acquisition_step_retires_old_requests_and_restarts_the_burst_only_once() {
     let peer = PEER4 as u128;
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     b.slot(0, peer, false, true);
     b.until_reqs(1, 300);
     let stale = b.reqs[0].clone();
@@ -2466,7 +2445,7 @@ fn acquisition_step_preserves_rate_at_the_cap_and_disabled_peers() {
             (b"RATE", 6u8, 128), (b"RATE", 10, 1024),
             (b"DENY", 6, 2048), (b"RSTR", 6, 2048),
         ] {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             b.poll.set(U::from(poll));
             b.slot(0, peer, v6, true);
             b.until_reqs(1, 300);
@@ -2487,7 +2466,7 @@ fn acquisition_step_preserves_rate_at_the_cap_and_disabled_peers() {
 
 #[test]
 fn ambiguous_tx_nonce_cannot_supply_a_stamp_to_either_peer() {
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     b.slot(0, PEER4 as u128, false, true);
     b.slot(1, PEER6, true, true);
     b.until_reqs(1, 300);

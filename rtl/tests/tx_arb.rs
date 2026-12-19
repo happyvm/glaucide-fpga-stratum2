@@ -3,10 +3,13 @@
 #[allow(dead_code, unused_imports, unused_macros)]
 #[path = "support/cosim.rs"]
 mod cosim;
+#[path = "support/word_io.rs"]
+mod word_io;
+use ntp_fpga::stream32::FrameWord32;
 use crate::cosim::Running;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::stream::FrameByte;
-use ntp_fpga::tx_arb::TxArb;
+use ntp_fpga::tx_arb32::TxArb32 as TxArb;
 use txhdl::comp::{chan, DefaultClock, Unit};
 use txhdl::types::U;
 
@@ -52,15 +55,15 @@ fn run(
     take: impl Fn(usize) -> bool,
 ) -> Out {
     let (h0t, h0) = chan::<EthHdr, DefaultClock>();
-    let (p0t, p0) = chan::<FrameByte, DefaultClock>();
+    let (p0t, p0) = chan::<FrameWord32, DefaultClock>();
     let (h1t, h1) = chan::<EthHdr, DefaultClock>();
-    let (p1t, p1) = chan::<FrameByte, DefaultClock>();
+    let (p1t, p1) = chan::<FrameWord32, DefaultClock>();
     let (h2t, h2) = chan::<EthHdr, DefaultClock>();
-    let (p2t, p2) = chan::<FrameByte, DefaultClock>();
+    let (p2t, p2) = chan::<FrameWord32, DefaultClock>();
     let (h3t, h3) = chan::<EthHdr, DefaultClock>();
-    let (p3t, p3) = chan::<FrameByte, DefaultClock>();
+    let (p3t, p3) = chan::<FrameWord32, DefaultClock>();
     let (ot, or) = chan::<EthHdr, DefaultClock>();
-    let (pt, pr) = chan::<FrameByte, DefaultClock>();
+    let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let mut dut = TxArb::default();
     let mut sim = Running::new(crate::cosim::replay_run!(dut, (h0, p0, h1, p1, h2, p2, h3, p3), (ot, pt)));
     let hts = [&h0t, &h1t, &h2t, &h3t];
@@ -80,13 +83,14 @@ fn run(
             }
             if pf[s] < srcs[s].len() && pgo(s, t) && pts[s].ready().to_bool() {
                 let f = &srcs[s][pf[s]];
-                let last = pi[s] + 1 == f.bytes.len();
-                pts[s].send(FrameByte::new(f.bytes[pi[s]], last, last && f.err));
+                let (word, next) = word_io::beat(&f.bytes, pi[s], f.err);
+                let last = word.last.to_bool();
+                pts[s].send(word);
                 if last {
                     pf[s] += 1;
                     pi[s] = 0;
                 } else {
-                    pi[s] += 1;
+                    pi[s] = next;
                 }
             }
         }
@@ -95,7 +99,7 @@ fn run(
                 out.hdrs.push((t, h.dst.raw() as u64, h.ethertype.raw() as u16));
             }
             if let Some(b) = pr.recv() {
-                out.bytes.push((t, b));
+                out.bytes.extend(word_io::bytes(b).into_iter().map(|b| (t, b)));
             }
         }
         sim.cycle();

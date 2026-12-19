@@ -12,9 +12,9 @@ fn expect_next_poll(b: &mut Bench<impl Future<Output = ()>>, interval: u64) {
     assert_eq!(b.reqs.len(), count + 1, "poll missing at interval");
 }
 
-fn check_resolution_spacing<const WIDE: bool, const TAGGED: bool>() {
+fn check_resolution_spacing<const TAGGED: bool>() {
     for v6 in [false, true] {
-        let mut b = bench_profile::<WIDE, TAGGED>();
+        let mut b = bench_profile::<TAGGED>();
         b.set_ntp(0u64.wrapping_sub(POLL_TICK));
         b.all_found = false;
         b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
@@ -36,13 +36,12 @@ fn check_resolution_spacing<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc5905_s13_1_resolution_never_shortens_iburst() {
-    check_resolution_spacing::<false, false>();
-    check_resolution_spacing::<true, false>();
-    check_resolution_spacing::<true, true>();
+    check_resolution_spacing::<false>();
+    check_resolution_spacing::<true>();
 }
 
-fn check_regular_spacing<const WIDE: bool, const TAGGED: bool>(poll: u8, v6: bool) {
-    let mut b = bench_profile::<WIDE, TAGGED>();
+fn check_regular_spacing<const TAGGED: bool>(poll: u8, v6: bool) {
+    let mut b = bench_profile::<TAGGED>();
     // Cross the 32-bit tick counter wrap even with the shortest period.
     let start = (1u64 << 58) - 10 * SEC;
     b.set_ntp(start);
@@ -53,7 +52,7 @@ fn check_regular_spacing<const WIDE: bool, const TAGGED: bool>(poll: u8, v6: boo
         if i == 3 {
             b.hold_pay = true;
             b.run(200);
-            assert!(b.open.is_some());
+            assert!(b.open.iter().any(|q| !q.is_empty()));
             b.set_ntp(b.ntp() + SEC / 4);
             b.hold_pay = false;
         }
@@ -74,9 +73,9 @@ fn check_regular_spacing<const WIDE: bool, const TAGGED: bool>(poll: u8, v6: boo
 fn rfc5905_s13_2_stalled_fourth_transmission_keeps_full_regular_interval() {
     for poll in (4..=17).chain([0, 255]) {
         for v6 in [false, true] {
-            check_regular_spacing::<false, false>(poll, v6);
-            check_regular_spacing::<true, false>(poll, v6);
-            check_regular_spacing::<true, true>(poll, v6);
+            check_regular_spacing::<false>(poll, v6);
+            check_regular_spacing::<false>(poll, v6);
+            check_regular_spacing::<true>(poll, v6);
         }
     }
 }
@@ -85,7 +84,7 @@ fn rfc5905_s13_2_stalled_fourth_transmission_keeps_full_regular_interval() {
 fn rfc8633_s5_4_rate_after_delayed_tx_uses_actual_sfd() {
     for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
         for start in [T0 + 3 * SEC / 4, 0u64.wrapping_sub(SEC / 4)] {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             b.set_ntp(start);
             b.poll.set(U::from(4u8));
             b.slot(0, peer, v6, true);
@@ -106,7 +105,7 @@ fn rfc8633_s5_4_rate_after_delayed_tx_uses_actual_sfd() {
 
 #[test]
 fn rfc5905_s13_1_deadline_uses_confirmed_second_across_wrap() {
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     b.set_ntp(0u64.wrapping_sub(SEC / 4));
     b.slot(0, PEER6, true, true);
     b.until_reqs(1, 300);
@@ -125,7 +124,7 @@ fn rfc5905_s13_1_deadline_uses_confirmed_second_across_wrap() {
 
 #[test]
 fn rfc5905_s13_1_reordered_confirmations_keep_independent_poll_times() {
-    let mut b = bench_profile::<true, true>();
+    let mut b = bench_profile::<true>();
     b.rnd_seq = true;
     b.slot(0, PEER4 as u128, false, true);
     b.slot(1, PEER6, true, true);
@@ -145,9 +144,9 @@ fn rfc5905_s13_1_reordered_confirmations_keep_independent_poll_times() {
 
 // The deadline is a local policy. An RX frame can win arbitration over
 // SCAN on the first cycle of the expired second, before it closes f_out.
-fn check_expired_at_rx<const WIDE: bool, const TAGGED: bool>(deny: bool) {
+fn check_expired_at_rx<const TAGGED: bool>(deny: bool) {
     for phase in 0..12 {
-        let mut b = bench_profile::<WIDE, TAGGED>();
+        let mut b = bench_profile::<TAGGED>();
         let t1 = T0 + SEC / 2;
         b.set_ntp(t1);
         b.slot(0, PEER6, true, true);
@@ -175,16 +174,14 @@ fn check_expired_at_rx<const WIDE: bool, const TAGGED: bool>(deny: bool) {
 
 #[test]
 fn rfc5905_s8_expired_reply_cannot_win_against_timeout_scan() {
-    check_expired_at_rx::<false, false>(false);
-    check_expired_at_rx::<true, false>(false);
-    check_expired_at_rx::<true, true>(false);
+    check_expired_at_rx::<false>(false);
+    check_expired_at_rx::<true>(false);
 }
 
 #[test]
 fn rfc8633_s5_4_expired_deny_cannot_win_against_timeout_scan() {
-    check_expired_at_rx::<false, false>(true);
-    check_expired_at_rx::<true, false>(true);
-    check_expired_at_rx::<true, true>(true);
+    check_expired_at_rx::<false>(true);
+    check_expired_at_rx::<true>(true);
 }
 
 #[test]
@@ -214,7 +211,7 @@ fn rfc5905_s13_1_missing_confirmation_cannot_reuse_previous_sfd() {
 fn rfc5905_s13_1_reconfigured_slot_requires_a_new_tx_confirmation() {
     for (old_v6, old_addr) in [(false, PEER4 as u128), (true, PEER6)] {
         for (new_v6, new_addr) in [(false, PEER4 as u128), (true, PEER6)] {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             b.slot(0, old_addr, old_v6, true);
             b.until_reqs(1, 300);
             let old = b.reqs[0].clone();
@@ -264,7 +261,7 @@ fn rfc5905_s13_2_failed_resolution_counts_once_and_paces_next_attempt() {
 #[test]
 fn rfc5905_s13_1_confirmation_during_timeout_scan_replaces_provisional_deadline() {
     for phase in 0..12 {
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         b.slot(0, PEER4 as u128, false, true);
         b.until_reqs(1, 300);
         let q = b.reqs[0].clone();
@@ -282,8 +279,8 @@ fn rfc5905_s13_1_confirmation_during_timeout_scan_replaces_provisional_deadline(
     }
 }
 
-fn check_rx_before_deadline<const WIDE: bool, const TAGGED: bool>() {
-    let mut b = bench_profile::<WIDE, TAGGED>();
+fn check_rx_before_deadline<const TAGGED: bool>() {
+    let mut b = bench_profile::<TAGGED>();
     let t1 = 0u64.wrapping_sub(SEC / 4);
     b.set_ntp(t1);
     b.slot(0, PEER4 as u128, false, true);
@@ -306,15 +303,14 @@ fn check_rx_before_deadline<const WIDE: bool, const TAGGED: bool>() {
 
 #[test]
 fn rfc5905_s8_arrival_before_deadline_survives_parsing_across_era_timeout() {
-    check_rx_before_deadline::<false, false>();
-    check_rx_before_deadline::<true, false>();
-    check_rx_before_deadline::<true, true>();
+    check_rx_before_deadline::<false>();
+    check_rx_before_deadline::<true>();
 }
 
 #[test]
 fn rfc5905_s13_1_all_sfd_fractions_use_the_correct_scheduler_tick() {
     for phase in 0..64 {
-        let mut b = bench_profile::<true, true>();
+        let mut b = bench_profile::<true>();
         b.slot(0, PEER4 as u128, false, true);
         b.until_reqs(1, 300);
         let q = b.reqs[0].clone();
@@ -338,7 +334,7 @@ fn rfc5905_s13_1_all_sfd_fractions_use_the_correct_scheduler_tick() {
 fn rfc8633_s5_4_rate_either_side_of_era_expiry_uses_arrival_time() {
     for v6 in [false, true] {
         for expired in [false, true] {
-            let mut b = bench_profile::<true, true>();
+            let mut b = bench_profile::<true>();
             let t1 = 0u64.wrapping_sub(SEC + SEC / 2);
             b.set_ntp(t1);
             b.poll.set(U::from(4u8));
