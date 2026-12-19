@@ -60,6 +60,12 @@ class Telemetry:
                         output.append(f'glaucide_peer_{name}{{peer="{peer}"}} {value}')
             for name in ("epoch", "valid", "peer"):
                 output.append(f"glaucide_selected_{name} {diag[f'selected_{name}']}")
+        sfd = samples.get("sfd")
+        if sfd is not None:
+            output.append(f"glaucide_sfd_latency_sequence {sfd['seq']}")
+            output.append(f"glaucide_sfd_latency_invalid_total {sfd['invalid']}")
+            for i, word in enumerate(sfd["words"]):
+                output.append(f'glaucide_sfd_latency_word{{slot="{i}"}} {word}')
         return "\n".join(output) + "\n"
 
 

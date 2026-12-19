@@ -28,9 +28,11 @@ OLD_WORDS = len(COUNTERS) + 1
 NEW_WORDS = OLD_WORDS + len(XLEAVE) + sum(1 + 2 * len(values) for _, values in RECORDS)
 PEER_WORDS = 9
 DIAG_WORDS = NEW_WORDS + len(REJECTS) + PEER_WORDS
+SFD_SAMPLES = 16
+SFD_WORDS = DIAG_WORDS + 2 + SFD_SAMPLES
 SNAPSHOT = re.compile(
     r"^(?:(?P<stamp>.*?)\s+)?D (?P<phy>[0-7])"
-    rf"(?P<words>(?: [0-9a-fA-F]{{8}}){{{OLD_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{NEW_WORDS-OLD_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{DIAG_WORDS-NEW_WORDS}}})?)?)$"
+    rf"(?P<words>(?: [0-9a-fA-F]{{8}}){{{OLD_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{NEW_WORDS-OLD_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{DIAG_WORDS-NEW_WORDS}}}(?:(?: [0-9a-fA-F]{{8}}){{{SFD_WORDS-DIAG_WORDS}}})?)?)?)$"
 )
 
 
@@ -72,7 +74,7 @@ def snapshots(lines):
             raise ValueError("Mixed UART formats, use one capture per boot")
         size = len(words)
         end = len(COUNTERS) + (len(XLEAVE) if size >= NEW_WORDS else 0)
-        if size == DIAG_WORDS:
+        if size >= DIAG_WORDS:
             end += len(REJECTS)
         data = iter(words[end:-1])
         samples = {}
@@ -87,8 +89,11 @@ def snapshots(lines):
                         value -= 1 << 64
                     sample[name] = value * 1_000_000_000 / (1 << 32)
                 samples[stage] = sample
-            if size == DIAG_WORDS:
+            if size >= DIAG_WORDS:
                 samples["diagnostic"] = decode_peers(data)
+            if size == SFD_WORDS:
+                samples["sfd"] = {"seq": next(data), "invalid": next(data),
+                                  "words": [next(data) for _ in range(SFD_SAMPLES)]}
         yield match["stamp"] or "", match["phy"], words[-1], words[:end], samples
 
 
@@ -109,6 +114,8 @@ def decode(lines, output, summary=False):
                     fields.extend(measurement_fields())
                     if "diagnostic" in samples:
                         fields.extend(diagnostic_fields())
+                    if "sfd" in samples:
+                        fields.extend(["sfd_sequence", "sfd_invalid", *(f"sfd_word{i}" for i in range(SFD_SAMPLES))])
                 writer.writerow(fields)
         else:
             old_counts, old_samples = previous
@@ -130,6 +137,9 @@ def decode(lines, output, summary=False):
                             series.setdefault(key, []).append(value)
             if "diagnostic" in samples:
                 row.extend(samples["diagnostic"][name] for name in diagnostic_fields())
+            if "sfd" in samples:
+                sfd = samples["sfd"]
+                row.extend([sfd["seq"], sfd["invalid"], *sfd["words"]])
             if not summary:
                 writer.writerow(row)
         previous = counts, samples

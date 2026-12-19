@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # vivado -mode batch -source tools/vivado/bringup_debug.tcl \
-#     -tclargs <generated split-clock RTL directory> <output directory> [--load-test]
+#     -tclargs <generated split-clock RTL directory> <output directory> [--load-test | --sfd-latency]
 
-if {$argc != 2 && !($argc == 3 && [lindex $argv 2] eq "--load-test")} {
-    error "expected <generated split-clock RTL directory> <output directory> with optional --load-test"
+if {$argc < 2 || $argc > 3 || ($argc == 3 && [lindex $argv 2] ni {--load-test --sfd-latency})} {
+    error "expected <generated split-clock RTL directory> <output directory> with optional --load-test or --sfd-latency"
 }
 set load_test [expr {$argc == 3}]
+set sfd_latency [expr {$argc == 3 && [lindex $argv 2] eq "--sfd-latency"}]
 set src [file normalize [lindex $argv 0]]
 set outdir [file normalize [lindex $argv 1]]
 set reports [file join $outdir reports]
@@ -218,6 +219,38 @@ if {$load_test} {
   );
 }
 }
+if {$sfd_latency} {
+    incr status_words 18
+    append load_status {debug_sfd_latency, }
+    foreach module {arty_top_core_tx_path arty_top_core_tx_path_store} {
+        set top [replace_one $top "module ${module}(\n" "module ${module}(\n  output debug_sfd_toggle,\n  output \[32:0\] debug_sfd_sample,\n"]
+    }
+    foreach instance {{arty_top_core_tx_path tx_path} {arty_top_core_tx_path_store store}} {
+        set top [replace_one $top "  ${instance}(\n" "  ${instance}(\n    .debug_sfd_toggle(debug_sfd_toggle),\n    .debug_sfd_sample(debug_sfd_sample),\n"]
+    }
+    # The TAP observes the original cookie queue and success event in the
+    # 100 MHz domain. No modification of the datapath or completion tag.
+    set top [replace_one $top {  assign cookie_data = (ntp ? {prefix, cookie} : 76'b0000000000000000000000000000000000000000000000000000000000000000000000000000);
+} {  assign cookie_data = (ntp ? {prefix, cookie} : 76'b0000000000000000000000000000000000000000000000000000000000000000000000000000);
+  arty_debug_sfd_source debug_sfd_source (
+    .clk(clk), .rst(rst), .commit(commit),
+    .write_slot(cookie_wr[5:0]), .read_slot(cookie_rd[5:0]),
+    .header_port(wr & length_word), .destination_port(frames_data[37:22]),
+    .reply(ntp & ~ntp_request), .ipv6(ip6), .signed_reply(signed_reply),
+    .tx_done(ok_e), .rx_stamp(cookie_head[63:0]), .tx_stamp(capv),
+    .toggle(debug_sfd_toggle), .sample(debug_sfd_sample)
+  );
+}]
+    append load_wiring {
+  wire debug_sfd_toggle;
+  wire [32:0] debug_sfd_sample;
+  wire [575:0] debug_sfd_latency;
+  arty_debug_sfd_ring debug_sfd_ring (
+    .clk(clk_net), .rst(rst_net), .toggle(debug_sfd_toggle),
+    .sample(debug_sfd_sample), .snapshot(debug_sfd_latency)
+  );
+}
+}
 set top [replace_one $top {  arty_top_core_server server(
 } [string map [list @WIRING@ $load_wiring @EVENTS@ $event_count @LOAD@ $load_events @STATUS@ $load_status @WORDS@ $status_words @SERVER@ $server_debug] {
   // FrameWord32 is packed {data[31:0], keep[3:0], last, err}.
@@ -269,6 +302,9 @@ set sources [list [file join $generated arty_top.v] [file join $src arty_reset.v
     [file join $generated arty_top_board.v] [file join $root rtl hdl arty_debug_uart.v]]
 if {$load_test} {
     lappend sources [file join $root rtl hdl arty_debug_load.v] [file join $root rtl hdl arty_debug_samples.v] [file join $root rtl hdl arty_debug_peers.v]
+}
+if {$sfd_latency} {
+    lappend sources [file join $root rtl hdl arty_debug_sfd.v]
 }
 read_verilog $sources
 read_constraints $root $script_dir

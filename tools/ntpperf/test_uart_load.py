@@ -12,6 +12,7 @@ import unittest
 
 import uart_load as uart
 from uart_exporter import Telemetry
+from sfd_latency import new_samples
 
 
 def line(seq, *, valid=True, offset=-1, counts=None, flags=1 << 20):
@@ -103,6 +104,42 @@ class LoadSnapshots(unittest.TestCase):
         stamp, snapshot = telemetry.latest
         telemetry.latest = (stamp - 6, snapshot)
         self.assertEqual(telemetry.metrics(), "glaucide_uart_up 0\n")
+
+    def test_sfd_ring_snapshot_and_exporter(self):
+        words = [int(x, 16) for x in line(1).split()[2:]]
+        words[26:26] = [0] * len(uart.REJECTS)
+        words[-1:-1] = [0] * uart.PEER_WORDS
+        samples = [0x40000099, 0x800000ab] + [0] * 14
+        words[-1:-1] = [2, 1, *samples]
+        extended = "D 7 " + " ".join(f"{word:08X}" for word in words)
+        _, _, _, _, parsed = next(uart.snapshots([extended]))
+        self.assertEqual(parsed["sfd"], {"seq": 2, "invalid": 1, "words": samples})
+        telemetry = Telemetry()
+        self.assertTrue(telemetry.ingest(extended))
+        self.assertIn("glaucide_sfd_latency_sequence 2", telemetry.metrics())
+        self.assertIn('glaucide_sfd_latency_word{slot="1"} 2147483819', telemetry.metrics())
+        row, = rows([extended, extended])
+        self.assertEqual(row["sfd_word0"], str(samples[0]))
+        self.assertEqual(row["sfd_invalid"], "1")
+
+    def test_sfd_sequence_wrap_and_overrun(self):
+        words = [0] * 16
+        words[15] = 0x40000080
+        words[0] = 0xC0000100
+        values, lost = new_samples(0xFFFFFFFF, 1, words)
+        self.assertEqual([(v[0], v[1], v[2]) for v in values], [(0, 1, 128), (1, 3, 256)])
+        self.assertEqual(lost, 0)
+        values, lost = new_samples(0, 20, words)
+        self.assertEqual((len(values), lost, values[0][0], values[-1][0]), (16, 4, 5, 20))
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_sfd_probe_ring_hdl(self):
+        hdl = Path(__file__).resolve().parents[2] / "rtl" / "hdl"
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "sfd.vvp"
+            subprocess.run(["iverilog", "-g2012", "-s", "arty_debug_sfd_tb", "-o", image,
+                            hdl / "arty_debug_sfd.v", hdl / "tests/arty_debug_sfd_tb.v"], check=True)
+            self.assertIn("PASS SFD", subprocess.check_output(["vvp", image], text=True, timeout=15))
 
     @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
     def test_peer_monitor_hdl(self):
