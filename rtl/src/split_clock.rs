@@ -278,6 +278,32 @@ impl Unit<(In<U<32>, S>, In<U<96>, S>, In<Bit, S>), Tx<ClockCommand, S>> for Com
         }
     }
 }
+
+/// Same-domain counterpart for the older cores. A registered channel
+/// breaks the direct feedback from the clock to the command producer.
+#[derive(Trace, Default)]
+pub struct FastCommandSend {}
+
+#[lower]
+impl Unit<(In<U<32>, F>, In<U<96>, F>, In<Bit, F>), Tx<ClockCommand, F>> for FastCommandSend {
+    async fn run(
+        &mut self,
+        (trim, step, pulse): (In<U<32>, F>, In<U<96>, F>, In<Bit, F>),
+        out: Tx<ClockCommand, F>,
+    ) {
+        loop {
+            F::rising().await;
+            check!(out.ready() | !pulse.get(), "a clock step must never be dropped");
+            if out.ready().to_bool() {
+                out.send(ClockCommand {
+                    trim: trim.get(),
+                    step: step.get(),
+                    pulse: pulse.get(),
+                });
+            }
+        }
+    }
+}
 pub type CommandReceive = CommandReceiver<false>;
 /// Drive a registered zero step when no command requests a step.
 pub type MaskedCommandReceive = CommandReceiver<true>;

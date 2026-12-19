@@ -27,6 +27,7 @@ use crate::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
 use crate::ntp_server32::NtpServer32 as NtpServer;
 use crate::ntp_types::Sample;
 use crate::rx_layers32::{Ipv4Rx32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, Udp4Native32};
+use crate::split_clock::{ClockCommand, CommandReceive, FastCommandSend};
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
 use crate::top::{ClientSync, Idle, TopCore};
@@ -79,6 +80,8 @@ pub struct ArtyCoreClientNative32<R: Clock, T: Clock, C: ConfigSet, K: ClockSour
     pub cfg: Config<C>,
     pub clock: K,
     pub sync: ClientSync<C>,
+    pub command_send: FastCommandSend,
+    pub command_receive: CommandReceive,
     pub idle_h3: Idle<EthHdr>,
     pub idle_p3: Idle<FrameWord32>,
     pub drain_stamps: crate::top::Drain<crate::tx_words32::TxCompletion>,
@@ -125,6 +128,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default
             cfg: Default::default(),
             clock: Default::default(),
             sync: Default::default(),
+            command_send: Default::default(),
+            command_receive: Default::default(),
             idle_h3: Default::default(),
             idle_p3: Default::default(),
             drain_stamps: Default::default(),
@@ -208,6 +213,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (trim_o, trim) = signal::<U<32>, DefaultClock>();
         let (step_o, step) = signal::<U<96>, DefaultClock>();
         let (step_en_o, step_en) = signal::<Bit, DefaultClock>();
+        let (command_tx, command_rx) = chan::<ClockCommand, DefaultClock>();
+        let (clock_trim_o, clock_trim) = signal::<U<32>, DefaultClock>();
+        let (clock_step_o, clock_step) = signal::<U<96>, DefaultClock>();
+        let (clock_pulse_o, clock_pulse) = signal::<Bit, DefaultClock>();
         let (route_lat_o, route_lat) = signal::<U<64>, DefaultClock>();
         let (tx_latency_o, tx_latency) = signal::<U<64>, DefaultClock>();
         // Entropy wires (F3).
@@ -340,23 +349,31 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 rate_limit_o,
                             ),
                         ),
-                        self.clock.run((trim, step, step_en), (time_o, stepped_o)),
+                        join2(
+                            self.command_receive
+                                .run(command_rx, (clock_trim_o, clock_step_o, clock_pulse_o)),
+                            self.clock
+                                .run((clock_trim, clock_step, clock_pulse), (time_o, stepped_o)),
+                        ),
                     ),
                     join2(
-                        self.sync.run(
-                            (time, precision, poll_log2, smp_rx, miss_rx),
-                            (
-                                synced_o,
-                                stratum_o,
-                                ref_id_o,
-                                ref_id6_o,
-                                ref_ts_o,
-                                root_delay_o,
-                                root_disp_o,
-                                trim_o,
-                                step_o,
-                                step_en_o,
+                        join2(
+                            self.sync.run(
+                                (time, precision, poll_log2, smp_rx, miss_rx),
+                                (
+                                    synced_o,
+                                    stratum_o,
+                                    ref_id_o,
+                                    ref_id6_o,
+                                    ref_ts_o,
+                                    root_delay_o,
+                                    root_disp_o,
+                                    trim_o,
+                                    step_o,
+                                    step_en_o,
+                                ),
                             ),
+                            self.command_send.run((trim, step, step_en), command_tx),
                         ),
                         self.rx_path.run((raw, rx_sfd, time_b), (rxf_tx, rxs_tx)),
                     ),
