@@ -1,186 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Top level of the NTP server (task T1.11): the server path of the whole
-//! design as one hierarchical unit, lowered to one Verilog module tree.
-//! The stratum-2 core (server and NTP client, task T1.14) is in
-//! `top_client.rs`; [`ArtyTopOf`] takes either core.
+//! Arty board wrapper and standalone NTP server core.
 //!
-//! # Hierarchy
+//! The standalone server uses the same native 32-bit Ethernet, IP, UDP,
+//! ARP, ICMP and NTP units as the client/server cores. FrameByte appears at
+//! the MII boundaries, with RxNative32 and TxNative32 providing width
+//! conversion, clock-domain crossing and SFD timestamp transport.
 //!
-//! ```text
-//! ArtyTop<C, S, P> = ArtyTopOf<P, ArtyCore<..>>  (pins of the PHY, 3 clocks)
-//! ├── mii_rx   MiiRx               ClkRx
-//! ├── mii_tx   MiiTx               ClkTx
-//! ├── phy      PhyInit<P>          clk_sys
-//! └── core     ArtyCore<ClkRx, ClkTx, C, S>
-//!     ├── rx_path   RxPath<R, clk_sys>    ClkRx -> clk_sys, RX stamps
-//!     ├── fcs       FcsCheck
-//!     ├── eth_rx    EthRx
-//!     ├── arp       Arp                          -> tx_arb source 0
-//!     ├── ipv4_rx   Ipv4Rx
-//!     │   ├── icmp4     IcmpEcho  -> arb4 source 0 ┐
-//!     │   └── udp4_rx   Udp4Rx    -> server (v4)   │
-//!     ├── ipv6_rx   Ipv6Rx                         │
-//!     │   ├── icmp6     Icmpv6    -> arb6 source 0 │
-//!     │   └── udp6_rx   Udp6Rx    -> server (v6)   │
-//!     ├── server    NtpServer -> route             │
-//!     ├── route     NtpReplyRoute -> udp4_tx / udp6_tx
-//!     ├── udp4_tx   Udp4Tx    -> arb4 source 1     │
-//!     ├── udp6_tx   Udp6Tx    -> arb6 source 1     │
-//!     ├── arb4      IpArb4 -> ipv4_tx              │   -> tx_arb source 1
-//!     ├── arb6      IpArb6 -> ipv6_tx              │   -> tx_arb source 2
-//!     ├── tx_arb    TxArb (source 3: idle, reserved for the client side)
-//!     ├── eth_tx    EthTx
-//!     ├── tx_path   TxPathG<.., clk_sys, T>  clk_sys -> ClkTx, TX stamps
-//!     ├── cfg       Config<C>        static addresses
-//!     ├── clock     DisciplinedClock `time`
-//!     ├── sync      S: SyncSource    synchronisation wires, trim, step
-//!     └── idle/drain units on the unused channel ends (below)
-//! ```
-//!
-//! `ArtyCore` is generic in its two MII clocks so that the system tests can
-//! run it with MII clocks of any period (25 MHz = 4 `clk_sys` periods, or a
-//! slightly different ratio). `ArtyTop` adds the two MII units and the PHY
-//! management: it is what the board wrapper instantiates, at `ClkRx`/`ClkTx`
-//! (simulation period of `clk_sys`); `ArtyTopClk`/`ArtyTopG` take the MII
-//! clocks as parameters (`ClkRx25`/`ClkTx25`, ... of `clocks.rs`) so the
-//! pin-level tests run the real `MiiRxG`/`MiiTxG` at the real 4:1 ratio.
-//!
-//! # Channels between units
-//!
-//! Every pair of units is joined by a `chan()` (in the netlist a
-//! `<top>_txhdl_chan`: a two-entry registered buffer whose `ready` is a
-//! register, so no combinational valid/ready loop crosses a module
-//! boundary, note "Netlist" of `stream.rs`). Port-to-child pass-through
-//! (`ArtyCore`'s `raw` to `rx_path`, `tx_frames` from `tx_path`) carries
-//! the channel of the parent (`ArtyTop`). Wires (`In`/`Out`) join register
-//! outputs (config, clock, sync source, `mii_rx.sfd`, `mii_tx.sfd`) to
-//! inputs, never a handshake.
-//!
-//! | from | to | type | clock |
-//! |---|---|---|---|
-//! | `mii_rx.frames` | `rx_path.raw` | `FrameByte` | ClkRx |
-//! | `mii_rx.sfd` | `rx_path.sfd` | wire | ClkRx |
-//! | `rx_path.frames`, `.stamps` | `fcs.raw`, `.stamps_in` | `FrameByte`, `Ts` | clk_sys |
-//! | `fcs.frames`, `.stamps_out` | `eth_rx.frames`, `.stamps` | `FrameByte`, `Ts` | clk_sys |
-//! | `eth_rx` ARP pair | `arp.meta`, `.payload` | `EthMeta`, `FrameByte` | clk_sys |
-//! | `eth_rx` IPv4 pair | `ipv4_rx` | `EthMeta`, `FrameByte` | clk_sys |
-//! | `eth_rx` IPv6 pair | `ipv6_rx` | `EthMeta`, `FrameByte` | clk_sys |
-//! | `ipv4_rx` ICMP pair | `icmp4` | `IpMeta`, `FrameByte` | clk_sys |
-//! | `ipv4_rx` UDP pair | `udp4_rx` | `IpMeta`, `FrameByte` | clk_sys |
-//! | `ipv6_rx` ICMP pair | `icmp6` | `Ip6Meta`, `FrameByte` | clk_sys |
-//! | `ipv6_rx` UDP pair | `udp6_rx` | `Ip6Meta`, `FrameByte` | clk_sys |
-//! | `udp4_rx` | `server.meta4`, `.req4` | `Meta`, `FrameByte` | clk_sys |
-//! | `udp6_rx` | `server.meta6`, `.req6` | `Meta`, `FrameByte` | clk_sys |
-//! | `server.reply_meta`, `.reply` | `route` | `NtpReplyMeta`, `FrameByte` | clk_sys |
-//! | `route` v4 pair | `udp4_tx` | `UdpTxReq`, `FrameByte` | clk_sys |
-//! | `route` v6 pair | `udp6_tx` | `Udp6TxReq`, `FrameByte` | clk_sys |
-//! | `route.tx_latency` | `server.tx_latency` | wire | clk_sys |
-//! | `icmp4`, `udp4_tx` | `arb4` sources 0, 1 | `IpTxReq`, `FrameByte` | clk_sys |
-//! | `icmp6`, `udp6_tx` | `arb6` sources 0, 1 | `Ip6TxReq`, `FrameByte` | clk_sys |
-//! | `arb4` | `ipv4_tx` | `IpTxReq`, `FrameByte` | clk_sys |
-//! | `arb6` | `ipv6_tx` | `Ip6TxReq`, `FrameByte` | clk_sys |
-//! | `arp`, `ipv4_tx`, `ipv6_tx`, idle | `tx_arb` sources 0, 1, 2, 3 | `EthHdr`, `FrameByte` | clk_sys |
-//! | `tx_arb` | `eth_tx` | `EthHdr`, `FrameByte` | clk_sys |
-//! | `eth_tx.frames` | `tx_path.frames` | `FrameByte` | clk_sys |
-//! | `tx_path.stamps` | drain (Phase A; the client in Phase B) | `Ts` | clk_sys |
-//! | `tx_path.tx_frames` | `mii_tx.frames` | `FrameByte` | ClkTx |
-//! | `mii_tx.sfd`, `.underrun` | `tx_path.sfd`, `.underrun` | wires | ClkTx |
-//! | `clock.time` | `rx_path`, `tx_path`, `server`, `sync` | wire `U<96>` | clk_sys |
-//! | `sync` outputs | `server` sync wires; `clock.trim/step/step_en` | wires | clk_sys |
-//!
-//! Unused ends: `arp.resolve`/`.lookup` and `tx_arb` source 3 are fed by
-//! [`Idle`] units (valid constant 0); `arp.lookup_rsp` and `tx_path.stamps`
-//! go to [`Drain`] units (always ready; `tx_path` would stall otherwise:
-//! a stamp consumer must take every stamp). The client hooks (`samples`,
-//! `miss` of the sync source) are fed by [`Idle`] units as well.
-//! In the stratum-2 core (`top_client.rs`) these ends are connected to the
-//! NTP client, the neighbor cache and the clock filter
-//! (`docs/top-client-hooks.md`).
-//!
-//! # Tied inputs
-//!
-//! `fcs.pick` (formal witness) = 0, `arp.flush` = 0, `phy.phy_addr` = 1
-//! (Arty strap), `server.kod_enable` = 0 (rate-limited requests get no
-//! answer; silence is ntpd's default without `restrict ... kod`),
-//! `server.rate_limit` and `.precision` from the configuration.
-//!
-//! # Synchronisation source (`S`)
-//!
-//! [`SyncSource`] is the unit that drives the server's synchronisation
-//! wires and the clock's trim/step: [`Standalone`] (the board in Phase A:
-//! `synced = 0`, stratum 16, LI 3, everything else 0, trim/step 0),
-//! [`FixedSync`] (simulation: synchronised stratum 2 with the golden
-//! model's reference id, reference timestamp, root delay and dispersion,
-//! `tools/golden/vectors/README.md`), [`FixedUnsync`] (the same fields,
-//! not synchronised), [`ClientSync`] (Phase B: clock filter -> selection
-//! -> servo and sync state, see its doc).
-//!
-//! The board without the client, [`ArtyBoard`] (generated by `top_gen`),
-//! uses [`Standalone`]. The stratum-2 board [`ArtyBoardWithClient`]
-//! (`top_gen --with-client`, task T1.14) is selected by the core of the
-//! top rather than by `S`: [`ArtyTopOf`] is generic in its core
-//! ([`TopCore`]), [`ArtyCore`] (this file, server only, any `S`) or
-//! `ArtyCoreClient` (`top_client.rs`: the server, the NTP client, the mode
-//! demultiplexers, the neighbor cache, the UDP arbiters and [`ClientSync`]).
-//! A different core is needed because the client side adds units and cuts
-//! channels of the server path (demultiplexers, arbiters), which would
-//! change the server-only netlist and its calibrated latency.
-//!
-//! # Timing assumptions
-//!
-//! * `clk_sys` 100 MHz (`DefaultClock`), `ClkRx`/`ClkTx` 25 MHz from the PHY,
-//!   unrelated to `clk_sys` and to each other. Every crossing is inside
-//!   `rx_path` (ChanCdc, Gray) and `tx_path` (Gray + req/ack handshake): no
-//!   other path crosses a domain. The `mii_rx`/`mii_tx` strobes go only to
-//!   their own domain's half of those units.
-//! * Config wires are constant; sync wires change only with the sync source
-//!   (registers); `time` changes every cycle (a register).
-//! * Throughput: the RX side is cut-through from `eth_rx` to the server
-//!   and the ICMP responders; stalls are absorbed by `rx_path`'s 2048-byte
-//!   FIFO (a frame that does not find room is dropped there). The TX side
-//!   store-and-forwards in `udp4_tx`/`udp6_tx` (128 bytes) and in
-//!   `tx_path` (4096 bytes); `mii_tx` never underruns.
-//! * T3 (`server.tx_latency`): the route unit feeds the latency of the
-//!   reply's family, constants of `ntp_reply_route.rs` calibrated for this
-//!   top on an idle path (`rtl/tests/top.rs`): with 25 MHz MII clocks, the
-//!   T3 error against the SFD instant on the MII is -10..+10 ns and the T2
-//!   error 0..+5 ns over five clock phases (PHY latencies excluded).
-//!
-//! # Reset
-//!
-//! TxHDL emits one synchronous reset. For the board, `top_gen` assigns a
-//! local reset to each clock domain. The wrapper captures a reset request
-//! even if the PHY clock is stopped. Fully synchronous output stages drive
-//! the MII memory controls, and the related MMCM domains use one registered
-//! reset leaf per clock.
-use crate::arp::{Arp, ArpEntry};
+//! ArtyTopG wraps a core with the MII RX/TX units and PHY management.
+//! ArtyBoard uses Standalone (unsynchronised) while simulation and the
+//! Chrony/ntpperf bridges may supply an independent SyncSource.
+//! ArtyBoardNative32 is the single-system-clock stratum-2 variant;
+//! ArtyBoardSplit32Of is the production 100/50/25 MHz stratum-2 variant.
+use crate::arp::ArpEntry;
 use crate::clock::DisciplinedClock;
 use crate::clocks::{ClkRx, ClkTx};
 use crate::config::{Config, ConfigSet};
-use crate::eth_rx::{EthMeta, EthRx};
-use crate::eth_tx::{EthHdr, EthTx};
-use crate::fcs_check::FcsCheck;
-use crate::icmp_echo::IcmpEcho;
-use crate::icmpv6::{Icmpv6, NdLearn};
-use crate::ip_arb::{IpArb4, IpArb6};
-use crate::ipv4_rx::{IpMeta, Ipv4Rx};
-use crate::ipv4_tx::{IpTxReq, Ipv4Tx};
-use crate::ipv6_rx::{Ip6Meta, Ipv6Rx};
-use crate::ipv6_tx::{Ip6TxReq, Ipv6Tx};
+use crate::control32::{ArpControl32 as Arp, Icmp4Control32 as IcmpEcho, Icmp6Control32 as Icmpv6};
+use crate::eth_rx::EthMeta;
+use crate::eth_rx32::EthRx32 as EthRx;
+use crate::eth_tx::EthHdr;
+use crate::eth_tx32::EthTx32 as EthTx;
+use crate::fcs32::FcsCheck32 as FcsCheck;
+use crate::icmp6_unreachable32::Icmp6Unreachable32;
+use crate::icmpv6::NdLearn;
+use crate::ip_arb32::{IpArb432 as IpArb4, IpArb632 as IpArb6};
+use crate::ip_rx32::IpDesc32;
+use crate::ipv4_rx::IpMeta;
+use crate::ipv4_tx32::{IpTxReq, Ipv4Tx32 as Ipv4Tx};
+use crate::ipv6_rx::Ip6Meta;
+use crate::ipv6_tx32::{Ip6TxReq, Ipv6Tx32 as Ipv6Tx};
 use crate::mii_rx::MiiRxG;
 use crate::mii_tx::MiiTxG;
-use crate::ntp_reply_route::NtpReplyRoute;
-use crate::ntp_server::{rl_mult, NtpReplyMeta, NtpServer, RL_LEAK_Q16};
+use crate::native_transport32::{RxNative32, TxNative32};
+use crate::ntp_reply_route32::NtpReplyRoute32 as NtpReplyRoute;
+use crate::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
+use crate::ntp_server32::NtpServer32 as NtpServer;
 use crate::ntp_types::Sample;
 use crate::phy_init::{PhyInit, PhyTiming};
 use crate::refid::{refid_ipv4, refid_ipv6};
-use crate::rx_path::RxPath;
+use crate::rx_layers32::{Ipv4Rx32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, Udp4Native32 as Udp4Rx};
 use crate::stream::{FrameByte, Meta, Ts};
-use crate::tx_path::TxPathG;
-use crate::udp4_rx::Udp4Rx;
-use crate::udp4_tx::{Udp4Tx, UdpTxReq};
-use crate::udp6_rx::Udp6Rx;
-use crate::udp6_tx::{Udp6Tx, Udp6TxReq};
+use crate::stream32::FrameWord32;
+use crate::tx_words32::TxCompletion;
+use crate::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
+use crate::udp6_tx32::{Udp6Tx32 as Udp6Tx, Udp6TxReq};
+use crate::udp_rx32::UdpRx32Of;
 use txhdl::comp::trace::Traceable;
 use txhdl::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Rx, Tx, Unit};
 use txhdl::netlist::{Lower, Port};
@@ -398,44 +262,6 @@ pub const fn peer_ref<C: ConfigSet>(i: usize) -> u32 {
 pub use crate::client_sync::{ClientGlue, ClientSync, ForkSelected};
 impl<C: ConfigSet> SyncSource for ClientSync<C> {}
 
-/// The stratum-2 board build (task T1.14): `Board` addresses, the server
-/// and the NTP client wired ([`ArtyCoreClient`](crate::top_client::ArtyCoreClient):
-/// mode demultiplexers, ARP / neighbor cache, UDP arbiters, [`ClientSync`]),
-/// the real clock, real PHY timings.
-pub type ArtyBoardWithClient = ArtyTopOf<
-    crate::phy_init::Board,
-    crate::top_client::ArtyCoreClient<
-        ClkRx,
-        ClkTx,
-        crate::config::Board,
-        crate::clock::DisciplinedClock,
-    >,
->;
-
-/// Stratum-2 board with 32-bit receive CDC and transmit frame store.
-/// The protocol engines still use their byte interfaces (not gigabit ready).
-pub type ArtyBoardWithClient32 = ArtyTopOf<
-    crate::phy_init::Board,
-    crate::top_client::ArtyCoreClient<
-        ClkRx,
-        ClkTx,
-        crate::config::Board,
-        crate::clock::DisciplinedClock,
-        crate::network_transport32::WordNetwork32,
-    >,
->;
-
-/// Native UDP/checksum engines with byte IP/NTP compatibility boundaries.
-pub type ArtyBoardWithClientUdp32 = ArtyTopOf<
-    crate::phy_init::Board,
-    crate::top_client::ArtyCoreClient<
-        ClkRx,
-        ClkTx,
-        crate::config::Board,
-        crate::clock::DisciplinedClock,
-        crate::network_transport32::WordUdpNetwork32,
-    >,
->;
 /// Native32 Ethernet/IP/UDP/NTP data path, with MII boundary conversion.
 pub type ArtyBoardNative32 = ArtyTopOf<
     crate::phy_init::Board,
@@ -447,12 +273,15 @@ pub type ArtyBoardNative32 = ArtyTopOf<
     >,
 >;
 
+/// Stratum-2 board with the native 32-bit network path.
+pub type ArtyBoardWithClient = ArtyBoardNative32;
+
 // ---------------------------------------------------------------------
 // The core: everything between the MII byte streams
 // ---------------------------------------------------------------------
 
-/// `tx_path` of the design: 4096-byte memory, `clk_sys` to `T`.
-pub type TxPathOf<T> = TxPathG<12, 4096, 13, DefaultClock, T>;
+/// Word-wide transmit path, `clk_sys` to the MII transmit clock.
+pub type TxPathOf<T> = TxNative32<DefaultClock, T>;
 
 /// The server path between the MII byte streams, generic in the two MII
 /// clocks (`R` receive, `T` transmit), the configuration `C` and the
@@ -464,7 +293,7 @@ pub type TxPathOf<T> = TxPathG<12, 4096, 13, DefaultClock, T>;
 /// `mii_tx.frames`) out.
 #[derive(Trace)]
 pub struct ArtyCore<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> {
-    pub rx_path: RxPath<R, DefaultClock>,
+    pub rx_path: RxNative32<R, DefaultClock>,
     pub fcs: FcsCheck,
     pub eth_rx: EthRx,
     pub arp: Arp,
@@ -473,9 +302,11 @@ pub struct ArtyCore<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> {
     pub udp4_rx: Udp4Rx,
     pub ipv6_rx: Ipv6Rx,
     pub icmp6: Icmpv6,
-    pub udp6_rx: Udp6Rx,
+    pub udp6_rx: UdpRx32Of<false>,
+    pub unreachable6: Icmp6Unreachable32<false>,
     pub server: NtpServer,
     pub route: NtpReplyRoute,
+    pub lat: crate::clocked_helpers::LatAdj,
     pub udp4_tx: Udp4Tx,
     pub udp6_tx: Udp6Tx,
     pub arb4: IpArb4,
@@ -491,17 +322,17 @@ pub struct ArtyCore<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> {
     pub idle_resolve: Idle<U<32>>,
     pub idle_lookup: Idle<U<32>>,
     pub idle_h3: Idle<EthHdr>,
-    pub idle_p3: Idle<FrameByte>,
+    pub idle_p3: Idle<FrameWord32>,
     pub idle_nd_resolve: Idle<U<128>>,
     pub drain_nd_learn: Drain<NdLearn>,
     pub idle_samples: Idle<Sample>,
     pub idle_miss: Idle<U<2>>,
     pub drain_lookup: Drain<ArpEntry>,
-    pub drain_stamps: Drain<Ts>,
+    pub drain_stamps: Drain<TxCompletion>,
 }
 
 /// The output arbiter (four sources).
-pub type TxArbOf = crate::tx_arb::TxArb;
+pub type TxArbOf = crate::tx_arb32::TxArb32;
 
 impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> Default for ArtyCore<R, T, C, S> {
     fn default() -> Self {
@@ -516,8 +347,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> Default for ArtyCore<R, T,
             ipv6_rx: Default::default(),
             icmp6: Default::default(),
             udp6_rx: Default::default(),
+            unreachable6: Default::default(),
             server: Default::default(),
             route: Default::default(),
+            lat: Default::default(),
             udp4_tx: Default::default(),
             udp6_tx: Default::default(),
             arb4: Default::default(),
@@ -608,62 +441,67 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
         let (step_o, step) = signal::<U<96>, DefaultClock>();
         let (step_en_o, step_en) = signal::<Bit, DefaultClock>();
         let (tx_latency_o, tx_latency) = signal::<U<64>, DefaultClock>();
+        let (route_lat_o, route_lat) = signal::<U<64>, DefaultClock>();
 
         // Receive path.
-        let (rxf_tx, rxf_rx) = chan::<FrameByte, DefaultClock>();
+        let (rxf_tx, rxf_rx) = chan::<FrameWord32, DefaultClock>();
         let (rxs_tx, rxs_rx) = chan::<Ts, DefaultClock>();
-        let (fcf_tx, fcf_rx) = chan::<FrameByte, DefaultClock>();
+        let (fcf_tx, fcf_rx) = chan::<FrameWord32, DefaultClock>();
         let (fcs_tx, fcs_rx) = chan::<Ts, DefaultClock>();
         let (arpm_tx, arpm_rx) = chan::<EthMeta, DefaultClock>();
-        let (arpp_tx, arpp_rx) = chan::<FrameByte, DefaultClock>();
+        let (arpp_tx, arpp_rx) = chan::<FrameWord32, DefaultClock>();
         let (v4m_tx, v4m_rx) = chan::<EthMeta, DefaultClock>();
-        let (v4p_tx, v4p_rx) = chan::<FrameByte, DefaultClock>();
+        let (v4p_tx, v4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (v6m_tx, v6m_rx) = chan::<EthMeta, DefaultClock>();
-        let (v6p_tx, v6p_rx) = chan::<FrameByte, DefaultClock>();
+        let (v6p_tx, v6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (i4m_tx, i4m_rx) = chan::<IpMeta, DefaultClock>();
-        let (i4p_tx, i4p_rx) = chan::<FrameByte, DefaultClock>();
+        let (i4p_tx, i4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (u4m_tx, u4m_rx) = chan::<IpMeta, DefaultClock>();
-        let (u4p_tx, u4p_rx) = chan::<FrameByte, DefaultClock>();
+        let (u4p_tx, u4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (i6m_tx, i6m_rx) = chan::<Ip6Meta, DefaultClock>();
-        let (i6p_tx, i6p_rx) = chan::<FrameByte, DefaultClock>();
-        let (u6m_tx, u6m_rx) = chan::<Ip6Meta, DefaultClock>();
-        let (u6p_tx, u6p_rx) = chan::<FrameByte, DefaultClock>();
+        let (i6p_tx, i6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (u6m_tx, u6m_rx) = chan::<IpDesc32, DefaultClock>();
+        let (open6m_tx, open6m_rx) = chan::<Meta, DefaultClock>();
+        let (open6p_tx, open6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (u6p_tx, u6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n4m_tx, n4m_rx) = chan::<Meta, DefaultClock>();
-        let (n4p_tx, n4p_rx) = chan::<FrameByte, DefaultClock>();
+        let (n4p_tx, n4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (n6m_tx, n6m_rx) = chan::<Meta, DefaultClock>();
-        let (n6p_tx, n6p_rx) = chan::<FrameByte, DefaultClock>();
+        let (n6p_tx, n6p_rx) = chan::<FrameWord32, DefaultClock>();
 
         // Transmit path.
         let (rm_tx, rm_rx) = chan::<NtpReplyMeta, DefaultClock>();
-        let (rp_tx, rp_rx) = chan::<FrameByte, DefaultClock>();
+        let (rp_tx, rp_rx) = chan::<FrameWord32, DefaultClock>();
         let (q4_tx, q4_rx) = chan::<UdpTxReq, DefaultClock>();
-        let (y4_tx, y4_rx) = chan::<FrameByte, DefaultClock>();
+        let (y4_tx, y4_rx) = chan::<FrameWord32, DefaultClock>();
         let (q6_tx, q6_rx) = chan::<Udp6TxReq, DefaultClock>();
-        let (y6_tx, y6_rx) = chan::<FrameByte, DefaultClock>();
+        let (y6_tx, y6_rx) = chan::<FrameWord32, DefaultClock>();
         let (ie4r_tx, ie4r_rx) = chan::<IpTxReq, DefaultClock>();
-        let (ie4p_tx, ie4p_rx) = chan::<FrameByte, DefaultClock>();
+        let (ie4p_tx, ie4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ut4r_tx, ut4r_rx) = chan::<IpTxReq, DefaultClock>();
-        let (ut4p_tx, ut4p_rx) = chan::<FrameByte, DefaultClock>();
+        let (ut4p_tx, ut4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ie6r_tx, ie6r_rx) = chan::<Ip6TxReq, DefaultClock>();
-        let (ie6p_tx, ie6p_rx) = chan::<FrameByte, DefaultClock>();
+        let (ie6p_tx, ie6p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (ic6r_tx, ic6r_rx) = chan::<Ip6TxReq, DefaultClock>();
+        let (ic6p_tx, ic6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ut6r_tx, ut6r_rx) = chan::<Ip6TxReq, DefaultClock>();
-        let (ut6p_tx, ut6p_rx) = chan::<FrameByte, DefaultClock>();
+        let (ut6p_tx, ut6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (a4r_tx, a4r_rx) = chan::<IpTxReq, DefaultClock>();
-        let (a4p_tx, a4p_rx) = chan::<FrameByte, DefaultClock>();
+        let (a4p_tx, a4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (a6r_tx, a6r_rx) = chan::<Ip6TxReq, DefaultClock>();
-        let (a6p_tx, a6p_rx) = chan::<FrameByte, DefaultClock>();
+        let (a6p_tx, a6p_rx) = chan::<FrameWord32, DefaultClock>();
         let (h0_tx, h0_rx) = chan::<EthHdr, DefaultClock>();
-        let (p0_tx, p0_rx) = chan::<FrameByte, DefaultClock>();
+        let (p0_tx, p0_rx) = chan::<FrameWord32, DefaultClock>();
         let (h1_tx, h1_rx) = chan::<EthHdr, DefaultClock>();
-        let (p1_tx, p1_rx) = chan::<FrameByte, DefaultClock>();
+        let (p1_tx, p1_rx) = chan::<FrameWord32, DefaultClock>();
         let (h2_tx, h2_rx) = chan::<EthHdr, DefaultClock>();
-        let (p2_tx, p2_rx) = chan::<FrameByte, DefaultClock>();
+        let (p2_tx, p2_rx) = chan::<FrameWord32, DefaultClock>();
         let (h3_tx, h3_rx) = chan::<EthHdr, DefaultClock>();
-        let (p3_tx, p3_rx) = chan::<FrameByte, DefaultClock>();
+        let (p3_tx, p3_rx) = chan::<FrameWord32, DefaultClock>();
         let (eh_tx, eh_rx) = chan::<EthHdr, DefaultClock>();
-        let (ep_tx, ep_rx) = chan::<FrameByte, DefaultClock>();
-        let (ef_tx, ef_rx) = chan::<FrameByte, DefaultClock>();
-        let (st_tx, st_rx) = chan::<Ts, DefaultClock>();
+        let (ep_tx, ep_rx) = chan::<FrameWord32, DefaultClock>();
+        let (ef_tx, ef_rx) = chan::<FrameWord32, DefaultClock>();
+        let (st_tx, st_rx) = chan::<TxCompletion, DefaultClock>();
 
         // Unused ends and client hooks.
         let (res_tx, res_rx) = chan::<U<32>, DefaultClock>();
@@ -733,7 +571,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                 join2(
                     join2(
                         self.fcs
-                            .run((rxf_rx, tie(U::<11>::new(0)), rxs_rx), (fcf_tx, fcs_tx)),
+                            .run((rxf_rx, rxs_rx), (fcf_tx, fcs_tx)),
                         self.eth_rx.run(
                             (fcf_rx, local_mac, sn_low, fcs_rx),
                             (arpm_tx, arpp_tx, v4m_tx, v4p_tx, v6m_tx, v6p_tx),
@@ -785,7 +623,16 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                                 ),
                                 (ie6r_tx, ie6p_tx, ndl_tx),
                             ),
-                            self.udp6_rx.run((u6m_rx, u6p_rx), (n6m_tx, n6p_tx)),
+                            join2(
+                                self.unreachable6.run(
+                                    (u6m_rx, u6p_rx, ie6r_rx, ie6p_rx),
+                                    (open6m_tx, open6p_tx, ic6r_tx, ic6p_tx),
+                                ),
+                                self.udp6_rx.run(
+                                    (open6m_rx, open6p_rx, tie(U::<16>::from(123u16))),
+                                    (n6m_tx, n6p_tx),
+                                ),
+                            ),
                         ),
                     ),
                     join2(
@@ -809,12 +656,16 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                                 tie(Bit::from_bool(C::KOD_ENABLE)),
                                 tie(U::<64>::new(rl_mult(C::RATE_SECRET) as u128)),
                                 tie(U::<16>::from(RL_LEAK_Q16)),
+                                tie(U::<128>::from(0u8)),
+                                tie(U::<12>::from(0u8)),
                             ),
                             (rm_tx, rp_tx),
                         ),
                         join2(
-                            self.route
-                                .run((rm_rx, rp_rx), (q4_tx, y4_tx, q6_tx, y6_tx, tx_latency_o)),
+                            join2(
+                                self.route.run((rm_rx, rp_rx), (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o)),
+                                self.lat.run((route_lat, tie(U::<64>::from(0u64))), tx_latency_o),
+                            ),
                             join2(
                                 self.udp4_tx
                                     .run((q4_rx, y4_rx, local_ip4_c), (ut4r_tx, ut4p_tx)),
@@ -829,7 +680,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                             self.arb4
                                 .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx), (a4r_tx, a4p_tx)),
                             self.arb6
-                                .run((ie6r_rx, ie6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
+                                .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
                         ),
                         join2(
                             self.ipv4_tx
@@ -887,7 +738,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
 // ---------------------------------------------------------------------
 
 /// The core of a top (what sits between the MII units): [`ArtyCore`] (the
-/// server path, Phase A) or [`ArtyCoreClient`](crate::top_client::ArtyCoreClient)
+/// server path, Phase A) or [`ArtyCoreClientNative32`](crate::top_native32::ArtyCoreClientNative32)
 /// (server and NTP client, the stratum-2 board), at the board's MII clocks.
 pub trait TopCore<R: Clock = ClkRx, T: Clock = ClkTx>:
     Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), Tx<FrameByte, T>>

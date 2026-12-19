@@ -1,30 +1,34 @@
-# Câblage du client : état final (T1.14)
+# Câblage du client NTP
 
-Le client NTP est câblé dans le top : `ArtyBoardWithClient` (`cargo run -p ntp_fpga --bin top_gen --
---with-client`) est la carte de strate 2 complète. `ArtyBoard` (serveur seul, `Standalone`) est inchangée :
-sa netlist est identique octet pour octet à celle d'avant T1.14.
+La carte de strate 2 dispose d'un chemin réseau natif 32 bits. Le profil de
+production utilise `--with-client --native32 --split-clocks` (horodatage 100 MHz,
+réseau 50 MHz, discipline 25 MHz). La variante `--with-client` utilise aussi
+les moteurs 32 bits avec une seule horloge système. Le serveur autonome
+`ArtyBoard` utilise les mêmes moteurs, avec une source de synchronisation
+indépendante.
 
 ## Sélection de la variante
 
-Le top est générique en son cœur : `ArtyTopOf<P, K>` (`rtl/src/top.rs`), `K: TopCore`.
+- `ArtyTop<C, S, P>` : serveur autonome `ArtyCore`, source `S: SyncSource`.
+- `ArtyBoardWithClient` (alias de `ArtyBoardNative32`) : cœur
+  `ArtyCoreClientNative32`, client et serveur, horloge système 100 MHz.
+- `ArtyBoardSplit32Of<C>` : cœur `ArtyCoreSplit32`, client et serveur,
+  horloges 100/50/25 MHz.
 
-- `ArtyTop<C, S, P>` = `ArtyTopOf<P, ArtyCore<ClkRx, ClkTx, C, S>>` : le chemin serveur seul (tests de
-  `rtl/tests/top.rs`, `ArtyBoard`). `S` reste la source de synchronisation (`Standalone`, `FixedSync`,
-  `FixedUnsync`, `ClientSync` sans client).
-- `ArtyBoardWithClient` = `ArtyTopOf<Board, ArtyCoreClient<ClkRx, ClkTx, Board, DisciplinedClock>>`
-  (`rtl/src/top_client.rs`) : serveur + client, synchronisation `ClientSync<C>`.
+Les profils intermédiaires `--transport32` et `--udp32` ont été retirés.
+Les conversions octet/mot restent à la frontière MII ; les canaux des
+protocoles transportent des `FrameWord32`.
 
-Un cœur distinct plutôt qu'un marqueur sur `S` : le client coupe des canaux du chemin serveur
-(démultiplexeurs, arbitres), ce qui changerait la netlist et la latence calibrée du serveur seul.
+## Détail historique du câblage (T1.14)
 
-## Ce qui est câblé
+Les détails et limitations ci-dessous documentent la première intégration du client. L’état courant du serveur à horloges séparées est décrit dans [COMPLETION.md](COMPLETION.md).
 
 | De | Vers | Type |
 |---|---|---|
-| `udp4_rx`, `udp6_rx` (paire NTP) | `demux4`, `demux6` (`NtpDemux`) | `Meta`, `FrameByte` |
-| sorties `srv` des démux | `server.meta4/req4`, `.meta6/req6` | `Meta`, `FrameByte` |
-| sorties `cli` des démux | `cmerge` (`MetaArb`, sources 0 = v4, 1 = v6) → `client.meta`, `.rep` | `Meta`, `FrameByte` |
-| `route` (réponses serveur) | `uarb4` / `uarb6` source 0 | `UdpTxReq` / `Udp6TxReq`, `FrameByte` |
+| `udp4_rx`, `udp6_rx` (paire NTP) | `demux4`, `demux6` (`NtpDemux`) | `Meta`, `FrameWord32` |
+| sorties `srv` des démux | `server.meta4/req4`, `.meta6/req6` | `Meta`, `FrameWord32` |
+| sorties `cli` des démux | `cmerge` (`MetaArb`, sources 0 = v4, 1 = v6) → `client.meta`, `.rep` | `Meta`, `FrameWord32` |
+| `route` (réponses serveur) | `uarb4` / `uarb6` source 0 | `UdpTxReq` / `Udp6TxReq`, `FrameWord32` |
 | `client.req4/pay4`, `.req6/pay6` | `uarb4` / `uarb6` source 1 | idem |
 | `uarb4` / `uarb6` (`UdpArb4`/`UdpArb6`, `rtl/src/udp_arb.rs`) | `udp4_tx` / `udp6_tx` | idem |
 | `client.arp_lookup`, `.arp_resolve` | `arp.lookup`, `.resolve` | `U<32>` |

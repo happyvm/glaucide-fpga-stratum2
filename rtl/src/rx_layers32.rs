@@ -8,7 +8,7 @@ use super::ipv6_rx::Ip6Meta;
 use super::prefix32::{PrefixHead32, PrefixStrip32};
 use super::stream::Meta;
 use super::stream32::FrameWord32;
-use super::udp32_compat::{Meta4, Meta6};
+use super::udp_meta32::{Meta4, Meta6};
 use super::udp_rx32::{UdpRx32, UdpRx32Of};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};

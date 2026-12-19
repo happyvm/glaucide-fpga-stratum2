@@ -84,12 +84,15 @@ Prérequis : `git`, une chaîne Rust (`cargo`), Python 3 ; voir [docs/user-guide
 tools/setup.sh                                # clone TxHDL au commit épinglé (third_party/hdl-txhdl)
 cargo test -p ntp_fpga                        # suites Rust (longues en mode debug : plusieurs minutes)
 python3 -m unittest discover tools/golden     # modèle de référence du protocole
-cargo run -p ntp_fpga --bin top_gen           # écrit out/top/ (serveur seul)
-cargo run -p ntp_fpga --bin top_gen -- --with-client   # variante stratum 2, même dossier
+cargo run -p ntp_fpga --bin top_gen           # écrit out/top/ (serveur seul, natif 32 bits)
+cargo run -p ntp_fpga --bin top_gen -- --with-client   # stratum 2, natif 32 bits
 cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 out/native32 # NTP RX/TX natif32
 cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks out/top # horodatage100 / réseau50 / discipline25 MHz
 vivado -mode batch -source tools/vivado/build.tcl      # profil de base, voir docs/bringup.md
 ```
+
+Les anciens profils intermédiaires `--transport32` et `--udp32` ont été retirés.
+Les variantes serveur seul et stratum 2 utilisent les moteurs réseau natifs 32 bits.
 
 Avant de construire pour un réseau réel, adaptez les adresses : [docs/config-guide.md](docs/config-guide.md).
 Les valeurs par défaut (`config::Board`) sont des adresses de documentation (`192.0.2.0/24`,

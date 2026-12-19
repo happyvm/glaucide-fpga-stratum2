@@ -87,8 +87,8 @@ pub mod prefix32;
 pub mod rx_layers32;
 #[path = "tx_arb32.rs"]
 pub mod tx_arb32;
-#[path = "udp32_compat.rs"]
-pub mod udp32_compat;
+#[path = "udp_meta32.rs"]
+pub mod udp_meta32;
 #[path = "udp4_tx32.rs"]
 pub mod udp4_tx32;
 #[path = "udp6_tx32.rs"]

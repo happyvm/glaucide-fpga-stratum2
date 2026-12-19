@@ -26,7 +26,6 @@ use ntp_fpga::config::{Board, BoardAconet, BoardChrony, BoardFrance, ConfigSet, 
 use ntp_fpga::ntp_server32::CMAC_CLIENTS;
 use ntp_fpga::top::{
     fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32Of,
-    ArtyBoardWithClient, ArtyBoardWithClient32, ArtyBoardWithClientUdp32,
 };
 use std::path::PathBuf;
 
@@ -159,8 +158,10 @@ fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let with_client = args.iter().any(|a| a == "--with-client");
-    let transport32 = args.iter().any(|a| a == "--transport32");
-    let udp32 = args.iter().any(|a| a == "--udp32");
+    assert!(
+        !args.iter().any(|a| a == "--transport32" || a == "--udp32"),
+        "legacy intermediate architectures were removed; use --with-client --native32"
+    );
     let split = args.iter().any(|a| a == "--split-clocks");
     let channels = if args.iter().any(|a| a == "--stock-channels") {
         Channels::Stock
@@ -199,14 +200,6 @@ fn main() {
         !native32 || with_client,
         "--native32 requires --with-client"
     );
-    assert!(
-        !udp32 || (with_client && transport32),
-        "--udp32 requires --with-client --transport32"
-    );
-    assert!(
-        !transport32 || with_client,
-        "--transport32 requires --with-client"
-    );
     let out = args
         .iter()
         .find(|a| !a.starts_with("--"))
@@ -227,14 +220,8 @@ fn main() {
         } else {
             split_board::<Board>(keys.as_ref(), channels)
         }
-    } else if native32 {
-        fix_rst_clash(&ArtyBoardNative32::verilog("arty_top"))
-    } else if udp32 {
-        fix_rst_clash(&ArtyBoardWithClientUdp32::verilog("arty_top"))
-    } else if transport32 {
-        fix_rst_clash(&ArtyBoardWithClient32::verilog("arty_top"))
     } else if with_client {
-        fix_rst_clash(&ArtyBoardWithClient::verilog("arty_top"))
+        fix_rst_clash(&ArtyBoardNative32::verilog("arty_top"))
     } else {
         fix_rst_clash(&ArtyBoard::verilog("arty_top"))
     };

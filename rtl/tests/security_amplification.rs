@@ -87,28 +87,45 @@ fn origin(s: &Sent) -> u64 {
 /// request: 90 + 4 bytes each way over IPv4, 110 + 4 over IPv6).
 #[test]
 fn reply_never_larger_than_request() {
-    let sizes4 = [48usize, 49, 56, 68, 100, 256, 576, 1000, 1400, 1471, 1472];
-    let sizes6 = [48usize, 49, 64, 300, 1000, 1451, 1452];
+    let sizes4 = [48usize, 49, 56, 68, 76, 80, 100, 256, 576, 1000, 1400, 1471, 1472];
+    let sizes6 = [48usize, 49, 64, 76, 80, 300, 1000, 1451, 1452];
+    // RFC 7822: the final unauthenticated extension is at least 28 bytes
+    // and aligned to four bytes. Invalid trailing lengths must be silent.
+    let request = |n: usize, nonce: u64| {
+        let mut p = ntp_payload(0x23, n, nonce);
+        let valid = n == 48 || (n >= 76 && n % 4 == 0);
+        if valid && n > 48 {
+            p[48..50].copy_from_slice(&0xf900u16.to_be_bytes());
+            p[50..52].copy_from_slice(&((n - 48) as u16).to_be_bytes());
+        }
+        (p, valid)
+    };
     let mut b = PinBench::new();
     let mut reqs: Vec<(u64, usize)> = vec![]; // (xmit, wire bytes)
     let mut k = 0u64;
     for &n in &sizes4 {
-        let f = ntp4_frame(PEER_MAC, src_k(k as u32), 40000, &ntp_payload(0x23, n, xmit(k)));
+        let (payload, valid) = request(n, xmit(k));
+        let f = ntp4_frame(PEER_MAC, src_k(k as u32), 40000, &payload);
         assert!(f.len() <= 1514);
-        reqs.push((xmit(k), wire_len(&f)));
+        if valid {
+            reqs.push((xmit(k), wire_len(&f)));
+        }
         b.frame(&f, 400, false);
         k += 1;
     }
     for &n in &sizes6 {
         let src = 0x2001_0DB8_0000_0000_0000_0000_0000_0002u128 | ((k as u128) << 64);
-        let f = ntp6_frame(PEER_MAC, src, 40000, &ntp_payload(0x23, n, xmit(k)));
+        let (payload, valid) = request(n, xmit(k));
+        let f = ntp6_frame(PEER_MAC, src, 40000, &payload);
         assert!(f.len() <= 1514);
-        reqs.push((xmit(k), wire_len(&f)));
+        if valid {
+            reqs.push((xmit(k), wire_len(&f)));
+        }
         b.frame(&f, 400, false);
         k += 1;
     }
     let sent = b.run::<FixedSync>(3000);
-    assert_eq!(sent.len(), reqs.len(), "one reply per request, nothing else");
+    assert_eq!(sent.len(), reqs.len(), "one reply per well-formed request; malformed extensions are silent");
     let mut total_in = 0;
     let mut total_out = 0;
     for (raw, t) in &sent {
