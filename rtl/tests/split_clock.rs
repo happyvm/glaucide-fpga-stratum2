@@ -6,7 +6,7 @@ use crate::cosim::Running;
 use ntp_fpga::clock::{DisciplinedClock, DisciplinedClockOf, INCR};
 use ntp_fpga::clocks::{ClkNet50 as N, ClkSync25 as S};
 use ntp_fpga::split_clock::{
-    ClockCommand, CommandReceiver, CommandSend, Cross, StatusReceive, StatusSend, TimeFeed,
+    ClockCommand, CommandReceiver, CommandSend, Cross, EventCross, StatusReceive, StatusSend, TimeFeed,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -32,6 +32,50 @@ impl Clock for OffsetNet {
     const NAME: &'static str = "offset_net";
     const PERIOD: u64 = 4;
     const PHASE: u64 = 1;
+}
+
+fn event_cross_keeps_order<W: Clock, R: Clock>() {
+    const COUNT: usize = 180;
+    let value = |i: usize| U::<128>::new((i as u128 + 1) * 0x1234_5678_9abc_def0_fedc_ba98_7654u128);
+    let (send, input) = chan::<U<128>, W>();
+    let (output, recv) = chan::<U<128>, R>();
+    let mut cross = EventCross::<U<128>, W, R>::default();
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let results = received.clone();
+    let driver = async {
+        for i in 0..COUNT {
+            loop {
+                W::rising().await;
+                if send.ready().to_bool() {
+                    send.send(value(i));
+                    break;
+                }
+            }
+        }
+    };
+    let sink = async {
+        for cycle in 0..8000 {
+            R::rising().await;
+            // Fill the registered channel, then exercise short and long stalls.
+            if cycle % 79 >= 17 && cycle % 7 != 3 {
+                if let Some(word) = recv.recv() {
+                    results.borrow_mut().push(word);
+                }
+            }
+        }
+    };
+    let mut sim = Running::new(join2(crate::cosim::replay_run!(cross, input, output), join2(driver, sink)));
+    for _ in 0..65000 {
+        sim.step();
+    }
+    assert_eq!(*received.borrow(), (0..COUNT).map(value).collect::<Vec<_>>());
+}
+
+#[test]
+fn event_cross_preserves_wide_words_under_backpressure() {
+    event_cross_keeps_order::<N, S>();
+    event_cross_keeps_order::<S, OffsetNet>();
+    event_cross_keeps_order::<F, N>();
 }
 fn time_feed<D: Clock, const DIV: u8>(initial: u128) -> bool {
     const MASK: u128 = (1u128 << 96) - 1;
@@ -291,7 +335,7 @@ fn utc_leap_crosses_25_to_100_mhz_and_updates_the_accumulator_once() {
 #[test]
 fn status_snapshots_never_mix_epochs() {
     let mut sender = StatusSend::default();
-    let mut cdc = Cross::default();
+    let mut cdc = EventCross::default();
     let mut receiver = StatusReceive::default();
     let (so, si) = signal::<Bit, S>();
     let (sto, sti) = signal::<U<8>, S>();

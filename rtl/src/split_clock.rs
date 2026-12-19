@@ -7,7 +7,7 @@ use crate::ntp_types::Sample;
 use txhdl::comp::{
     chan, join2, mux, signal, tie, Clock, DefaultClock as F, In, Out, Reg, Rx, Tx, Unit,
 };
-use txhdl::types::{Bit, U};
+use txhdl::types::{Bit, Transaction, Value, U};
 use txhdl::{check, lower, with, Trace, Transaction, Value};
 use txhdl_parts::cdc::ChanCdc;
 
@@ -19,6 +19,87 @@ pub type Cross<T, W, R> = ChanCdc![
     WriteClock = W,
     ReadClock = R
 ];
+
+/// Single outstanding event between related MMCM domains. The input channel
+/// owns the payload until the destination has accepted it and acknowledged
+/// the request. Keeping its head in place avoids copying a wide event into
+/// a separate FIFO memory. Use only for infrequent, backpressurable events;
+/// streaming words and periodic time/clock commands retain `Cross`.
+/// Published status snapshots are also suitable because their producer
+/// observes backpressure and sends the current status when ready.
+#[derive(Trace)]
+pub struct EventCross<T: Transaction + Value, W: Clock, R: Clock> {
+    pub request: Reg<Bit, W>,
+    pub pending: Reg<Bit, W>,
+    #[async_reg]
+    pub ack1: Reg<Bit, W>,
+    #[async_reg]
+    pub ack2: Reg<Bit, W>,
+    #[async_reg]
+    pub req1: Reg<Bit, R>,
+    #[async_reg]
+    pub req2: Reg<Bit, R>,
+    pub ack: Reg<Bit, R>,
+    _data: core::marker::PhantomData<T>,
+}
+
+impl<T: Transaction + Value, W: Clock, R: Clock> Default for EventCross<T, W, R> {
+    fn default() -> Self {
+        Self {
+            request: Default::default(),
+            pending: Default::default(),
+            ack1: Default::default(),
+            ack2: Default::default(),
+            req1: Default::default(),
+            req2: Default::default(),
+            ack: Default::default(),
+            _data: Default::default(),
+        }
+    }
+}
+
+#[lower]
+impl<T: Transaction + Value, W: Clock, R: Clock>
+    Unit<Rx<T, W>, Tx<T, R>> for EventCross<T, W, R>
+{
+    async fn run(&mut self, inp: Rx<T, W>, out: Tx<T, R>) {
+        join2(
+            async {
+                loop {
+                    W::rising().await;
+                    let pending = self.pending.get();
+                    let launch = !pending & Bit::from(inp.peek().is_some());
+                    let complete = pending & Bit::from(self.request.get() == self.ack2.get());
+                    check!(
+                        !pending | Bit::from(inp.peek().is_some()),
+                        "event head remains valid until acknowledgement"
+                    );
+                    let _ = inp.recv_if(complete);
+                    with!(self <= {
+                        launch ? {request: !self.request.get(), pending: Bit::One},
+                        complete ? pending: Bit::Zero,
+                        ack1: self.ack.get(), ack2: self.ack1.get(),
+                    });
+                }
+            },
+            async {
+                loop {
+                    R::rising().await;
+                    let req = self.req2.get();
+                    let accept = Bit::from(req != self.ack.get()) & out.ready();
+                    if accept.to_bool() {
+                        out.send(inp.head());
+                    }
+                    with!(self <= {
+                        accept ? ack: req,
+                        req1: self.request.get(), req2: self.req1.get(),
+                    });
+                }
+            },
+        )
+        .await;
+    }
+}
 
 /// Keep the clock generation in the lowest, unused bit of the exported
 /// time snapshot. Wire timestamps use the most significant 64 bits.
@@ -357,10 +438,10 @@ impl<const MASK_STEP: bool> Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>,
 #[derive(Trace)]
 pub struct SlowDiscipline<C: ConfigSet> {
     pub engine: crate::sync25::client_sync::ClientSync<C, true>,
-    pub samples: Cross<Sample, N, S>,
-    pub misses: Cross<U<2>, N, S>,
+    pub samples: EventCross<Sample, N, S>,
+    pub misses: EventCross<U<2>, N, S>,
     pub status_send: StatusSend,
-    pub status_cross: Cross<SyncStatus, S, N>,
+    pub status_cross: EventCross<SyncStatus, S, N>,
     pub status_receive: StatusReceive,
     pub command_send: CommandSend,
 }

@@ -41,7 +41,7 @@ use crate::net50::udp_arb32::{MetaArb32 as MetaArb, UdpArb432 as UdpArb4, UdpArb
 use crate::net50::udp_rx32::UdpRx32Of;
 use crate::ntp_types::Sample;
 use crate::split_clock::{
-    ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed,
+    ClockCommand, Cross, EpochTime, EventCross, MaskedCommandReceive, SlowDiscipline, TimeFeed,
 };
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
@@ -103,7 +103,10 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub sync: SlowDiscipline<C>,
     pub idle_h3: Idle<EthHdr>,
     pub idle_p3: Idle<FrameWord32>,
-    pub stamp_tx_cross: Cross<TxCompletion, Fast, DefaultClock>,
+    /// One completion per transmitted frame; the network consumer accepts
+    /// one per cycle. Even the shortest Gigabit frame leaves enough time
+    /// for the acknowledged event channel to finish its handshake.
+    pub stamp_tx_cross: EventCross<TxCompletion, Fast, DefaultClock>,
     pub stamp_input: TxStampInput,
 }
 
