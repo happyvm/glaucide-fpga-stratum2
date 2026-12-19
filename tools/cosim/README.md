@@ -100,6 +100,9 @@ simulation de la boucle entre l'entropie et le dernier horodatage reçu.
 Le retour de l'horodatage utilise désormais un canal enregistré. Le scénario
 de démarrage avec deux sources et le contrôle de l'espacement des premiers
 SFD après résolution du voisin passent tous deux en rejeu strict.
+Le même principe s'applique aux commandes de saut d'horloge des anciens
+cœurs monohorloges. Le test de démarrage iburst suivi d'un saut de 100 s
+passe en rejeu strict sur les variantes octets et UDP 32 bits.
 
 La validation post-routage des délais réels, la synthèse Vivado et les tests
 sur la carte constituent d'autres étapes de qualification. Le rejeu utilise
