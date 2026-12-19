@@ -46,3 +46,5 @@ ntp_server,default_tx_latency_values,elaboration constants
 security_amplification,old_colliding_sources_now_spread,Rust reference hash distribution
 security_amplification,colliding_set_depends_on_the_secret,Rust reference hash distribution
 stream,frame_byte_roundtrip,Rust value constructor
+tx_path,bias_constant_matches_its_definition,elaboration constant
+tx_transport32,bias_constant_matches_its_definition,elaboration constant

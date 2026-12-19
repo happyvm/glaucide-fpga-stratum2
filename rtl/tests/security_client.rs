@@ -33,7 +33,7 @@ use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::VecDeque;
 use std::future::Future;
-use txhdl::comp::{chan, join2, signal, tie, DefaultClock, Mem, Out, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, tie, Clock, DefaultClock, Mem, Out, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 const SEC: u64 = 1 << 32;
@@ -137,7 +137,8 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (lat6, lat6_i) = signal::<U<64>, DefaultClock>();
     let (time, time_i) = signal::<U<96>, DefaultClock>();
     let (rnd_o, rnd_i) = signal::<U<64>, DefaultClock>();
-    let (rxst_o, rx_stamp) = signal::<U<64>, DefaultClock>();
+    let (rxst_o, _client_stamp) = signal::<U<64>, DefaultClock>();
+    let (entropy_stamp_o, rx_stamp) = signal::<U<64>, DefaultClock>();
     let time_e = time_i.clone();
     let (meta_t, meta_r) = chan::<Meta, DefaultClock>();
     let (rep_t, rep_r) = chan::<FrameByte, DefaultClock>();
@@ -163,14 +164,28 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (a1, v1, e1) = it.next().unwrap();
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
-    let sim = Running::new(join2(crate::cosim::replay_run!(c,
-        (
-            a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
-            gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_r, arp_rsp_r,
-            nd_rsp_r,
+    // Both feedback signals are driven from registers in the generated
+    // circuit. Present the client's current receive timestamp before either
+    // future is polled, so the entropy state and the random word sampled by
+    // the client correspond to the same hardware edge.
+    let stamp_register = c.rxts;
+    let stamp_driver = async move {
+        loop {
+            DefaultClock::rising().await;
+            entropy_stamp_o.set(stamp_register.get());
+        }
+    };
+    let sim = Running::new(join2(stamp_driver, join2(
+        crate::cosim::replay_run!(ent, (tie(U::<64>::from(ENTROPY_SEED)), time_e, rx_stamp), rnd_o),
+        crate::cosim::replay_run!(c,
+            (
+                a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
+                gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_r, arp_rsp_r,
+                nd_rsp_r,
+            ),
+            (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
         ),
-        (al_t, ar_t, nl_t, nr_t, q4_t, p4_t, q6_t, p6_t, s_t, m_t, rxst_o),
-    ), crate::cosim::replay_run!(ent, (tie(U::<64>::from(ENTROPY_SEED)), time_e, rx_stamp), rnd_o)));
+    )));
     local_mac.set(U::<48>::from(OUR_MAC));
     local_ip4.set(U::<32>::from(LOCAL4));
     netmask.set(U::<32>::from(0xFFFF_FF00u32));

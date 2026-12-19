@@ -97,14 +97,16 @@ def replay_bench(bench, fst2tb, timeout, keep):
     tb = bench / 'tb.v'
     trace = bench / 'trace.vcd'
     long = trace.exists() and trace.stat().st_size >= 8 * 1024 * 1024
+    clocks = [line.split()[0] for line in (bench / 'dut.ports').read_text().splitlines() if len(line.split()) >= 2 and line.split()[1] == 'clock']
+    converter = 'event_replay.py' if len(clocks) > 1 or (clocks and clocks[0] != 'clk') else 'stream_replay.py'
     # Streaming also keeps the testbench independent of trace length, allowing
     # compile reuse. Use upstream fst2tb for exceptionally short waveforms
     # whose clock period cannot yet be inferred.
     generated = False
     if trace.exists():
-        generated = command([sys.executable, str(ROOT / 'tools/cosim/stream_replay.py'), '.'],
+        generated = command([sys.executable, str(ROOT / 'tools/cosim' / converter), '.'],
                             bench, bench / 'generator.log', timeout)
-        if not generated and (long or 'not enough rising edges' not in (bench / 'generator.log').read_text(errors='replace')):
+        if not generated and (long or 'not enough' not in (bench / 'generator.log').read_text(errors='replace')):
             return 'GENERATOR_FAIL'
     if not generated:
         trace_name = 'trace.vcd' if trace.exists() else 'trace.fst'
@@ -273,6 +275,7 @@ def main():
     parser.add_argument('--inventory', type=Path, help='reuse JSON output of cargo test --no-run --message-format=json')
     parser.add_argument('--shard', help='zero-based INDEX/COUNT for parallel local workers')
     parser.add_argument('--exclude', action='append', default=[], help='skip a suite in a split campaign')
+    parser.add_argument('--exclude-case', action='append', default=[], help='skip an exact suite:test in a split campaign')
     parser.add_argument('--previous', type=Path, action='append', default=[], help='skip successes recorded in a prior campaign')
     args = parser.parse_args()
     output = Path(os.environ.get('GLAUCIDE_COSIM_OUTPUT', ROOT / 'out/cosim')).resolve()
@@ -290,7 +293,7 @@ def main():
     for selector in args.cases:
         if not any(selector == c[0] or selector == f'{c[0]}:{c[1]}' for c in available):
             parser.error(f'test selector not present in inventory: {selector}')
-    cases = [c for c in available if c[0] not in args.exclude]
+    cases = [c for c in available if c[0] not in args.exclude and f'{c[0]}:{c[1]}' not in args.exclude_case]
     previous = set()
     for path in args.previous:
         with path.open() as stream:
