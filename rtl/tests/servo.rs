@@ -886,6 +886,7 @@ fn drives_the_disciplined_clock() {
     let (tx, rx) = chan::<Selected, DefaultClock>();
     let (poll, poll_i) = signal::<U<8>, DefaultClock>();
     let (time_o, time_i) = signal::<U<96>, DefaultClock>();
+    let (feedback_o, feedback_i) = signal::<U<96>, DefaultClock>();
     let (trim_o, trim_i) = signal::<U<32>, DefaultClock>();
     let (step_o, step_i) = signal::<U<96>, DefaultClock>();
     let (se_o, se_i) = signal::<Bit, DefaultClock>();
@@ -895,15 +896,23 @@ fn drives_the_disciplined_clock() {
     let (stepped_o, stepped_i) = signal::<Bit, DefaultClock>();
     let s: &'static mut Servo = Box::leak(Box::default());
     let c: &'static mut DisciplinedClock = Box::leak(Box::default());
-    // The servo's time input is the clock's output.
+    // Both ends sample the same hardware edge. Publish the accumulator's
+    // current register before polling the servo, which drives the clock.
     let time_tap = time_i.clone();
-    let mut sim = Running::new(join2(
-        crate::cosim::replay_run!(s, (rx, poll_i, time_i), (trim_o, step_o, se_o, st_o, sy_o, corrected_o)),
+    let accumulator = c.acc;
+    let feedback = async move {
+        loop {
+            DefaultClock::rising().await;
+            feedback_o.set(accumulator.get());
+        }
+    };
+    let mut sim = Running::new(join2(feedback, join2(
+        crate::cosim::replay_run!(s, (rx, poll_i, feedback_i), (trim_o, step_o, se_o, st_o, sy_o, corrected_o)),
         crate::cosim::replay_run!(c,
             (trim_i.clone(), step_i.clone(), se_i.clone()),
             (time_o, stepped_o),
         ),
-    ));
+    )));
     poll.set(U::<8>::from(4u8));
     let mut times: Vec<u128> = vec![];
     let mut trims: Vec<u32> = vec![];
