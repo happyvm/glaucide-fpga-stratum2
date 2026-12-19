@@ -86,7 +86,7 @@
 //! `init` multiplexer); each of the two 64-bit additions has its own
 //! pipeline stage. Cost: 7 × 64 + 1 = 449 flip-flops (state, `init`, the
 //! three output registers), two 64-bit adders.
-use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -233,6 +233,49 @@ impl Unit<(In<U<64>>, In<U<96>>, In<U<64>>), Out<U<64>>> for Entropy {
                 s0d: s0,
                 out: rotl23(self.sum.get()) + self.s0d.get(),
             });
+        }
+    }
+}
+
+/// Transfer changes to the last received timestamp through a registered
+/// channel. The entropy output and client timestamp form a feedback loop;
+/// a direct pair of simulation wires makes the result depend on poll order.
+/// The event changes far less frequently than the network clock.
+#[derive(Trace, Default)]
+pub struct EntropyEventSend {
+    pub sent: Reg<U<64>>,
+}
+
+#[lower]
+impl Unit<In<U<64>>, Tx<U<64>>> for EntropyEventSend {
+    async fn run(&mut self, stamp: In<U<64>>, events: Tx<U<64>>) {
+        loop {
+            DefaultClock::rising().await;
+            let value = stamp.get();
+            if (Bit::from(value != self.sent.get()) & events.ready()).to_bool() {
+                events.send(value);
+                self.sent.set(value);
+            }
+        }
+    }
+}
+
+/// Hold the most recently delivered timestamp for continuous PRNG stirring.
+#[derive(Trace, Default)]
+pub struct EntropyEventReceive {
+    pub value: Reg<U<64>>,
+}
+
+#[lower]
+impl Unit<Rx<U<64>>, Out<U<64>>> for EntropyEventReceive {
+    async fn run(&mut self, events: Rx<U<64>>, stamp: Out<U<64>>) {
+        loop {
+            DefaultClock::rising().await;
+            let value = events.head();
+            let pop = Bit::from(events.peek().is_some());
+            let _ = events.recv_if(pop);
+            with!(self <= {pop ? value:value});
+            stamp.set(self.value.get());
         }
     }
 }

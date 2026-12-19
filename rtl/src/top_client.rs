@@ -126,7 +126,7 @@
 use crate::arp::{Arp, ArpEntry};
 use crate::clock::{DisciplinedClock, INCR};
 use crate::config::{Config, ConfigSet};
-use crate::entropy::Entropy;
+use crate::entropy::{Entropy, EntropyEventReceive, EntropyEventSend};
 use crate::eth_rx::{EthMeta, EthRx};
 use crate::eth_tx::{EthHdr, EthTx};
 use crate::fcs_check::FcsCheck;
@@ -183,7 +183,10 @@ pub trait ClockSource:
     Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)> + Lower + Port + Traceable + Default
 {
 }
-impl<const PIPE: bool, const MASKED: bool> ClockSource for crate::clock::DisciplinedClockOf<PIPE, MASKED> {}
+impl<const PIPE: bool, const MASKED: bool> ClockSource
+    for crate::clock::DisciplinedClockOf<PIPE, MASKED>
+{
+}
 
 /// `(A - 1) * INCR`: what [`WarpAdd`] adds per cycle.
 pub const fn warp_step(a: u64) -> u128 {
@@ -276,6 +279,8 @@ pub struct ArtyCoreClient<
     pub cmerge: MetaArb,
     pub client: NtpClient,
     pub entropy: Entropy,
+    pub entropy_receive: EntropyEventReceive,
+    pub entropy_send: EntropyEventSend,
     pub nbr: NbrCache,
     pub server: NtpServer,
     pub route: NtpReplyRoute,
@@ -319,6 +324,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, N: NetworkMode<R, T>> Def
             cmerge: Default::default(),
             client: Default::default(),
             entropy: Default::default(),
+            entropy_receive: Default::default(),
+            entropy_send: Default::default(),
             nbr: Default::default(),
             server: Default::default(),
             route: Default::default(),
@@ -425,6 +432,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, N: NetworkMode<R, T>>
         // Entropy wires (F3).
         let (rnd_o, rnd) = signal::<U<64>, DefaultClock>();
         let (rx_stamp_o, rx_stamp) = signal::<U<64>, DefaultClock>();
+        let (entropy_event_tx, entropy_event_rx) = chan::<U<64>, DefaultClock>();
+        let (entropy_stamp_o, entropy_stamp) = signal::<U<64>, DefaultClock>();
         let time_f = time.clone();
 
         // Receive path.
@@ -673,55 +682,65 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, N: NetworkMode<R, T>>
                                         (route_lat, tie(U::<64>::from(N::TX_ADJ))),
                                         tx_latency_o,
                                     ),
-                                    self.entropy.run(
-                                        (
-                                            tie(U::<64>::new(C::ENTROPY_SEED as u128)),
-                                            time_f,
-                                            rx_stamp,
+                                    join2(
+                                        self.entropy_receive.run(entropy_event_rx, entropy_stamp_o),
+                                        self.entropy.run(
+                                            (
+                                                tie(U::<64>::new(C::ENTROPY_SEED as u128)),
+                                                time_f,
+                                                entropy_stamp,
+                                            ),
+                                            rnd_o,
                                         ),
-                                        rnd_o,
                                     ),
                                 ),
                             ),
                         ),
                         join2(
-                            self.client.run(
-                                (
-                                    up0_addr,
-                                    up0_v6,
-                                    up0_en,
-                                    up1_addr,
-                                    up1_v6,
-                                    up1_en,
-                                    up2_addr,
-                                    up2_v6,
-                                    up2_en,
-                                    up3_addr,
-                                    up3_v6,
-                                    up3_en,
-                                    local_ip4_e,
-                                    netmask,
-                                    gateway,
-                                    gateway6,
-                                    local_ll_c,
-                                    local_gua_c,
-                                    gua_valid_c,
-                                    local_mac_e,
-                                    poll_log2_b,
-                                    precision_c,
-                                    tie(U::<64>::new((CLIENT_TX_LATENCY_V4 + N::TX_ADJ) as u128)),
-                                    tie(U::<64>::new((CLIENT_TX_LATENCY_V6 + N::TX_ADJ) as u128)),
-                                    time_e,
-                                    rnd,
-                                    cm_rx,
-                                    cp_rx,
-                                    lr_rx,
-                                    ndr_rx,
+                            join2(
+                                self.client.run(
+                                    (
+                                        up0_addr,
+                                        up0_v6,
+                                        up0_en,
+                                        up1_addr,
+                                        up1_v6,
+                                        up1_en,
+                                        up2_addr,
+                                        up2_v6,
+                                        up2_en,
+                                        up3_addr,
+                                        up3_v6,
+                                        up3_en,
+                                        local_ip4_e,
+                                        netmask,
+                                        gateway,
+                                        gateway6,
+                                        local_ll_c,
+                                        local_gua_c,
+                                        gua_valid_c,
+                                        local_mac_e,
+                                        poll_log2_b,
+                                        precision_c,
+                                        tie(U::<64>::new(
+                                            (CLIENT_TX_LATENCY_V4 + N::TX_ADJ) as u128,
+                                        )),
+                                        tie(U::<64>::new(
+                                            (CLIENT_TX_LATENCY_V6 + N::TX_ADJ) as u128,
+                                        )),
+                                        time_e,
+                                        rnd,
+                                        cm_rx,
+                                        cp_rx,
+                                        lr_rx,
+                                        ndr_rx,
+                                    ),
+                                    (
+                                        lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx, cq6_tx,
+                                        cy6_tx, smp_tx, miss_tx, rx_stamp_o,
+                                    ),
                                 ),
-                                (
-                                    lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx, cq6_tx,
-                                    cy6_tx, smp_tx, miss_tx, rx_stamp_o,
-                                ),
+                                self.entropy_send.run(rx_stamp, entropy_event_tx),
                             ),
                             join2(
                                 self.uarb4

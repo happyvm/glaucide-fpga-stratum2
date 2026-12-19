@@ -9,15 +9,16 @@ use crate::net50::config::{Config, ConfigSet};
 use crate::net50::control32::{
     ArpControl32 as Arp, Icmp4Control32 as IcmpEcho, Icmp6Control32 as Icmpv6,
 };
-use crate::net50::entropy::Entropy;
+use crate::net50::entropy::{Entropy, EntropyEventReceive, EntropyEventSend};
 use crate::net50::eth_rx::EthMeta;
 use crate::net50::eth_rx32::EthRx32 as EthRx;
 use crate::net50::eth_tx::EthHdr;
 use crate::net50::eth_tx32::EthTx32 as EthTx;
 use crate::net50::fcs32::FcsCheck32 as FcsCheck;
-use crate::net50::icmpv6::NdLearn;
 use crate::net50::icmp6_unreachable32::Icmp6Unreachable32;
+use crate::net50::icmpv6::NdLearn;
 use crate::net50::ip_arb32::{IpArb432 as IpArb4, IpArb632 as IpArb6};
+use crate::net50::ip_rx32::IpDesc32;
 use crate::net50::ipv4_rx::IpMeta;
 use crate::net50::ipv4_tx32::{IpTxReq, Ipv4Tx32 as Ipv4Tx};
 use crate::net50::ipv6_rx::Ip6Meta;
@@ -30,22 +31,23 @@ use crate::net50::ntp_reply_route32::{
 };
 use crate::net50::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
 use crate::net50::ntp_server32::{NtpServer32Of, TxStampInput};
-use crate::net50::ip_rx32::IpDesc32;
 use crate::net50::rx_layers32::{
     Ipv4Datagrams32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, UdpDatagrams32,
 };
 use crate::net50::tx_arb32::TxArb32 as TxArbOf;
 use crate::net50::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
 use crate::net50::udp6_tx32::{Udp6Tx32 as Udp6Tx, Udp6TxReq};
-use crate::net50::udp_rx32::UdpRx32Of;
 use crate::net50::udp_arb32::{MetaArb32 as MetaArb, UdpArb432 as UdpArb4, UdpArb632 as UdpArb6};
+use crate::net50::udp_rx32::UdpRx32Of;
 use crate::ntp_types::Sample;
-use crate::split_clock::{ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed};
+use crate::split_clock::{
+    ClockCommand, Cross, EpochTime, MaskedCommandReceive, SlowDiscipline, TimeFeed,
+};
 use crate::stream::{FrameByte, Meta, Ts};
 use crate::stream32::FrameWord32;
-use crate::tx_words32::TxCompletion;
 use crate::top::TopCore;
 use crate::top_client::ClockSource;
+use crate::tx_words32::TxCompletion;
 use txhdl::comp::DefaultClock as Fast;
 use txhdl::comp::{chan, join2, signal, tie, Clock, In, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
@@ -79,6 +81,8 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> {
     pub cmerge: MetaArb,
     pub client: NtpClient32Of<true, C>,
     pub entropy: Entropy,
+    pub entropy_receive: EntropyEventReceive,
+    pub entropy_send: EntropyEventSend,
     pub nbr: NbrCache,
     pub server: NtpServer32Of<C, true>,
     pub route: NtpReplyRoute,
@@ -130,6 +134,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default for ArtyCoreSplit
             cmerge: Default::default(),
             client: Default::default(),
             entropy: Default::default(),
+            entropy_receive: Default::default(),
+            entropy_send: Default::default(),
             nbr: Default::default(),
             server: Default::default(),
             route: Default::default(),
@@ -246,6 +252,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         // Entropy wires (F3).
         let (rnd_o, rnd) = signal::<U<64>, DefaultClock>();
         let (rx_stamp_o, rx_stamp) = signal::<U<64>, DefaultClock>();
+        let (entropy_event_tx, entropy_event_rx) = chan::<U<64>, DefaultClock>();
+        let (entropy_stamp_o, entropy_stamp) = signal::<U<64>, DefaultClock>();
         let time_f = time.clone();
 
         // Receive path.
@@ -539,49 +547,63 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             self.lat
                                 .run((route_lat, tie(U::<64>::from(0u64))), tx_latency_o),
                             join2(
-                                self.entropy.run(
-                                    (tie(U::<64>::new(C::ENTROPY_SEED as u128)), time_f, rx_stamp),
-                                    rnd_o,
+                                join2(
+                                    self.entropy_receive.run(entropy_event_rx, entropy_stamp_o),
+                                    self.entropy.run(
+                                        (
+                                            tie(U::<64>::new(C::ENTROPY_SEED as u128)),
+                                            time_f,
+                                            entropy_stamp,
+                                        ),
+                                        rnd_o,
+                                    ),
                                 ),
-                                self.client.run(
-                                    (
-                                        up0_addr,
-                                        up0_v6,
-                                        up0_en,
-                                        up1_addr,
-                                        up1_v6,
-                                        up1_en,
-                                        up2_addr,
-                                        up2_v6,
-                                        up2_en,
-                                        up3_addr,
-                                        up3_v6,
-                                        up3_en,
-                                        local_ip4_e,
-                                        netmask,
-                                        gateway,
-                                        gateway6,
-                                        local_ll_c,
-                                        local_gua_c,
-                                        gua_valid_c,
-                                        local_mac_e,
-                                        poll_log2_b,
-                                        precision_c,
-                                        tie(U::<64>::new((CLIENT_TX_LATENCY_V4 + 0u64) as u128)),
-                                        tie(U::<64>::new((CLIENT_TX_LATENCY_V6 + 0u64) as u128)),
-                                        time_e,
-                                        rnd,
-                                        cm_rx,
-                                        cp_rx,
-                                        lr_rx,
-                                        ndr_rx,
-                                        client_stamp,
-                                        client_present,
+                                join2(
+                                    self.client.run(
+                                        (
+                                            up0_addr,
+                                            up0_v6,
+                                            up0_en,
+                                            up1_addr,
+                                            up1_v6,
+                                            up1_en,
+                                            up2_addr,
+                                            up2_v6,
+                                            up2_en,
+                                            up3_addr,
+                                            up3_v6,
+                                            up3_en,
+                                            local_ip4_e,
+                                            netmask,
+                                            gateway,
+                                            gateway6,
+                                            local_ll_c,
+                                            local_gua_c,
+                                            gua_valid_c,
+                                            local_mac_e,
+                                            poll_log2_b,
+                                            precision_c,
+                                            tie(U::<64>::new(
+                                                (CLIENT_TX_LATENCY_V4 + 0u64) as u128,
+                                            )),
+                                            tie(U::<64>::new(
+                                                (CLIENT_TX_LATENCY_V6 + 0u64) as u128,
+                                            )),
+                                            time_e,
+                                            rnd,
+                                            cm_rx,
+                                            cp_rx,
+                                            lr_rx,
+                                            ndr_rx,
+                                            client_stamp,
+                                            client_present,
+                                        ),
+                                        (
+                                            lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx,
+                                            cq6_tx, cy6_tx, smp_tx, miss_tx, rx_stamp_o,
+                                        ),
                                     ),
-                                    (
-                                        lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx, cq6_tx,
-                                        cy6_tx, smp_tx, miss_tx, rx_stamp_o,
-                                    ),
+                                    self.entropy_send.run(rx_stamp, entropy_event_tx),
                                 ),
                             ),
                         ),
@@ -605,7 +627,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx), (a4r_tx, a4p_tx)),
                         ),
                         join2(
-                            self.arb6.run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
+                            self.arb6
+                                .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
                             join2(
                                 self.ipv4_tx
                                     .run((a4r_rx, a4p_rx, local_ip4_d), (h1_tx, p1_tx)),
@@ -633,7 +656,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                 self.idle_p3.run((), p3_tx),
                                 join2(
                                     self.stamp_tx_cross.run(st_rx, net_st_tx),
-                                    self.stamp_input.run(net_st_rx, (tx_stamp_o, stamp_present_o, client_present_o)),
+                                    self.stamp_input.run(
+                                        net_st_rx,
+                                        (tx_stamp_o, stamp_present_o, client_present_o),
+                                    ),
                                 ),
                             ),
                         ),
