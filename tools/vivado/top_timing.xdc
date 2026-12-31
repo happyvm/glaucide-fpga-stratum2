@@ -1,7 +1,6 @@
 # Timing constraints of the board top (task T1.11), in addition to
 # constraints/arty_a7_100.xdc (pins, MII I/O delays, primary clocks).
 # Instance names are those of rtl/hdl/arty_top_board.v.
-# Not checked with Vivado (not available where this was written).
 
 # eth_ref_clk: 25 MHz from MMCM CLKOUT1, forwarded by the ODDR u_ref_oddr.
 # It only feeds the PHY's reference input; no data is timed against it.

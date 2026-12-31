@@ -54,9 +54,10 @@ def verify_wiring(top):
                 instance, port = endpoint.split(".")
                 ports(instance, parent, **stream(port, f"{link}_{side}"))
 
+    track = only(r"\.track\((route_tie\d+)\)", core)
     ports("route", poll4="poll4", poll6="poll6", control4="control4", control6="control6",
-          arp="arp_grant", finished="finished", reserve="reserve", track="route_tie6")
-    only(r"^  assign route_tie6 = 1'b1;$", core)
+          arp="arp_grant", finished="finished", reserve="reserve", track=track)
+    only(rf"^  assign {track} = 1'b1;$", core)
     channel("rm", "server.reply_meta", "route.meta")
     channel("rp", "server.reply", "route.reply")
     for family, control, index in (("4", "ie4", 1), ("6", "ic6", 2)):

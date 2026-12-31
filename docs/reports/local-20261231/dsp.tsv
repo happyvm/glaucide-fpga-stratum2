@@ -1,0 +1,11 @@
+cell	analysis	slack
+u_top/core/lat/product	min	2.339
+u_top/core/lat/product	max	1.495
+u_top/core/sync/engine/selection/mp_reg	min	0.257
+u_top/core/sync/engine/selection/mp_reg	max	36.322
+u_top/core/sync/engine/selection/mp_reg__0	min	0.288
+u_top/core/sync/engine/selection/mp_reg__0	max	35.998
+u_top/core/sync/engine/selection/prod	min	0.723
+u_top/core/sync/engine/selection/prod	max	32.969
+u_top/core/sync/engine/selection/prod__0	min	0.723
+u_top/core/sync/engine/selection/prod__0	max	33.294

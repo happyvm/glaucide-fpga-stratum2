@@ -1,5 +1,9 @@
 # Suivi des preuves formelles
 
+## Traversées et reprise du lot 23
+
+Le [rapport de qualification](reports/local-20261231/README.md) couvre les FIFO d’événements et de crédits RX, la propagation des transitions TX vers NET et le transfert du pointeur de commit avec arrêt TX et perte du verrouillage. Le nouveau témoin part d’un pointeur non nul. Il détecte la levée anticipée du reset même si TX reste arrêté. La cohérence entre phase et SFD lors d’une capture sur des fronts SYS distincts reste à établir.
+
 ## Admission et service du 31 décembre 2026
 
 Le [lot 22](reports/qualification-20261231/README.md) vérifie par SAT la décision du limiteur et par induction le compteur d’une case symbolique. Les lectures des autres cases restent libres. Pour le routeur, 47 assertions passent sur cinq configurations. La borne N × G + 1 cycles commence au premier front éligible et suppose une fin de trame dans les G cycles pour chaque engagement restant, une demande persistante et aucun reset. Elle s’arrête à la prise de la demande. Les 17 témoins de la petite configuration incluent une fin tardive hors contrat.

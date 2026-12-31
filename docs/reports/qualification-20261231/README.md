@@ -90,6 +90,8 @@ bash "$r/run.sh" cosim
 bash "$r/run.sh" timing out/t3-path-20261231
 ```
 
+À partir du [lot 23](../local-20261231/README.md), les contrôles régénèrent les profils actuels. Pour les trois routages historiques, `timing` vérifie la correspondance structurelle avec le lot 21. Si le répertoire contient `final/`, il vérifie les empreintes des sources SFD, les mesures du nouveau routage et la validation aux deux coins.
+
 Le mode `all` prend le même répertoire Vivado que `timing`, ajoute la suite Rust et le test long, puis exécute les cinq étapes. Il relit les rapports de placement. Il ne lance aucune charge réseau ni programmation. Le mode `checks` utilise le CSV de référence. La variable facultative `MIX_LOGS` permet de revérifier les journaux bruts sur une copie de travail.
 
 Les modes `checks` et `timing` ont été exécutés directement. Les autres contrôles ont été exécutés séparément. Les 233 tests Python et les quatre contrôles de matrice passent. Sur 32 scénarios Rust ciblés, 25 passent strictement sur 179 bancs, six utilisent la qualification de `ready` sur 517 bancs et un relève du code hôte. Voir les [13 scénarios TX](../tx-accuracy-20261230/cosim.csv), les [dix scénarios KoD](../kod-policy-20261230/cosim.csv) et les [neuf scénarios CRC et flux](ready.csv). La reprise retrouve les neuf succès. Une empreinte changée entraîne le rejeu du seul test concerné sur deux fragments.

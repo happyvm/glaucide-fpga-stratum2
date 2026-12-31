@@ -1,5 +1,9 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Validation du bitstream SFD du lot 23
+
+Le [rapport post-routage](reports/local-20261231/README.md) établit +0,951 ns en setup vers l’expiration TX et +12 ps en hold à l’entrée du canal de temps NET. Les 64 destinations de T3 passent avec au moins +1,495 ns de setup et +194 ps de hold. Les deux coins, les onze ports MII et les exceptions sont vérifiés. Le timing doit être recalculé à chaque nouvelle image.
+
 ## Contrôle des rapports du lot 22
 
 Le [contrôle automatisé](reports/qualification-20261231/README.md) relit les trois routages du lot 21 et vérifie notamment huit horloges, neuf chemins internes avec incertitude de hold et les exceptions. Les sept altérations de contrôle sont détectées sur chaque routage. La justification des alertes de méthodologie et la validation des contraintes du PHY restent ouvertes.

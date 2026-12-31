@@ -2,6 +2,10 @@
 
 Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100T, écrit en TxHDL (Rust → Verilog).
 
+## Qualification locale du lot 23
+
+Le [routage SFD du 31 décembre](reports/local-20261231/README.md) utilise 88,39 % des slices. Les deux modèles de délai passent. La simulation Rust respecte désormais le cycle de fin FCS et les accords simultanés du routeur. Les deux cas gigabit et le sondage concurrent en MII concordent avec le Verilog. La carte conserve `73712ac`.
+
 ## Qualification locale du lot 22
 
 Le [31 décembre](reports/qualification-20261231/README.md), les cinq profils du lot 21 ont été régénérés à l’identique et leurs trois routages de référence vérifiés sur rapports. Les 233 tests Python et 32 scénarios ciblés de co-simulation passent, dont six avec comparaison transactionnelle et un test hôte. Un recul injecté de 312,32 µs permet de répéter T2 sur le MII simulé avec LI 3 et strate 16. Ce recul est inférieur au seuil minimal des commandes du servo. Les sauts accessibles au profil restent à qualifier. La carte et le profil LAN restent inchangés.

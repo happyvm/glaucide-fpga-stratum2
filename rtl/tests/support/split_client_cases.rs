@@ -1181,10 +1181,10 @@ fn server_answers_while_client_polls() {
     assert!(b.drain_starts.iter().any(|n| (cg..=cend).contains(n)),
         "reply must compete during the client UDP grant");
     let client_fcs = *b.fcs_ends.iter().find(|&&n| n > cend).expect("client FCS");
-    // In this Rust join the route runs before eth_tx, so it can observe
-    // finished one NET edge later than the combinational wire in Verilog.
+    // The FCS completion is a direct wire. Its credit must be returned
+    // on the same NET edge, including in the Rust scheduler.
     let empty = *b.route_empty.iter().find(|&&n| n > cend).expect("credit return");
-    assert!(empty == client_fcs || empty == client_fcs + 2, "late or early FCS credit");
+    assert_eq!(empty, client_fcs, "late or early FCS credit");
     // Each NET edge spans two SYS cycles. One for route.take, one for uarb4.
     assert_eq!(server[0].0, empty + 4, "first eligible server grant");
     assert!(reply.unwrap().sfd_tick > query.unwrap().sfd_tick);

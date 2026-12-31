@@ -53,6 +53,40 @@ use txhdl::comp::DefaultClock as Fast;
 use txhdl::comp::{chan, join2, signal, tie, Clock, In, Out, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
+
+/// The route and the arbiters exchange direct wires in both directions.
+/// In the circuit, reserve depends only on registered hold and drain. In
+/// Rust we must publish that value before polling the arbiters, then run
+/// the route with their current grants. Check its own output on every edge.
+/// The structural lowering connects the route output directly as usual.
+async fn schedule_tx<R: std::future::Future<Output = ()>>(
+    hold: txhdl::comp::Reg<U<9>, DefaultClock>,
+    drain: txhdl::comp::Reg<U<14>, DefaultClock>,
+    reserve: Out<Bit, DefaultClock>,
+    route: impl FnOnce(Out<Bit, DefaultClock>) -> R,
+    latency: impl std::future::Future<Output = ()>,
+    grants: impl std::future::Future<Output = ()>,
+) {
+    let (observed_o, observed) = signal::<Bit, DefaultClock>();
+    let reserved = || Bit::from_bool(hold.get() != 0u8 || drain.get() != 0u8);
+    let publish = async {
+        loop {
+            DefaultClock::rising().await;
+            reserve.set(reserved());
+        }
+    };
+    let check = async {
+        loop {
+            DefaultClock::rising().await;
+            assert_eq!(observed.get(), reserved(), "TX reservation changed during evaluation");
+        }
+    };
+    join2(
+        join2(publish, grants),
+        join2(route(observed_o), join2(check, latency)),
+    )
+    .await;
+}
 pub const CLIENT_TX_LATENCY_V4: u64 = TX_LATENCY_V4;
 pub const CLIENT_TX_LATENCY_V6: u64 = TX_LATENCY_V6;
 /// The board waits for the 100 Mb/s MII calendar before admission. A
@@ -527,153 +561,158 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
             join2(
                 join2(
                     join2(
-                        join2(
-                            self.demux6
-                                .run((n6m_rx, n6p_rx), (s6m_tx, s6p_tx, c6m_tx, c6p_tx)),
-                            self.cmerge
-                                .run((c4m_rx, c4p_rx, c6m_rx, c6p_rx), (cm_tx, cp_tx)),
-                        ),
-                        join2(
-                            self.nbr.run((ndl_rx, ndlk_rx, tie(Bit::Zero)), (ndr_tx,)),
-                            join2(
-                                self.server.run(
-                                    (
-                                        s4m_rx,
-                                        s4p_rx,
-                                        s6m_rx,
-                                        s6p_rx,
-                                        time_c,
-                                        synced,
-                                        stratum,
-                                        ref_id,
-                                        ref_id6,
-                                        ref_ts,
-                                        root_delay,
-                                        root_disp,
-                                        precision_b,
-                                        tx_latency,
-                                        rate_limit,
-                                        tie(Bit::from_bool(C::KOD_ENABLE)),
-                                        tie(U::<64>::new(rl_mult(C::RATE_SECRET) as u128)),
-                                        tie(U::<16>::from(RL_LEAK_Q16)),
-                                        tx_stamp,
-                                        stamp_present,
-                                    ),
-                                    (rm_tx, rp_tx, compare_o),
-                                ),
-                                self.route
-                                    .run((rm_rx, rp_rx, poll4, poll6,
-                                        control4, control6, arp_grant, finished, tie(Bit::from_bool(MII_ADMISSION))),
-                                        (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o, signed_o, reserve_o)),
-                            ),
-                        ),
+                        self.demux6
+                            .run((n6m_rx, n6p_rx), (s6m_tx, s6p_tx, c6m_tx, c6p_tx)),
+                        self.cmerge
+                            .run((c4m_rx, c4p_rx, c6m_rx, c6p_rx), (cm_tx, cp_tx)),
                     ),
                     join2(
-                        join2(
-                            self.lat
-                                .run((route_lat, signed, body_len), tx_latency_o),
-                            join2(
-                                join2(
-                                    self.entropy_receive.run(entropy_event_rx, entropy_stamp_o),
-                                    self.entropy.run(
-                                        (
-                                            tie(U::<64>::new(C::ENTROPY_SEED as u128)),
-                                            time_f,
-                                            entropy_stamp,
-                                        ),
-                                        rnd_o,
-                                    ),
-                                ),
-                                join2(
-                                    self.client.run(
-                                        (
-                                            up0_addr,
-                                            up0_v6,
-                                            up0_en,
-                                            up1_addr,
-                                            up1_v6,
-                                            up1_en,
-                                            up2_addr,
-                                            up2_v6,
-                                            up2_en,
-                                            up3_addr,
-                                            up3_v6,
-                                            up3_en,
-                                            local_ip4_e,
-                                            netmask,
-                                            gateway,
-                                            gateway6,
-                                            local_ll_c,
-                                            local_gua_c,
-                                            gua_valid_c,
-                                            local_mac_e,
-                                            poll_log2_b,
-                                            precision_c,
-                                            tie(U::<64>::new(
-                                                (CLIENT_TX_LATENCY_V4 + 0u64) as u128,
-                                            )),
-                                            tie(U::<64>::new(
-                                                (CLIENT_TX_LATENCY_V6 + 0u64) as u128,
-                                            )),
-                                            time_e,
-                                            rnd,
-                                            cm_rx,
-                                            cp_rx,
-                                            lr_rx,
-                                            ndr_rx,
-                                            client_stamp,
-                                            client_present,
-                                        ),
-                                        (
-                                            lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx,
-                                            cq6_tx, cy6_tx, smp_tx, miss_tx, rx_stamp_o,
-                                        ),
-                                    ),
-                                    self.entropy_send.run(rx_stamp, entropy_event_tx),
-                                ),
-                            ),
-                        ),
-                        join2(
-                            self.uarb4
-                                .run((q4_rx, y4_rx, cq4_rx, cy4_rx, pause4), (uq4_tx, uy4_tx, poll4_o)),
-                            join2(
-                                self.uarb6
-                                    .run((q6_rx, y6_rx, cq6_rx, cy6_rx, pause6), (uq6_tx, uy6_tx, poll6_o)),
-                                self.udp4_tx
-                                    .run((uq4_rx, uy4_rx, local_ip4_c), (ut4r_tx, ut4p_tx)),
-                            ),
+                        self.nbr.run((ndl_rx, ndlk_rx, tie(Bit::Zero)), (ndr_tx,)),
+                        self.eth_tx.run(
+                            (eh_rx, ep_rx, local_mac_d, compare_i,
+                             tie(Bit::from_bool(MII_ADMISSION && K::REAL_TIME))),
+                            (ef_tx, body_len_o, finished_o),
                         ),
                     ),
                 ),
                 join2(
-                    join2(
+                    schedule_tx(
+                        self.route.hold,
+                        self.route.drain,
+                        reserve_o,
+                        |reserve_o| self.route
+                            .run((rm_rx, rp_rx, poll4, poll6,
+                                control4, control6, arp_grant, finished, tie(Bit::from_bool(MII_ADMISSION))),
+                                (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o, signed_o, reserve_o)),
+                        self.lat
+                            .run((route_lat, signed, body_len), tx_latency_o),
                         join2(
-                            self.udp6_tx.run((uq6_rx, uy6_rx), (ut6r_tx, ut6p_tx)),
-                            self.arb4
-                                .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx, reserve4), (a4r_tx, a4p_tx, control4_o)),
-                        ),
-                        join2(
-                            self.arb6
-                                .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx, reserve6), (a6r_tx, a6p_tx, control6_o)),
                             join2(
-                                self.ipv4_tx
-                                    .run((a4r_rx, a4p_rx, local_ip4_d), (h1_tx, p1_tx)),
-                                self.ipv6_tx.run((a6r_rx, a6p_rx), (h2_tx, p2_tx)),
+                                join2(
+                                    join2(
+                                        self.entropy_receive.run(entropy_event_rx, entropy_stamp_o),
+                                        self.entropy.run(
+                                            (
+                                                tie(U::<64>::new(C::ENTROPY_SEED as u128)),
+                                                time_f,
+                                                entropy_stamp,
+                                            ),
+                                            rnd_o,
+                                        ),
+                                    ),
+                                    join2(
+                                        self.client.run(
+                                            (
+                                                up0_addr,
+                                                up0_v6,
+                                                up0_en,
+                                                up1_addr,
+                                                up1_v6,
+                                                up1_en,
+                                                up2_addr,
+                                                up2_v6,
+                                                up2_en,
+                                                up3_addr,
+                                                up3_v6,
+                                                up3_en,
+                                                local_ip4_e,
+                                                netmask,
+                                                gateway,
+                                                gateway6,
+                                                local_ll_c,
+                                                local_gua_c,
+                                                gua_valid_c,
+                                                local_mac_e,
+                                                poll_log2_b,
+                                                precision_c,
+                                                tie(U::<64>::new(
+                                                    (CLIENT_TX_LATENCY_V4 + 0u64) as u128,
+                                                )),
+                                                tie(U::<64>::new(
+                                                    (CLIENT_TX_LATENCY_V6 + 0u64) as u128,
+                                                )),
+                                                time_e,
+                                                rnd,
+                                                cm_rx,
+                                                cp_rx,
+                                                lr_rx,
+                                                ndr_rx,
+                                                client_stamp,
+                                                client_present,
+                                            ),
+                                            (
+                                                lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx,
+                                                cq6_tx, cy6_tx, smp_tx, miss_tx, rx_stamp_o,
+                                            ),
+                                        ),
+                                        self.entropy_send.run(rx_stamp, entropy_event_tx),
+                                    ),
+                                ),
+                                join2(
+                                    self.uarb4
+                                        .run((q4_rx, y4_rx, cq4_rx, cy4_rx, pause4), (uq4_tx, uy4_tx, poll4_o)),
+                                    join2(
+                                        self.uarb6
+                                            .run((q6_rx, y6_rx, cq6_rx, cy6_rx, pause6), (uq6_tx, uy6_tx, poll6_o)),
+                                        self.udp4_tx
+                                            .run((uq4_rx, uy4_rx, local_ip4_c), (ut4r_tx, ut4p_tx)),
+                                    ),
+                                ),
+                            ),
+                            join2(
+                                join2(
+                                    join2(
+                                        self.udp6_tx.run((uq6_rx, uy6_rx), (ut6r_tx, ut6p_tx)),
+                                        self.arb4
+                                            .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx, reserve4), (a4r_tx, a4p_tx, control4_o)),
+                                    ),
+                                    join2(
+                                        self.arb6
+                                            .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx, reserve6), (a6r_tx, a6p_tx, control6_o)),
+                                        join2(
+                                            self.ipv4_tx
+                                                .run((a4r_rx, a4p_rx, local_ip4_d), (h1_tx, p1_tx)),
+                                            self.ipv6_tx.run((a6r_rx, a6p_rx), (h2_tx, p2_tx)),
+                                        ),
+                                    ),
+                                ),
+                                self.tx_arb.run(
+                                    (h0_rx, p0_rx, h1_rx, p1_rx, h2_rx, p2_rx, h3_rx, p3_rx, pause_arp),
+                                    (eh_tx, ep_tx, arp_grant_o),
+                                ),
                             ),
                         ),
                     ),
                     join2(
                         join2(
-                            self.tx_arb.run(
-                                (h0_rx, p0_rx, h1_rx, p1_rx, h2_rx, p2_rx, h3_rx, p3_rx, pause_arp),
-                                (eh_tx, ep_tx, arp_grant_o),
-                            ),
-                            join2(
-                                self.eth_tx.run((eh_rx, ep_rx, local_mac_d, compare_i, tie(Bit::from_bool(MII_ADMISSION && K::REAL_TIME))), (ef_tx, body_len_o, finished_o)),
-                                self.tx_path.run(
-                                    (fast_words_rx, fast_tx_time, tx_sfd, tx_underrun),
-                                    (st_tx, tx_frames, tx_mute),
+                            self.server.run(
+                                (
+                                    s4m_rx,
+                                    s4p_rx,
+                                    s6m_rx,
+                                    s6p_rx,
+                                    time_c,
+                                    synced,
+                                    stratum,
+                                    ref_id,
+                                    ref_id6,
+                                    ref_ts,
+                                    root_delay,
+                                    root_disp,
+                                    precision_b,
+                                    tx_latency,
+                                    rate_limit,
+                                    tie(Bit::from_bool(C::KOD_ENABLE)),
+                                    tie(U::<64>::new(rl_mult(C::RATE_SECRET) as u128)),
+                                    tie(U::<16>::from(RL_LEAK_Q16)),
+                                    tx_stamp,
+                                    stamp_present,
                                 ),
+                                (rm_tx, rp_tx, compare_o),
+                            ),
+                            self.tx_path.run(
+                                (fast_words_rx, fast_tx_time, tx_sfd, tx_underrun),
+                                (st_tx, tx_frames, tx_mute),
                             ),
                         ),
                         join2(

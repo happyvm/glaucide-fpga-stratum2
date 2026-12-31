@@ -72,11 +72,13 @@ def main(path):
                  "st <= (go ? 3'b010 : 3'b000);"]:
         if module.count(line) != 1:
             raise ValueError(line)
-    for line in [".kod_enable(server_tie3)", "assign server_tie3 = 1'b1;",
-                 ".leak(server_tie5)", "assign server_tie5 = 16'b0001000000000000;",
-                 "assign rate_limit = 16'b0000000000001000;"]:
-        if top.count(line) != 1:
-            raise ValueError(line)
+    core, = re.findall(r'^module arty_top_core\(.*?^endmodule$', top, re.S | re.M)
+    for port, expected in [('kod_enable', "1'b1"), ('leak', "16'b0001000000000000")]:
+        wire, = re.findall(rf"\.{port}\((server_tie\d+)\)", core)
+        if core.count(f"assign {wire} = {expected};") != 1:
+            raise ValueError(port)
+    if top.count("assign rate_limit = 16'b0000000000001000;") != 1:
+        raise ValueError('rate_limit')
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), module, '')
         for name, old, new in CONTROLS:

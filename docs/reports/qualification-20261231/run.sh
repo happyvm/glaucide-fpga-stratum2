@@ -4,6 +4,7 @@
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 reports=$(dirname "$here")
+local_report="$reports/local-20261231"
 root=$(realpath "$reports/../..")
 cd "$root"
 mode=${1:-checks}
@@ -30,7 +31,7 @@ if [[ $mode != cosim ]]; then
     cargo build --offline --locked --release -p ntp_fpga --bin top_gen
     python3 "$reports/tx-expiry-20261230/profiles.py" "${CARGO_TARGET_DIR:-target}/release/top_gen" \
         "$src" > "$work/profiles.csv"
-    diff -u "$reports/t3-path-20261231/profiles.csv" "$work/profiles.csv"
+    diff -u "$reports/local-20261231/profiles.csv" "$work/profiles.csv"
     top="$src/rtl/arty_top.v"
 fi
 if [[ $mode == checks || $mode == all ]]; then
@@ -56,11 +57,18 @@ if [[ $mode == checks || $mode == all ]]; then
         diff -u "$reports/network-20261230/mix/frames.csv" "$work/logs/frames.csv"
     fi
     python3 "$here/wire.py" "$reports/network-20261230/mix/frames.csv" | diff -u "$here/wire.csv" -
+    for profile in rtl full; do
+        iverilog -g2012 -s capture -o "$work/capture" "$src/$profile/arty_top.v" "$local_report/capture.sv"
+        vvp "$work/capture" | diff -u "$local_report/capture.csv" -
+    done
     echo 'PASS checks'
 fi
 if [[ $mode == proofs || $mode == all ]]; then
     python3 "$here/limit.py" "$top" | diff -u "$here/limit.txt" -
     bash "$here/proofs.sh" "$src" "$work/proofs"
+    for proof in events ticks restart; do
+        python3 "$local_report/$proof.py" "$top" "$work/$proof"
+    done
     echo 'PASS proofs'
 fi
 if [[ $mode == cosim || $mode == all ]]; then
@@ -69,6 +77,7 @@ if [[ $mode == cosim || $mode == all ]]; then
         bash "$directory/cosim.sh" "$work/$name" | diff -u "$directory/cosim.csv" -
     done
     bash "$here/ready.sh" "$work/ready" | diff -u "$here/ready.csv" -
+    bash "$local_report/replay.sh" "$work/strict" | diff -u "$local_report/replay.csv" -
     echo 'PASS cosim'
 fi
 if [[ $mode == mii || $mode == all ]]; then
@@ -78,11 +87,30 @@ if [[ $mode == mii || $mode == all ]]; then
         | diff -u "$reports/kod-20261230/mix.csv" -
     diff -u "$reports/network-20261230/mix/frames.csv" "$work/mix/frames.csv"
     python3 "$here/wire.py" "$work/mix/frames.csv" | diff -u "$here/wire.csv" -
+    for scenario in edges interleave; do
+        python3 "$local_report/$scenario.py" "$top" "$work/$scenario" | diff -u "$local_report/$scenario.csv" -
+    done
     echo 'PASS mii'
 fi
 if [[ $mode == timing || $mode == all ]]; then
-    base=$(realpath "${2:?expected directory containing the three Vivado runs}")
-    cmp "$top" "$base/profiles/rtl/arty_top.v"
+    base=$(realpath "${2:?expected directory containing the Vivado reports}")
+    if [[ -d "$base/final" ]]; then
+        cmp "$top" "$base/profiles/rtl/arty_top.v"
+        (cd "$base/route/rtl" && sha256sum --check <<'HASHES'
+8dabd456de3c82bfe0c84bba129f35b55a194f27d330a4e521bfe82e7f717433  arty_top.v
+7079242fe1f65cdd50bf12e7d88c5ba4d44fc17d0ba91472d34f86b3c9e00f48  arty_top_board.v
+HASHES
+        )
+        python3 "$here/timing.py" "$base/route" "$base/paths"
+        python3 "$reports/t3-path-20261231/measure.py" "$base/route" "$base/paths" \
+            | diff -u "$local_report/metrics.csv" -
+        python3 "$local_report/signoff.py" "$base/final" | diff -u "$local_report/signoff.txt" -
+        python3 "$local_report/test_signoff.py" "$base/final"
+        echo 'PASS timing SFD'
+        exit 0
+    fi
+    # The archived three placements predate the Rust scheduling correction.
+    python3 "$reports/local-20261231/order.py" "$base/profiles" "$src"
     (cd "$base/route/rtl" && sha256sum --check <<'HASHES'
 2f15de354c1cb7a211fba943247f754c343f25f88c4a9bbb0dadc85acdd480a1  arty_top.v
 7079242fe1f65cdd50bf12e7d88c5ba4d44fc17d0ba91472d34f86b3c9e00f48  arty_top_board.v

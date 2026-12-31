@@ -35,12 +35,10 @@ def source(top):
     assert len(re.findall(r"^ +k <= ", server, re.M)) == 3
     assert len(re.findall(r"^ +classic_t3 <= ", server, re.M)) == 2
     core = module('arty_top_core')
-    for line in [
-        'arty_top_txhdl_chan #(.W(38)) rp_chan(', '.track(route_tie6)',
-        '.real_time(eth_tx_tie10)', "assign route_tie6 = 1'b1;",
-        "assign eth_tx_tie10 = 1'b1;",
-    ]:
-        assert core.count(line) == 1, line
+    assert core.count('arty_top_txhdl_chan #(.W(38)) rp_chan(') == 1
+    for port, instance in [('track', 'route'), ('real_time', 'eth_tx')]:
+        wire, = re.findall(rf"\.{port}\(({instance}_tie\d+)\)", core)
+        assert core.count(f"assign {wire} = 1'b1;") == 1, wire
     for side in ['tx', 'rx']:
         for field in ['data', 'valid', 'ready']:
             wire = f'rp_{side}_{field}'
