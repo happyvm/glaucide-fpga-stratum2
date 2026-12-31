@@ -1,0 +1,10 @@
+suite,test,result,benches
+crc32,any_single_bit_flip_breaks_the_residue,PASS_IDLE_READY,512
+crc32,check_string_value,PASS_IDLE_READY,1
+crc32,consecutive_frames_are_independent,PASS_IDLE_READY,1
+crc32,frame_with_fcs_has_residue,PASS_IDLE_READY,1
+crc32,frame_without_fcs_has_its_crc_and_no_residue,PASS_IDLE_READY,1
+crc32,step_matches_reference_on_check_string,PASS,1
+crc32,step_matches_reference_on_random_bytes,PASS,1
+stream,frame_byte_roundtrip,HOST_ONLY,0
+stream,frame_lengths_are_reported,PASS_IDLE_READY,1

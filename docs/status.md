@@ -2,6 +2,10 @@
 
 Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100T, écrit en TxHDL (Rust → Verilog).
 
+## Qualification locale du lot 22
+
+Le [31 décembre](reports/qualification-20261231/README.md), les cinq profils du lot 21 ont été régénérés à l’identique et leurs trois routages de référence vérifiés sur rapports. Les 233 tests Python et 32 scénarios ciblés de co-simulation passent, dont six avec comparaison transactionnelle et un test hôte. Un recul injecté de 312,32 µs permet de répéter T2 sur le MII simulé avec LI 3 et strate 16. Ce recul est inférieur au seuil minimal des commandes du servo. Les sauts accessibles au profil restent à qualifier. La carte et le profil LAN restent inchangés.
+
 ## Candidat routé du lot 21
 
 Le [lot 21](reports/t3-path-20261231/README.md) anticipe la conversion de l’attente dans la prédiction de T3. Le bitstream SFD avec quatre amonts et 1 024 clés synthétiques passe à 100/50/25 MHz avec 50 ps d’incertitude de hold. **WNS +1,117 ns, WHS +17 ps**, TNS et THS nuls. Le candidat occupe 34 429 LUT, 41 793 FF, 13 899 slices (87,69 %), 54 BRAM et cinq DSP. À profil identique, la marge de setup gagne 1,010 ns et celle de hold 13 ps par rapport au [lot 20](reports/vivado-20261230/README.md). La variante de placement à 83,60 % des slices donne +1,241 ns et +11 ps. Seul le placement par défaut a produit un bitstream. Il n’a pas été chargé. Les [mesures sur carte](#dernières-images-qualifiées-sur-le-banc) restent celles du 19 décembre.

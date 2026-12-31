@@ -63,6 +63,68 @@ def inventory(path=None):
     return sorted(set(tests))
 
 
+def fingerprints(cases, fst2tb):
+    """Bind local resume records to the binaries and replay rules actually used."""
+    def digest(path):
+        h = hashlib.sha256()
+        with Path(path).open('rb') as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                h.update(block)
+        return h.hexdigest()
+
+    tools = [Path(__file__).with_name(name) for name in
+             ('replay.py', 'qualify_ready.py', 'event_replay.py', 'stream_replay.py', 'host_tests.csv')]
+    tools.extend([fst2tb, sys.executable])
+    tools.extend(shutil.which(name) for name in ('iverilog', 'vvp', 'verilator'))
+    common = [digest(tool) if tool else None for tool in tools]
+    binaries = {exe: digest(exe) for exe in {case[2] for case in cases}}
+    result = {}
+    for suite, name, exe, ignored in cases:
+        key = suite, name
+        if key in result:
+            raise ValueError(f'ambiguous Cargo test identity: {key}')
+        inputs = json.dumps([common, suite, name, binaries[exe], ignored]).encode()
+        result[key] = hashlib.sha256(inputs).hexdigest()
+    return result
+
+
+def previous_successes(path, inputs, ignored):
+    """Partial reports are useful, but a truncated row cannot establish coverage."""
+    seen, passed = set(), set()
+    with Path(__file__).with_name('host_tests.csv').open(newline='') as stream:
+        host = {(r['suite'], r['test']): r['reason'] for r in csv.DictReader(stream)}
+    with path.open(newline='') as stream:
+        reader = csv.DictReader(stream)
+        if 'inputs_sha256' not in (reader.fieldnames or ()):
+            print(f'{path}: no input fingerprints, rerunning selected tests', file=sys.stderr)
+            return passed
+        for row in reader:
+            key = row.get('suite'), row.get('test')
+            if key not in inputs:
+                continue
+            if key in seen:
+                raise ValueError(f'duplicate result for {key} in {path}')
+            seen.add(key)
+            if None in row or row.get('inputs_sha256') != inputs[key]:
+                continue
+            status, details = row.get('result'), row.get('details')
+            number = row.get('benches') or ''
+            if not number.isascii() or not number.isdecimal() or details is None:
+                continue
+            if key in ignored:
+                ok = status == 'IGNORED' and number == '0' and not details
+            elif status in ('PASS', 'PASS_IDLE_READY'):
+                labels = set(details.split(';'))
+                ok = (number.strip('0') != '' and status in labels and
+                      labels <= {'PASS', 'COMPILE_ONLY', status})
+            else:
+                ok = number == '0' and ((status == 'COMPILE_ONLY' and details == status) or
+                                        (status == 'HOST_ONLY' and host.get(key) == details))
+            if ok:
+                passed.add(key)
+    return passed
+
+
 def build_simulation(bench, tb, backend, timeout, log):
     """Compile a generated testbench once per exact design and clock shape."""
     digest = hashlib.sha256()
@@ -300,12 +362,6 @@ def main():
         if not any(selector == c[0] or selector == f'{c[0]}:{c[1]}' for c in available):
             parser.error(f'test selector not present in inventory: {selector}')
     cases = [c for c in available if c[0] not in args.exclude and f'{c[0]}:{c[1]}' not in args.exclude_case]
-    previous = set()
-    for path in args.previous:
-        with path.open() as stream:
-            previous.update((row["suite"], row["test"]) for row in csv.DictReader(stream)
-                            if row["result"] in ("PASS", "PASS_IDLE_READY", "COMPILE_ONLY", "IGNORED", "HOST_ONLY"))
-    cases = [c for c in cases if (c[0], c[1]) not in previous]
     if args.cases:
         cases = [c for c in cases if any(selector == c[0] or selector == f'{c[0]}:{c[1]}' for selector in args.cases)]
     if args.shard:
@@ -315,6 +371,15 @@ def main():
         cases = [case for i, case in enumerate(cases) if i % count == index]
     if not cases:
         raise SystemExit('No matching tests')
+    inputs = fingerprints(cases, fst2tb)
+    ignored = {c[:2] for c in cases if c[3]}
+    previous = set()
+    for path in args.previous:
+        previous.update(previous_successes(path, inputs, ignored))
+    cases = [c for c in cases if c[:2] not in previous]
+    if not cases:
+        print(f'All {len(previous)} selected cases already covered')
+        return 0
     # Mix suites so a set of unusually long scenarios does not occupy every
     # worker before independent short cases have an opportunity to run.
     random.Random(0).shuffle(cases)
@@ -324,7 +389,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='glaucide-compiled-') as compiled, (work / 'results.csv').open('w', newline='') as stream, concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as executor:
         CACHE_DIR = Path(compiled)
         writer = csv.writer(stream)
-        writer.writerow(['suite', 'test', 'result', 'benches', 'details'])
+        writer.writerow(['suite', 'test', 'result', 'benches', 'details', 'inputs_sha256'])
         pending = {executor.submit(run_case, case, work, fst2tb, args.timeout, args.keep): case for case in cases}
         for future in concurrent.futures.as_completed(pending):
             case = pending[future]
@@ -332,7 +397,7 @@ def main():
                 row = future.result()
             except Exception as error:
                 row = (case[0], case[1], 'ERROR', 0, repr(error))
-            writer.writerow(row)
+            writer.writerow((*row, inputs[case[:2]]))
             stream.flush()
             failures += row[2] not in ('PASS', 'PASS_IDLE_READY', 'IGNORED', 'COMPILE_ONLY', 'HOST_ONLY')
             print(f'{row[0]}:{row[1]} {row[2]} ({row[3]})', flush=True)

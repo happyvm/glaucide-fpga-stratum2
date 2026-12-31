@@ -51,6 +51,8 @@ La commande groupée de `spec-to-code-compliance` était indisponible sur ce pos
 
 Le [banc de cadence](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L71) compare désormais les deux chemins à Poll 6, avec et sans confirmation TX. Les essais Poll 4 sans confirmation et Poll 9 avec confirmation restent actifs, soit 2 048 séquences. Le [test de réactivation](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L122) couvre les 96 combinaisons distinctes après retrait de l’appel en double.
 
+Le [banc du lot 22](../qualification-20261231/README.md) précise le cas des dates répétées. Dans 16 états imposés, le serveur désactive le mode entrelacé et conserve le T2 répété dans la réponse classique. Sur le MII simulé, quatre répétitions après un recul injecté de 312,32 µs confirment ce comportement en alarme. Le servo exclut un saut aussi faible. Vérifier les espacements correspondant aux commandes réelles avant de conclure sur l’unicité des dates.
+
 ## Reproduire
 
 Depuis la racine du dépôt, sur le même état des sources, Python 3 et sa bibliothèque standard suffisent pour le rapprochement hors ligne. Le CSV est facultatif.

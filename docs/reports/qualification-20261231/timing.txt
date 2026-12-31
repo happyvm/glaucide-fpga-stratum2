@@ -1,0 +1,6 @@
+PASS 8 clocks, 9 hold paths, exceptions, 12 DRC and 67 methodology warnings, 7 controls
+nets=67164 setup=1.117 hold=0.017 cdc_safe=3360
+PASS 8 clocks, 9 hold paths, exceptions, 12 DRC and 67 methodology warnings, 7 controls
+nets=67164 setup=1.117 hold=0.017 cdc_safe=3360
+PASS 8 clocks, 9 hold paths, exceptions, 12 DRC and 67 methodology warnings, 7 controls
+nets=67171 setup=1.241 hold=0.011 cdc_safe=3361

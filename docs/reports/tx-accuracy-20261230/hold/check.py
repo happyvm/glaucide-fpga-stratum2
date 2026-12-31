@@ -85,7 +85,7 @@ prep -top lifetime -flatten
 [files]
 stage.sv
 """)
-        proof.run(target, mode, ['sby','-f','-j','1','job.sby'])
+        proof.run(target, mode, ['sby','-f','-j','1','job.sby'], timeout=720 if mode == 'prove' else 220)
         status = (target / 'job/status').read_text().split()[0]
         assert status == ('FAIL' if old else 'PASS')
         if mode == 'cover':

@@ -1,5 +1,11 @@
 # Suivi des preuves formelles
 
+## Admission et service du 31 décembre 2026
+
+Le [lot 22](reports/qualification-20261231/README.md) vérifie par SAT la décision du limiteur et par induction le compteur d’une case symbolique. Les lectures des autres cases restent libres. Pour le routeur, 47 assertions passent sur cinq configurations. La borne N × G + 1 cycles commence au premier front éligible et suppose une fin de trame dans les G cycles pour chaque engagement restant, une demande persistante et aucun reset. Elle s’arrête à la prise de la demande. Les 17 témoins de la petite configuration incluent une fin tardive hors contrat.
+
+La [preuve des commandes](reports/qualification-20261231/commands.py) exclut tout saut de valeur absolue inférieure ou égale à 549 755 814 unités NTP après un front du servo et de la logique des secondes intercalaires. Elle ne couvre pas le transfert vers le domaine rapide.
+
 ## Prédiction de T3 du 31 décembre 2026
 
 Le [lot 21](reports/t3-path-20261231/README.md#équivalence-et-contrôles-négatifs) combine une réduction SAT des entrées du circuit et une comparaison exhaustive des 1 572 832 classes avec la formule du lot 20. Le [contrat des fronts MII](reports/tx-latency-20261230/clock/README.md) passe de nouveau par induction avec huit assertions et six témoins atteints. Les cinq altérations du calcul et les sept mutations du contrat sont détectées. Ces vérifications numériques laissent ouverte la validation des traversées physiques.

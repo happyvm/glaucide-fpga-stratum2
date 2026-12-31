@@ -1,0 +1,8 @@
+PASS decision and quota update
+threshold rejected
+debit rejected
+window rejected
+draw rejected
+guard rejected
+rate rejected
+alarm rejected

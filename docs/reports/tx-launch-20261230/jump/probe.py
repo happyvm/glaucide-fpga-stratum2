@@ -48,11 +48,12 @@ def prepare(top, folder, phase):
     return lines
 
 
-def shifted(folder, at, sign):
+def shifted(folder, at, sign, extra_args=()):
     args = ['vvp', folder / 'sim', '+li=0', '+ticks=3000000', '+hold=0',
             '+capture', f'+step_at={at}']
     if sign == -1:
         args.append('+negative')
+    args.extend(extra_args)
     log = folder / f'{at}-{sign}.log'
     with log.open('w') as stream:
         subprocess.run(args, cwd=folder / 'history-0', stdout=stream, stderr=subprocess.STDOUT,

@@ -75,14 +75,26 @@ Les sorties par scénario et `results.csv` sont archivées sous `out/cosim/full.
 Par défaut les traces volumineuses et les fichiers de simulation sont
 transitoires et seuls les journaux et métadonnées sont archivés. `--keep`
 conserve tous les fichiers pour le diagnostic ; `GLAUCIDE_COSIM_OUTPUT` permet
-de modifier le répertoire d'archivage. `--inventory` permet de réutiliser la liste JSON Cargo produite par une compilation terminée ; `--previous` reprend une campagne en
-excluant les réussites des rapports fournis (à utiliser sur une révision
-compatible). Le lanceur local accepte plusieurs fragments et échoue si un scénario déclaré
-couvert ne produit pas de rejeu ou si sa comparaison échoue.
+de modifier le répertoire d'archivage. `--inventory` réutilise la liste JSON
+Cargo d'une compilation terminée. Les sélections et exclusions puis la
+répartition en fragments précèdent la reprise.
+
+Avec `--previous`, chaque scénario sélectionné doit avoir un résultat cohérent
+et la même empreinte `inputs_sha256` pour être omis. L'empreinte couvre le nom,
+le statut ignoré, le binaire du test, les scripts de rejeu, la liste des
+exceptions hôte et les exécutables des outils. Un ancien CSV sans empreinte
+entraîne un avertissement et un rejeu. Un doublon pour le même scénario
+sélectionné dans un rapport interrompt la reprise. Utiliser uniquement des
+rapports locaux de confiance. Les empreintes ne certifient pas les résultats.
 
 ## Périmètre exact
 
-L'inventaire de la suite Cargo complète contient 1 124 tests Glaucide actifs,
+Le [lot 22](../../docs/reports/qualification-20261231/README.md) vérifie
+25 scénarios stricts, six avec qualification de `ready` et un test hôte.
+Le contrôle de `ready` est levé uniquement lorsque `valid` vaut explicitement
+zéro. Les valeurs X et Z conservent la comparaison en simulation quatre états.
+
+L'inventaire du 19 décembre 2026 contenait 1 124 tests Glaucide actifs,
 1 test Glaucide ignoré, et 355 tests actifs des crates TxHDL. Deux doctests de
 la dépendance sont également ignorés. Les tests de la dépendance n'ont pas été
 instrumentés. Le nombre historique de 1 479 tests Rust réussis n'est donc pas

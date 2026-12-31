@@ -23,7 +23,8 @@ def main():
         if directions.get(valid) != "rxin":
             raise ValueError(f"missing valid input for {name}")
         pattern = rf"(if \()([^\n]+?)( && {re.escape(name)} !== )"
-        text, changes = re.subn(pattern, rf"\1\2 && ({valid} === 1'b1)\3", text)
+        # Only a known zero is idle. X and Z must keep the original check.
+        text, changes = re.subn(pattern, rf"\1\2 && ({valid} !== 1'b0)\3", text)
         if changes != 1:
             raise ValueError(f"expected one comparison for {name}, found {changes}")
         count += changes

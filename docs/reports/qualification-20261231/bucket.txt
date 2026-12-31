@@ -1,0 +1,6 @@
+prove PASS
+cover PASS
+early rejected
+repeat rejected
+wrong-slot rejected
+stale-read rejected

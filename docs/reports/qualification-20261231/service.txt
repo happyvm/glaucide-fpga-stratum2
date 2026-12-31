@@ -1,0 +1,8 @@
+1 16382 16383 prove PASS 47
+2 8191 16383 prove PASS 47
+5 3276 16381 prove PASS 47
+127 128 16257 prove PASS 47
+1 3 4 prove PASS 47
+cover PASS 17
+early-bound rejected assert (age < LIMIT * GAP);
+lost-deadline rejected assert (silent < GAP && debt <= LIMIT);

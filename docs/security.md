@@ -1,5 +1,11 @@
 # Sécurité du serveur NTP
 
+## Service mixte du 31 décembre 2026
+
+**LAN de laboratoire.** Le [lot 22](reports/qualification-20261231/README.md) conserve les clients en clair et signés. Les sources qui partagent une case se partagent les huit débits de la seconde NTP. Au-delà, le serveur peut toujours envoyer une réponse horaire ou RATE. Les 4 096 cases ne fixent donc aucun plafond global de réponses. Sur 160 échanges simulés, le rapport des octets émis aux octets reçus vaut 1 pour chaque échange.
+
+**Exposition Internet.** La qualification reste ouverte. Définir une enveloppe totale incluant RATE, vérifier l’équité entre familles et associations lors des collisions et des changements de seconde, puis faire revoir les neuf risques par une personne indépendante.
+
 ## Audit défensif du profil scindé au 30 décembre 2026
 
 **Décision proposée — maintenir le périmètre laboratoire.** Le [bilan local](reports/audit-20261230/README.md)

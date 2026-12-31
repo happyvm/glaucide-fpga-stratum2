@@ -9,11 +9,11 @@ HERE = Path(__file__).resolve().parent
 MODULE = "arty_top_core_tx_path_store"
 
 
-def run(work, name, args, expected=0):
+def run(work, name, args, expected=0, *, timeout=220):
     log = work / (name + ".log")
     print(f"{work.name}/{name}", flush=True)
     with log.open("w") as stream:
-        result = subprocess.run(args, cwd=work, stdout=stream, stderr=subprocess.STDOUT, timeout=220)
+        result = subprocess.run(args, cwd=work, stdout=stream, stderr=subprocess.STDOUT, timeout=timeout)
     output = log.read_text()
     if result.returncode != expected:
         raise RuntimeError(f"{log}\n{output[-1300:]}")

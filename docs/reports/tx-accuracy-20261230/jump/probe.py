@@ -26,10 +26,10 @@ MONITOR = """
 """
 
 
-def prepare(top, folder, phase):
+def prepare(top, folder, phase, injection=old.INJECT):
     # Reuse the expiry monitor which permits bad_e and observes MAC bytes.
     positions.build(top, folder, True)
-    clock = stall.CLOCK.replace('#8;', f'#{phase};') + old.INJECT + MONITOR
+    clock = stall.CLOCK.replace('#8;', f'#{phase};') + injection + MONITOR
     tb = positions.replace_one(TB.read_text(), '  initial begin #8; forever #20 tx = !tx; end', clock)
     (folder/'tb.sv').write_text(tb.replace('dut.tsfd', 'dut.mii_tx.o_sfd'))
     subprocess.run(['iverilog', '-g2012', '-DGLAUCIDE_SEPARATE_PHY_RESET', *replay.ordinary_flags(top),
@@ -121,7 +121,7 @@ def transport(ev, pins, skew, dropped):
     return mac, frames, delivered
 
 
-def inspect(lines, reference, at, sign):
+def inspect(lines, reference, at, sign, magnitude=Q, idle_limit_ns=5.13):
     ref = score._events(reference)
     ev = score._events(lines)
     pins = old.pins(lines)
@@ -140,7 +140,7 @@ def inspect(lines, reference, at, sign):
                   else 'at_capture' if at == cap else 'after_capture')
     else:
         window = 'control'
-    delta = sign*Q
+    delta = sign*magnitude
     dropped = int(bool(sign) and at < cap)
     skew = delta if window == 'before_capture' else 0
     assert acc == normal_acc + (delta if window == 'before_sfd' else 0)
@@ -181,7 +181,7 @@ def inspect(lines, reference, at, sign):
     first, second = samples(lines, 'BAR')
     assert first[1:] == ['0', '0000000000000000', '0', '1']
     assert (a.li, a.stratum) == (0, 2)
-    assert abs(old.ns(a.xmit_ts-normal_acc)) < 5.13
+    assert abs(old.ns(a.xmit_ts-normal_acc)) < idle_limit_ns
     assert a.recv_ts == ev['DEC'][1][6] == identity & score.MASK
     pair = 0 if dropped else (a.recv_ts << 64) | stamp
     assert ev['ROW'][1][3] == pair
@@ -191,7 +191,7 @@ def inspect(lines, reference, at, sign):
     if sign:
         assert (b.li, b.stratum) == (3, 16)
         assert second[1:] == ['1', f'{a.recv_ts:016x}', '0', '0']
-        assert b.xmit_ts != stamp and abs(old.ns(b.xmit_ts-pins[-1][1])) < 5.13
+        assert b.xmit_ts != stamp and abs(old.ns(b.xmit_ts-pins[-1][1])) < idle_limit_ns
     else:
         assert (b.li, b.stratum) == (0, 2)
         assert second[1:] == ['0', '0000000000000000', '1', '1']

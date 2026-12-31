@@ -1,0 +1,3 @@
+PASS step magnitude > 549755814 ticks
+servo rejected
+leap rejected

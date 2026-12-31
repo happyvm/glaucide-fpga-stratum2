@@ -1,5 +1,9 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Contrôle des rapports du lot 22
+
+Le [contrôle automatisé](reports/qualification-20261231/README.md) relit les trois routages du lot 21 et vérifie notamment huit horloges, neuf chemins internes avec incertitude de hold et les exceptions. Les sept altérations de contrôle sont détectées sur chaque routage. La justification des alertes de méthodologie et la validation des contraintes du PHY restent ouvertes.
+
 ## Routages locaux du 31 décembre 2026
 
 Le [lot 21](reports/t3-path-20261231/README.md) passe à 100/50/25 MHz avec 50 ps d’incertitude additionnelle de hold. Sur le bitstream SFD, le chemin FCS → T3 passe de 33 à 24 niveaux logiques et sa marge de +0,107 à +1,546 ns. Le chemin de setup le plus contraint arrive désormais sur l’expiration TX à 100 MHz. **WNS +1,117 ns, WHS +17 ps**, 13 899 slices (87,69 %), 54 BRAM et cinq DSP. Le hold du canal de métadonnées `rm_chan` passe de +4 à +67 ps.
