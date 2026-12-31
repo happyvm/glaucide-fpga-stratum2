@@ -1,5 +1,7 @@
 # R02 · Cadence du client après une réponse KoD
 
+Pour reproduire les empreintes du lot 20, utiliser la révision `ef82662`. Le [lot 21](../t3-path-20261231/README.md) modifie la conversion de l’attente dans les profils scindés.
+
 **Les deux écarts du [lot 19](../kod-20261230/README.md#deux-écarts-encore-ouverts) sont corrigés en simulation.** Après un KoD sans action, le client accepte encore une réponse horaire à la requête d’origine. Après un RATE validé, il espace les nouvelles sondes de toutes les associations actives du même serveur. La [qualification RFC](../rfc-20261230/README.md#priorités-de-r02) reste ouverte, notamment pour le délai sur le fil après un arrêt prolongé de TX.
 
 Vingtième lot du 30 décembre 2026 sur `opt/limiter-timing`, à partir de `73712ac`. Les essais utilisent les [profils générés](profiles.csv) et des clés de test synthétiques. Le [routage Vivado](../vivado-20261230/README.md) porte sur le profil SFD. Aucun essai sur le réseau ni chargement de carte.

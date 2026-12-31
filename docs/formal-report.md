@@ -1,5 +1,9 @@
 # Suivi des preuves formelles
 
+## Prédiction de T3 du 31 décembre 2026
+
+Le [lot 21](reports/t3-path-20261231/README.md#équivalence-et-contrôles-négatifs) combine une réduction SAT des entrées du circuit et une comparaison exhaustive des 1 572 832 classes avec la formule du lot 20. Le [contrat des fronts MII](reports/tx-latency-20261230/clock/README.md) passe de nouveau par induction avec huit assertions et six témoins atteints. Les cinq altérations du calcul et les sept mutations du contrat sont détectées. Ces vérifications numériques laissent ouverte la validation des traversées physiques.
+
 ## KoD du 30 décembre 2026
 
 Le [banc de cadence du lot 20](reports/kod-policy-20261230/proof.py) vérifie le client sur deux pas SAT depuis des registres libres. Les [quatre propriétés du profil France](reports/kod-policy-20261230/proof.txt) portent sur le rejet des codes sans action, la mise à jour groupée après RATE, l’admission des départs et la date de référence. La règle de tour suppose au plus un prédécesseur dans le groupe. L’équivalence complète avec le modèle de cadence suppose l’exposant à jour. La borne minimale à l’admission est aussi vérifiée pendant la propagation de cet exposant. Le [profil à port fixe](reports/kod-policy-20261230/fixed.txt) vérifie en plus la priorité au premier indice ayant une sonde ouverte. Sept mutations communes et une spécifique au port fixe sont rejetées. Ces résultats ne bornent pas la sortie au PHY en présence d’un arrêt TX. Voir les [limites du lot 20](reports/kod-policy-20261230/README.md#temporisation-partagée).

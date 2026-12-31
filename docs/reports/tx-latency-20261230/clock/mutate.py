@@ -13,7 +13,7 @@ CASES = (
     ('no_ifg', "body_rw} + 19'h18", "body_rw} + 19'hc"),
     ('late_length', 'queued - work', 'remaining - work'),
     ('missing_cmac', 'signed_rw ? 16', "1'b0 ? 16"),
-    ('wrap', "total > 19'hffff", "total > 19'h7ffff"),
+    ('wrap', "assign queued = ((total > 19'hffff", "assign queued = ((total > 19'h7ffff"),
 )
 
 

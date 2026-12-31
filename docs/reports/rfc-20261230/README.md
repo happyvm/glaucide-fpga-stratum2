@@ -4,6 +4,8 @@
 
 Le dix-huitième lot local du 30 décembre 2026 a établi ce relevé sur le [candidat v9](../tx-accuracy-20261230/README.md), avec 288 correspondances, 874 liens de code et 1 066 tests Rust. Le [dix-neuvième lot](../kod-20261230/README.md) actualise la matrice pour les corrections des KoD. Il ajoute une obligation sur les dates de RATE dans un scénario existant. Le [vingtième lot](../kod-policy-20261230/README.md) relie le scénario MII après INIT au §7.4(d), puis actualise les assertions de cadence et les liens vers le client. Les trois relevés partent de `73712ac` et des modifications locales sur `opt/limiter-timing`. Ils reposent sur des essais en simulation.
 
+Le [lot 21](../t3-path-20261231/README.md) du 31 décembre 2026 actualise l’[empreinte](snapshot.txt) après la modification de la prédiction de T3. Les deux passages à trois puis deux fils d’exécution conservent les mêmes résultats, liens et correspondances.
+
 ## Lire les résultats
 
 | Relevé | Valeur | Interprétation |

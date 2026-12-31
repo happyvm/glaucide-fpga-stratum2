@@ -1,0 +1,7 @@
+PASS reduction for arbitrary 16-bit counters and lengths
+class dependence mutant rejected
+PASS exact.csv
+scale mutant rejected
+bias mutant rejected
+saturation mutant rejected
+busy mutant rejected

@@ -18,8 +18,8 @@ sur l’arbre de travail, y compris les fichiers sources ajoutés.
 | [targets.csv](targets.csv) | Trouver les 50 sélecteurs de [formal_gen](../../../rtl/src/bin/formal_gen.rs), leurs sources directes et sous-unités porteuses de propriétés, les modifications et les résultats de la campagne du 19 décembre. Une case vide indique l’absence de résultat dans cette campagne. |
 | [sources.csv](sources.csv) | Comparer les sources Rust, les modules Verilog écrits à la main et les outils de preuve, même sans assertion. Chaque ligne donne les deux indicateurs de différence Git, les comptes Rust et l’empreinte locale SHA-256. |
 | [changes.csv](changes.csv) | Lire les retraits `-` et ajouts `+` par période. Une condition ou un message modifié apparaît deux fois. Les numéros de ligne désignent le côté correspondant de la comparaison. |
-| [rtl-delta.csv](rtl-delta.csv) | Identifier les modules modifiés entre le RTL du lot quatre sauts et le candidat du lot 20, avec leurs deux empreintes SHA-256. |
-| [rtl-profile.csv](rtl-profile.csv) | Retrouver les déclarations émises sous `FORMAL` par instance sur le candidat du lot 20. Les contrôles de simulation `CHECK_METADATA` ont leur propre colonne. |
+| [rtl-delta.csv](rtl-delta.csv) | Identifier les modules modifiés entre le RTL du lot quatre sauts et le candidat du lot 21, avec leurs deux empreintes SHA-256. |
+| [rtl-profile.csv](rtl-profile.csv) | Retrouver les déclarations émises sous `FORMAL` par instance sur le candidat du lot 21. Les contrôles de simulation `CHECK_METADATA` ont leur propre colonne. |
 | [Bancs et périmètre](campaigns.md) | Retrouver les moniteurs indépendants, leurs hypothèses, les garanties recherchées, les dates de référence et les limites de chaque méthode. |
 
 ## Quelle preuve faut-il rejouer ?
@@ -78,11 +78,11 @@ la sélection, le statut, les deux caches, le servo, la commande LI, les arbitre
 Les quatre nouvelles assertions de N02 bornent les compteurs. Le différentiel textuel ne détecte pas un
 changement de la logique alimentant une condition inchangée.
 
-Entre le lot quatre sauts et le [lot de cadence du client](../kod-policy-20261230/README.md),
+Entre le lot quatre sauts et le [lot de conversion de T3](../t3-path-20261231/README.md),
 **29 modules sur 102** changent. Le lot amont modifie les dix modules
 ci-dessous. Le [lot reset](../cdc-20261230/README.md) change uniquement `arty_top` dans le Verilog
 généré. Le [lot RefID](../refid-20261230/README.md) modifie à nouveau `sync_engine_filter` et `sync_engine_selection`. Le lot N02 modifie `arp` et `nbr`.
-Le lot D02 modifie également `sync_misses` et `sync_engine_leap_apply`. La garde ajoute `server` et `sync_status_receive` à cette liste et retouche le calendrier et la commande LI. La réservation et le prédicteur du lot suivant ajoutent huit modules à contrôler, dont les quatre arbitres. La prise du SFD au lancement ajoute `arty_top_mii_tx` et `arty_top_core_tx_path_store`. La coupure de sortie ajoute `arty_top_core_tx_path` pour conduire le signal `mute` jusqu’au MAC. Le suivi des trames engagées ajoute `tx_arb` et modifie également le cœur, le routeur, les deux arbitres IP, l’émetteur Ethernet et la sortie FCS. La détection du retard par trame modifie uniquement le magasin TX. Le contrôle direct de T3 modifie le cœur, le serveur, l’émetteur Ethernet, le bloc FCS et le magasin. Les deux lots KoD modifient encore sept des 29 modules, soit le cœur, le client, le serveur, la synchronisation, son moteur, le filtre et la file des pertes. Le câblage et la synchronisation du reset dans les fichiers
+Le lot D02 modifie également `sync_misses` et `sync_engine_leap_apply`. La garde ajoute `server` et `sync_status_receive` à cette liste et retouche le calendrier et la commande LI. La réservation et le prédicteur du lot suivant ajoutent huit modules à contrôler, dont les quatre arbitres. La prise du SFD au lancement ajoute `arty_top_mii_tx` et `arty_top_core_tx_path_store`. La coupure de sortie ajoute `arty_top_core_tx_path` pour conduire le signal `mute` jusqu’au MAC. Le suivi des trames engagées ajoute `tx_arb` et modifie également le cœur, le routeur, les deux arbitres IP, l’émetteur Ethernet et la sortie FCS. La détection du retard par trame modifie uniquement le magasin TX. Le contrôle direct de T3 modifie le cœur, le serveur, l’émetteur Ethernet, le bloc FCS et le magasin. Les deux lots KoD modifient encore sept des 29 modules, soit le cœur, le client, le serveur, la synchronisation, son moteur, le filtre et la file des pertes. Le lot 21 ne modifie que la conversion du prédicteur `lat`, sans changer le nombre de déclarations. Le câblage et la synchronisation du reset dans les fichiers
 externes sont suivis séparément dans [sources.csv](sources.csv). Les deux fichiers sont pris avant instrumentation SFD, avec
 quatre amonts français, les métadonnées compactes et 1 024 clés synthétiques.
 
@@ -103,7 +103,7 @@ quatre amonts français, les métadonnées compactes et 1 024 clés synthétique
 
 Le [RTL quatre sauts](../four-step-20261230/README.md#routage-local)
 a pour empreinte `9a82355674eea0eb5a61dcfcf06a69d2b4c82b23cea50453ebcecc5e0ee28373`.
-L’empreinte du candidat du lot 20 est `eb067b161be510169b97df434298f31eb084154a162d252451d0edb4145eca43`. Les comparaisons portent
+L’empreinte du candidat du lot 21 est `4c1691985496f801bf43dbfb66a284b28d93bc2f584a6d4cbcfedb026e7c23b1`. Les comparaisons portent
 sur les octets de chaque définition de `module` à `endmodule`, commentaires
 inclus. Un module inchangé peut recevoir de nouvelles entrées ou une
 nouvelle largeur à l’instanciation.
@@ -115,7 +115,7 @@ nouvelle largeur à l’instanciation.
 | Sélection | 3 | 1 | 494 → 509 bits |
 | Chaîne | 3 | 2 | 184 et 282 bits, inchangés |
 
-Dans le candidat du lot 20, 49 des 58 unités Rust correspondent à 59 modules
+Dans le candidat du lot 21, 49 des 58 unités Rust correspondent à 59 modules
 porteurs de **628 assertions, 60 hypothèses et 180 témoins**. Les deux
 autres modules du [relevé RTL](rtl-profile.csv) contiennent les 35 contrôles
 de simulation des codecs et du préfixe IPv6. Les neuf unités absentes
@@ -142,7 +142,7 @@ largeurs de canaux et compare les deux empreintes du rapport. Le [générateur d
 ```sh
 python3 -B "$d/inventory.py" --check --rtl \
   out/four-step-20261230/rtl/arty_top.v \
-  out/kod-policy-20261230/profiles/rtl/arty_top.v
+  out/t3-path-20261231/profiles/rtl/arty_top.v
 ```
 
 Le script utilise le lecteur lexical de [contracts.py](../../../tools/formal/contracts.py)

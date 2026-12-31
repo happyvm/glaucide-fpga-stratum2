@@ -4,6 +4,8 @@ Le [prédicteur](../../../../rtl/src/tx_schedule.rs) tient à 50 MHz une estimat
 
 Le premier prototype retranchait une unité à chaque front réseau. Avec un écart de période de +100 ppm, 2,1 ms d'occupation continue suffisent pour accumuler environ 210 ns d'erreur. Le nouveau circuit inverse un bit à chaque front MII TX et l'échantillonne à 50 MHz au travers de deux registres marqués `ASYNC_REG`. Le XOR du deuxième étage avec sa copie retardée consomme deux unités par nouveau demi-octet. Une suspension du MII arrête le décompte une fois les derniers fronts propagés. Elle peut encore invalider une prédiction déjà utilisée.
 
+Le [lot 21](../../t3-path-20261231/README.md) anticipe la multiplication sur le chemin FCS → T3. Il reprend le contrat ci-dessous et vérifie séparément la conversion avec le produit réel, y compris à la saturation.
+
 ## Preuve au niveau du circuit
 
 Le [script](run.sh) extrait `arty_top_core_lat` du Verilog après adaptation des resets. Il vérifie la présence des deux attributs et remplace le front source par une activation binaire libre sur l'horloge réseau. La condition est qu'il y ait au plus un front TX observable par intervalle réseau. Les périodes nominales sont de 40 ns et 20 ns. Ce modèle admet aussi les suites irrégulières et l'arrêt du TX. Il utilise un reset commun et les valeurs initiales du module. Les transitions analogiques proches du front, la métastabilité, la distribution physique et les levées de reset dissociées restent à examiner sur le placement réel.

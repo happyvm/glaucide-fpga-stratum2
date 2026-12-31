@@ -1,19 +1,19 @@
 # Fonctionnalités à développer et couverture RFC
 
-## Priorités du 30 décembre 2026
+## Priorités du 31 décembre 2026
 
 Référence de travail sur `opt/limiter-timing` — réseau `a230cc8`, diagnostic SFD `73712ac`.
 Les [mesures par image](status.md) et [l’audit local](reports/audit-20261230/README.md)
 servent de référence. Les identifiants renvoient au [plan de qualification](COMPLETION.md).
 Le [premier lot](reports/roadmap-20261230/README.md) a corrigé les erreurs de configuration et aligné le vote LI sur la sélection. Le [deuxième lot](reports/clock-step-20261230/README.md) protège les réponses lors des sauts d’horloge. Le [troisième lot](reports/double-step-20261230/README.md) couvre deux sauts avant la prise des métadonnées. Le [quatrième lot](reports/four-step-20261230/README.md) empêche la réutilisation d’une génération après quatre sauts ou davantage. Le [cinquième lot](reports/upstream-step-20261230/README.md) étend la génération aux amonts et actualise la gigue du filtre. Le [sixième lot](reports/cdc-20261230/README.md) attend les confirmations de reset des domaines RX et TX. Le [septième lot](reports/refid-20261230/README.md) empêche les cycles de références et leurs descendants de voter. Le [huitième lot](reports/neighbor-20261230/README.md) rétablit les mesures après remplacement de la passerelle. Le [neuvième lot](reports/discipline-20261230/README.md) protège le filtre et le servo pendant un changement de génération. Le [dixième lot](reports/tx-guard-20261230/README.md) ferme la sortie NTP avant les deux échéances LI possibles de chaque fin de mois. Ces corrections sont locales. La dernière image documentée sur carte reste `73712ac`.
 
-### P0 T01 et T02 · Routage du lot 20
+### P0 T01 et T02 · Prédiction de T3 et routage du lot 21
 
-Le [routage SFD des 30 et 31 décembre](reports/vivado-20261230/README.md) passe à 100/50/25 MHz sous 50 ps d’incertitude de hold. Il occupe 14 002 slices (88,34 %), soit 198 de plus que le routage du reset à clés synthétiques identiques. La marge de setup descend de +2,311 ns à +0,107 ns, celle de hold de +19 à +4 ps. Les contraintes du bitstream n’ont pas été relâchées.
+**Terminé sur le candidat local.** Le [lot 21](reports/t3-path-20261231/README.md) anticipe la multiplication de la durée d’attente. Les 1 572 832 classes de calcul, les huit assertions du suivi MII et les rejeux des réponses sous charge passent. La marge du chemin FCS → T3 passe de +0,107 à +1,546 ns. Le bitstream SFD gagne 1,010 ns en setup, 13 ps en hold et libère 103 slices par rapport au [lot 20](reports/vivado-20261230/README.md). Les dates et les cycles des réponses simulées sont inchangés.
 
-1. **T01, prédiction de T3.** Mesurer une préparation anticipée de la conversion de l’attente. Le [chemin critique](reports/vivado-20261230/README.md#où-passe-la-marge) part de l’état FCS et traverse un DSP et 24 CARRY4. La seule mesure depuis le compteur enregistré donne +2,072 ns et manque le départ critique. Conserver la référence au SFD, l’authentification et les retraits. Rejouer les cas de précision et les trames mixtes.
-2. **T01, tenue après routage.** Contrôler le chemin de hold de `rm_chan`, les registres des DSP, les hypothèses I/O et la configuration électrique. Comparer plusieurs placements du même profil aux coins supportés.
-3. **T02, traversées.** Les onze groupes mesurés après routage ont un skew maximal de 1,070 ns. Justifier les trois alertes PDRC-190 sur les resets et vérifier la cohérence du pointeur de commit, de la phase avec le SFD et de l’annulation après suspension de TX. Un délai de données sur un chemin asynchrone ne fournit pas une marge de capture.
+1. **T01, placement.** Comparer sur l’image finale le placement par défaut (+1,117 ns et +17 ps) à `AltSpreadLogic_high` (+1,241 ns et +11 ps). Surveiller le chemin vers l’expiration à 100 MHz et tous les départs vers T3 à 50 MHz, y compris `ef_chan`. Suivre aussi les chemins courts de l’UART et de `v6m_chan`. Conserver les fréquences 100/50/25 MHz et les 50 ps d’incertitude de hold.
+2. **T01, qualification.** Vérifier les délais du PHY, les exceptions, les horloges générées et les coins de fonctionnement. Justifier la configuration électrique et le choix des registres des DSP avant de retenir un placement.
+3. **T02, traversées.** Justifier les trois alertes PDRC-190 malgré les marges synchrones positives des liaisons de reset. Vérifier la capture du pointeur de commit avec sa requête, la phase avec le SFD et l’annulation après arrêt TX. Les [mesures de skew](reports/t3-path-20261231/README.md#sensibilité-au-placement-et-traversées) sont des diagnostics après routage.
 
 ### P0 S01 et S02 · T3 sous charge
 
@@ -109,7 +109,7 @@ La progression sous concurrence durable relève de S01. Les essais N03 de perte 
 
 ### P0 R01 · Traçabilité des régressions RFC
 
-**Terminé sur le candidat v9, actualisé au lot 20.** La [matrice des 33 RFC](reports/rfc-20261230/matrix.md) relie 278 scénarios à 81 rubriques par 290 correspondances. Sur les 12 bancs, les 25 scénarios partagés portent le total à 303 exécutions nommées par passage, toutes réussies. Les quatre tests de calendrier supplémentaires sélectionnés par le filtre Cargo sont isolés dans le [rapprochement reproductible](reports/rfc-20261230/README.md).
+**Terminé sur le candidat v9, actualisé au lot 21.** La [matrice des 33 RFC](reports/rfc-20261230/matrix.md) relie 278 scénarios à 81 rubriques par 290 correspondances. Sur les 12 bancs, les 25 scénarios partagés portent le total à 303 exécutions nommées par passage, toutes réussies. Les quatre tests de calendrier supplémentaires sélectionnés par le filtre Cargo sont isolés dans le [rapprochement reproductible](reports/rfc-20261230/README.md).
 
 ### P0 R02 · Conformité du profil
 
@@ -121,7 +121,7 @@ Le [vingtième lot](reports/kod-policy-20261230/README.md) corrige les deux éca
 
 ### Inventaire des tests
 
-Le [candidat du lot 20](reports/kod-policy-20261230/README.md) passe 1 086 tests Rust dont 149 multihorloges et le test long, ainsi que 226 tests Python. Le [rapprochement U02](reports/inventory-20261230/README.md) distingue les 355 tests TxHDL des tests Glaucide et explique les 133 exécutions retirées. Chaque scénario retiré reste présent sur un banc natif. La vérification des équivalences reste suivie en U01.
+Le [candidat du lot 21](reports/t3-path-20261231/README.md) passe 1 086 tests Rust dont 149 multihorloges et le test long, ainsi que 226 tests Python. Le [rapprochement U02](reports/inventory-20261230/README.md) distingue les 355 tests TxHDL des tests Glaucide et explique les 133 exécutions retirées. Chaque scénario retiré reste présent sur un banc natif. La vérification des équivalences reste suivie en U01.
 
 Le [catalogue P01](reports/proof-inventory-20261230/README.md) recense 854 déclarations Rust et repère les 29 modules modifiés sur les 102 du profil scindé, dont `arty_top` pour le reset du PHY. Les preuves à compléter relèvent de P02.
 

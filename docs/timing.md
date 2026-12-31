@@ -1,5 +1,11 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Routages locaux du 31 décembre 2026
+
+Le [lot 21](reports/t3-path-20261231/README.md) passe à 100/50/25 MHz avec 50 ps d’incertitude additionnelle de hold. Sur le bitstream SFD, le chemin FCS → T3 passe de 33 à 24 niveaux logiques et sa marge de +0,107 à +1,546 ns. Le chemin de setup le plus contraint arrive désormais sur l’expiration TX à 100 MHz. **WNS +1,117 ns, WHS +17 ps**, 13 899 slices (87,69 %), 54 BRAM et cinq DSP. Le hold du canal de métadonnées `rm_chan` passe de +4 à +67 ps.
+
+Les [variantes de placement](reports/t3-path-20261231/README.md#sensibilité-au-placement-et-traversées) montrent que l’entrée la plus lente de T3 peut aussi partir du canal `ef_chan`. Avec `AltSpreadLogic_high`, Vivado utilise 13 250 slices (83,60 %), gagne 124 ps en setup et perd 6 ps en hold par rapport au placement par défaut. Le prochain contrôle doit suivre les 64 entrées de T3 et les chemins courts des canaux réseau.
+
 ## Routage local du 30 décembre 2026
 
 Le [lot 20, relu le 31 décembre](reports/vivado-20261230/README.md) passe à 100/50/25 MHz avec 50 ps d’incertitude additionnelle de hold. Les 67 094 connexions sont routées. Les marges minimales tombent à **+107 ps en setup et +4 ps en hold** à 50 MHz. Le setup est limité par la chaîne FCS → conversion de l’attente → T3. Le hold est limité par le canal de métadonnées `rm_chan`. Ce candidat utilise 34 379 LUT, 41 794 FF, 14 002 slices (88,34 %), 54 BRAM et cinq DSP. Par rapport au diagnostic SFD de départ, il occupe 618 slices supplémentaires. Le contenu de la ROM des clés diffère. Voir la [comparaison avec le lot du reset](reports/vivado-20261230/README.md#comparaison-des-placements-routages) à clés synthétiques identiques et les [contrôles de traversées](reports/vivado-20261230/README.md#traversées-dhorloge-et-limites).

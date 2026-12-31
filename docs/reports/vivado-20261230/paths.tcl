@@ -20,7 +20,7 @@ proc path_report {name source dest {async 0}} {
     set opts {}
     if {$async} {lappend opts -user_ignored}
     foreach kind {max min} {
-        set parameters [list -to $data -max_paths 100 -nworst 1 -delay_type $kind]
+        set parameters [list -to $data -max_paths [llength $data] -nworst 1 -delay_type $kind]
         if {[llength $source]} {lappend parameters -from $source}
         set paths [get_timing_paths {*}$parameters {*}$opts]
         puts "Paths $name $kind [llength $paths]"
@@ -46,6 +46,16 @@ set t3 [get_cells -hier -regexp {.*server/t3p_reg\[[0-9]+\]}]
 set latency [get_cells -hier -regexp {.*lat/remaining_reg\[[0-9]+\]}]
 path_report all_t3 {} $t3
 path_report estimate $latency $t3
+set fcs [get_cells -hier -regexp {.*eth_tx/fcs/st_reg\[[0-9]+\]}]
+path_report fcs $fcs $t3
+set tail [get_cells -hier -regexp {.*rm_chan/tail_reg\[[0-9]+\]}]
+set head [get_cells -hier -regexp {.*rm_chan/head_reg\[[0-9]+\]}]
+path_report metadata $tail $head
+foreach domain {lock rx tx} {
+    set pending [get_cells [format {u_reset/u_%s/pending_reg[1]} $domain]]
+    set release [get_cells [format {u_reset/u_%s/local_reset_reg[0]} $domain]]
+    path_report reset_$domain $pending $release
+}
 set published [get_cells -hier -regexp {.*tx_path/store/cx_reg\[[0-9]+\]}]
 set captured [get_cells -hier -regexp {.*tx_path/store/cpt_reg\[[0-9]+\]}]
 path_report commit $published $captured 1

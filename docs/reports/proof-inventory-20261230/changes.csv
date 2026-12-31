@@ -119,8 +119,8 @@ b9d9c52..73712ac,+,rtl/src/split_clock.rs:84,EventCross,check,event head remains
 73712ac..local,+,rtl/src/sync_state.rs:727,SyncStateOf,check,synced: LI uses the vote of the same selection as the published reference id,"! o_ok | Bit :: from ( o_leap == mux ( window & warning , expected_vote , U :: < 2 > :: from ( 0u8 ) ) )"
 73712ac..local,+,rtl/src/sync_state.rs:760,SyncStateOf,cover,a withdrawn vote reaches clock control before the new status is published,o_ok & Bit :: from ( o_leap == 2u8 ) & Bit :: from ( clock_li == 0u8 )
 73712ac..local,+,rtl/src/tx_arb32.rs:144,TxArb32,check,no new ARP grant during a reservation,! ( t0 & reserve . get ( ) )
-73712ac..local,+,rtl/src/tx_schedule.rs:82,TxSchedule,check,only residual queueing extends the idle prediction,! busy | Bit :: from ( wait < queued )
-73712ac..local,+,rtl/src/tx_schedule.rs:84,TxSchedule,cover,a signed reply sees a busy MII,busy & signed . get ( )
+73712ac..local,+,rtl/src/tx_schedule.rs:102,TxSchedule,check,only residual queueing extends the idle prediction,! busy | Bit :: from ( wait < queued )
+73712ac..local,+,rtl/src/tx_schedule.rs:106,TxSchedule,cover,a signed reply sees a busy MII,busy & signed . get ( )
 73712ac..local,-,rtl/src/tx_words32.rs:627,TxWords32G,cover,a frame is resolved as truncated (underrun),bad
 73712ac..local,+,rtl/src/tx_words32.rs:481,TxWords32G,check,expiry stays within committed cookies,! watch | Bit :: from ( stale < = depth )
 73712ac..local,+,rtl/src/tx_words32.rs:482,TxWords32G,check,only a quarantined or launched NTP response can be cancelled,! watch | ! self . expire . get ( ) | ( ( pending | self . launched . get ( ) ) & reply )

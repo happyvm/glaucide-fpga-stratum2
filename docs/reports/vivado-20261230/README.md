@@ -1,5 +1,7 @@
 # T01 et T02 · Routage du diagnostic SFD après le lot 20
 
+Pour reproduire les empreintes du lot 20, utiliser la révision `ef82662`. Le [lot 21](../t3-path-20261231/README.md) modifie la conversion de l’attente dans les profils scindés.
+
 **Le routage passe à 100/50/25 MHz avec 50 ps d’incertitude de hold.** Les marges minimales descendent à +107 ps en setup et +4 ps en hold. Le premier chemin à raccourcir est le calcul de T3 à partir de la trame en cours. Les 14 002 slices occupées représentent 88,34 % de la cible.
 
 Le routage et la génération du bitstream se sont terminés le 30 décembre 2026 UTC. La relecture du checkpoint s’est achevée le 31 décembre. Toutes les mesures ont été réalisées localement.

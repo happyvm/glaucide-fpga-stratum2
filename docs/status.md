@@ -2,9 +2,9 @@
 
 Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100T, écrit en TxHDL (Rust → Verilog).
 
-## Candidat routé du lot 20
+## Candidat routé du lot 21
 
-Le [bilan Vivado des 30 et 31 décembre](reports/vivado-20261230/README.md) porte sur le profil SFD avec quatre amonts et 1 024 clés synthétiques. Le bitstream local n’a pas été chargé. **WNS +0,107 ns, WHS +4 ps**, TNS et THS nuls à 100/50/25 MHz avec 50 ps d’incertitude de hold. Le candidat occupe 34 379 LUT, 41 794 FF, 14 002 slices (88,34 %), 54 BRAM et 5 DSP. Les [mesures sur carte](#dernières-images-qualifiées-sur-le-banc) restent celles du 19 décembre.
+Le [lot 21](reports/t3-path-20261231/README.md) anticipe la conversion de l’attente dans la prédiction de T3. Le bitstream SFD avec quatre amonts et 1 024 clés synthétiques passe à 100/50/25 MHz avec 50 ps d’incertitude de hold. **WNS +1,117 ns, WHS +17 ps**, TNS et THS nuls. Le candidat occupe 34 429 LUT, 41 793 FF, 13 899 slices (87,69 %), 54 BRAM et cinq DSP. À profil identique, la marge de setup gagne 1,010 ns et celle de hold 13 ps par rapport au [lot 20](reports/vivado-20261230/README.md). La variante de placement à 83,60 % des slices donne +1,241 ns et +11 ps. Seul le placement par défaut a produit un bitstream. Il n’a pas été chargé. Les [mesures sur carte](#dernières-images-qualifiées-sur-le-banc) restent celles du 19 décembre.
 
 ## Progression des lots
 

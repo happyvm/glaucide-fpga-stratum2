@@ -58,8 +58,8 @@ impl<T: Clock> Unit<(In<U<64>>, In<Bit>, In<U<16>>), Out<U<64>>> for TxSchedule<
                     // Four cycles per byte. Add FCS, preamble/SFD and IFG.
                     // A frame ending on this very edge also precedes T3.
                     let wire = (size.zext::<19>() + 24u8) << 2u32;
-                    let total = left.zext::<19>() + mux(
-                        Bit::from(size != 0u8), wire, U::<19>::from(0u8));
+                    let total =
+                        left.zext::<19>() + mux(Bit::from(size != 0u8), wire, U::<19>::from(0u8));
                     let queued = mux(
                         Bit::from(total > 65535u32),
                         U::<16>::from(65535u16),
@@ -76,11 +76,33 @@ impl<T: Clock> Unit<(In<U<64>>, In<Bit>, In<U<16>>), Out<U<64>>> for TxSchedule<
                         + mux(v6, U::<16>::from(5u8), U::<16>::from(0u8));
                     let busy = Bit::from(queued > work);
                     let wait = mux(busy, queued - work, U::<16>::from(0u8));
-                    let fixed = wait.zext::<32>() * U::<32>::from(SCALE);
-                    let extra = (fixed + 64u8) >> 7u32;
+                    // Feed the DSP directly from the counter and payload.
+                    // Apply wire overhead, preparation and half-up rounding
+                    // in parallel with the product. The 19-bit raw sum is
+                    // at most 327675. Only an unsaturated, busy result can
+                    // reach the output of this branch.
+                    let raw = left.zext::<19>() + (size.zext::<19>() << 2u32);
+                    let product = raw.zext::<32>() * U::<32>::from(SCALE);
+                    let cost = mux(
+                        signed.get(),
+                        mux(v6, U::<32>::from(175 * SCALE), U::<32>::from(170 * SCALE)),
+                        mux(v6, U::<32>::from(45 * SCALE), U::<32>::from(40 * SCALE)),
+                    );
+                    let bias = mux(
+                        Bit::from(size != 0u8),
+                        U::<32>::from(96 * SCALE + 64),
+                        U::<32>::from(64u8),
+                    ) - cost;
+                    // The negative bias wraps in U<32>. Saturation is
+                    // applied to queued cycles before subtracting work.
+                    let cap = U::<32>::from(65535 * SCALE + 64) - cost;
+                    let fixed = mux(Bit::from(total > 65535u32), cap, product + bias);
+                    let extra = mux(busy, fixed >> 7u32, U::<32>::from(0u8));
                     latency.set(route.get() + U::<64>::from(CYCLE) + extra.zext::<64>());
-                    check!(!busy | Bit::from(wait < queued),
-                        "only residual queueing extends the idle prediction");
+                    check!(
+                        !busy | Bit::from(wait < queued),
+                        "only residual queueing extends the idle prediction"
+                    );
                     cover!(busy & signed.get(), "a signed reply sees a busy MII");
                     with!(self <= {
                         sample: self.phase.get(),
