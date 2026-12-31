@@ -194,14 +194,22 @@ fn rfc5905_s13_1_missing_confirmation_cannot_reuse_previous_sfd() {
         b.run(300);
         assert!(b.misses.is_empty());
         b.advance(2 * SEC, 1, 300);
+        assert_eq!((b.misses.len(), b.reqs.len()), (0, 2));
+        b.tx_window();
+        assert_eq!((b.misses.len(), b.reqs.len()), (0, 2));
+        b.tx_window();
+        assert_eq!((b.misses.len(), b.reqs.len()), (1, 2));
+        b.advance(2 * SEC - SEC / 64, 1, 300);
+        assert_eq!(b.reqs.len(), 2);
+        b.advance(SEC / 64, 1, 300);
         assert_eq!((b.misses.len(), b.reqs.len()), (1, 3));
         let third = b.reqs[2].clone();
         // A stale completion cannot validate the new response.
         b.confirm(second.t1(), T0 + 2 * SEC);
-        b.feed(rfc_time_reply(&third, T0 + 4 * SEC));
+        b.feed(rfc_time_reply(&third, T0 + 6 * SEC));
         assert_eq!(b.samples_got.len(), 1);
-        b.confirm(third.t1(), T0 + 4 * SEC);
-        b.feed(rfc_time_reply(&third, T0 + 4 * SEC));
+        b.confirm(third.t1(), T0 + 6 * SEC);
+        b.feed(rfc_time_reply(&third, T0 + 6 * SEC));
         assert_eq!(b.samples_got.len(), 2);
         assert_eq!(b.misses.len(), 1);
     }

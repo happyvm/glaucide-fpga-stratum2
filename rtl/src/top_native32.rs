@@ -560,6 +560,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                         ndr_rx,
                                         tie(U::<128>::from(0u8)),
                                         tie(Bit::Zero),
+                                        tie(Bit::Zero),
                                     ),
                                     (
                                         lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx, cq6_tx,

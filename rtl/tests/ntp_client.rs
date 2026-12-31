@@ -95,6 +95,7 @@ struct Bench<F: Future<Output = ()>> {
     time: Out<U<96>>,
     tx_stamp: Out<U<128>>,
     stamp_present: Out<Bit>,
+    tx_period: Out<Bit>,
     stamp_wait: Option<Reg<U<5>>>,
     /// The entropy word (`rnd`); 0 unless a test sets it.
     rnd: Out<U<64>>,
@@ -167,6 +168,7 @@ fn bench_profile<const TAGGED: bool>() -> Bench<impl Future<Output = ()>> {
 
 fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output = ()>> {
     let (tx_stamp, tx_stamp_i) = signal::<U<128>, DefaultClock>();
+    let (tx_period, tx_period_i) = signal::<Bit, DefaultClock>();
     let (stamp_present, stamp_present_i) = signal::<Bit, DefaultClock>();
     let mut up = vec![];
     let mut up_in = vec![];
@@ -228,7 +230,7 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
                     a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
                     ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
                     meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
-                    tx_stamp_i, stamp_present_i,
+                    tx_stamp_i, stamp_present_i, tx_period_i,
                 ),
                 (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
             ),
@@ -258,6 +260,7 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
         time,
         tx_stamp,
         stamp_present,
+        tx_period,
         stamp_wait,
         rnd,
         rx_stamp,
@@ -485,6 +488,15 @@ impl<F: Future<Output = ()>> Bench<F> {
         self.sim.cycle();
         self.t += 1;
         self.now = (self.now + self.tick) & ((1u128 << 96) - 1);
+    }
+
+    // Advance one period of the split TX clock observer independently
+    // of NTP time. No pulse means TX has not yet made this progress.
+    fn tx_window(&mut self) {
+        self.tx_period.set(Bit::One);
+        self.cycle();
+        self.tx_period.set(Bit::Zero);
+        self.run(100);
     }
 
     fn run(&mut self, n: usize) {
@@ -2420,9 +2432,13 @@ fn client_waits_briefly_for_completion_and_never_uses_an_unconfirmed_t1() {
         assert!(b.samples_got.is_empty());
         if late {
             b.run(100);
+            b.tx_window();
+            b.tx_window();
             b.set_ntp(T0 + DEADLINE_S as u64 * SEC);
             b.run(300);
             assert_eq!(b.misses.len(), 1);
+            assert_eq!(b.reqs.len(), 1);
+            b.advance(2 * SEC, 1, 300);
             assert_eq!(b.reqs.len(), 2);
             let next = b.reqs[1].clone();
             b.confirm(nonce, actual.t1());
@@ -2741,7 +2757,9 @@ fn ambiguous_tx_nonce_cannot_supply_a_stamp_to_either_peer() {
     b.run(100);
     assert!(b.samples_got.is_empty() && b.misses.is_empty());
     b.set_ntp(T0 + DEADLINE_S as u64 * SEC);
-    b.run(300);
+    b.tx_window();
+    assert!(b.misses.is_empty());
+    b.tx_window();
     assert_eq!(b.misses.len(), 2);
 }
 
@@ -2779,4 +2797,65 @@ fn stalled_miss_retains_the_generation_of_the_decision() {
     }
     assert_eq!(received, [(0, 0), (1, 0), (2, 0)]);
     assert!(b.samples_got.is_empty());
+}
+
+fn check_tx_pause<C: ConfigSet>(v6: bool, stepped: bool, lost: bool) {
+    let mut b = bench_config::<true, C>();
+    b.rnd_seq = true;
+    b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
+    b.until_reqs(1, 1000);
+    let first = b.reqs[0].clone();
+    assert_eq!(first.bytes.len(), if C::UPSTREAM_CMAC[0].0 == 0 { 48 } else { 68 });
+    if stepped {
+        b.now |= 4;
+        b.run(150);
+    }
+    // A wall-clock jump alone is not evidence that TX drained the queue.
+    b.advance(17 * SEC, 1, 400);
+    b.tx_window();
+    assert_eq!((b.reqs.len(), b.misses.len()), (1, 0));
+    if lost {
+        b.tx_window();
+    } else {
+        b.confirm(first.t1(), b.ntp());
+        b.run(100);
+    }
+    assert_eq!(b.misses.len(), usize::from(lost && !stepped));
+    b.advance(2 * SEC - SEC / 64, 1, 400);
+    assert_eq!(b.reqs.len(), 1);
+    b.advance(SEC / 64, 1, 1000);
+    assert_eq!(b.reqs.len(), 2);
+    assert_ne!(b.reqs[1].t1(), first.t1());
+    assert_eq!(b.misses.len(), usize::from(!stepped));
+    // A new nonce cannot inherit the previous poll's service credit.
+    b.advance(17 * SEC, 1, 400);
+    b.tx_window();
+    assert_eq!((b.reqs.len(), b.misses.len()), (2, usize::from(!stepped)));
+}
+
+#[test]
+fn tx_pause_keeps_one_poll_across_deadline_and_epoch_change() {
+    for v6 in [false, true] {
+        for stepped in [false, true] {
+            for lost in [false, true] {
+                check_tx_pause::<Board>(v6, stepped, lost);
+                check_tx_pause::<SignedKodPeer<false>>(v6, stepped, lost);
+            }
+        }
+    }
+}
+
+#[test]
+fn waiting_for_tx_does_not_block_a_different_peer_after_a_step() {
+    let mut b = bench_profile::<true>();
+    b.slot(0, PEER4 as u128, false, true);
+    b.slot(1, PEER6, true, true);
+    b.wait_reqs(2);
+    b.confirm(b.reqs[1].t1(), b.ntp());
+    b.now |= 1;
+    b.run(300);
+    b.advance(3 * SEC, 1, 400);
+    assert_eq!(b.reqs.len(), 3);
+    assert_eq!(b.reqs[2].dst_ip, PEER6);
+    assert!(b.misses.is_empty());
 }

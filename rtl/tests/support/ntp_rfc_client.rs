@@ -289,6 +289,10 @@ fn rfc5905_s8_ambiguous_tx_confirmation_cannot_supply_t1_to_either_poll() {
 
         board.rnd_seq = true;
         board.set_ntp(base.wrapping_add(3 * SEC));
+        board.tx_window();
+        board.tx_window();
+        assert_eq!((board.reqs.len(), board.misses.len()), (2, 2));
+        board.set_ntp(base.wrapping_add(5 * SEC));
         board.wait_reqs(4);
         let mut missed: Vec<_> = board.misses.iter().map(|&(slot, _)| slot).collect();
         missed.sort_unstable();

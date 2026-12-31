@@ -57,33 +57,41 @@ use txhdl::{lower, Trace};
 /// The route and the arbiters exchange direct wires in both directions.
 /// In the circuit, reserve depends only on registered hold and drain. In
 /// Rust we must publish that value before polling the arbiters, then run
-/// the route with their current grants. Check its own output on every edge.
+/// the route with their current grants. Similarly, publish the service
+/// pulse before evaluating the client. Check both outputs on every edge.
 /// The structural lowering connects the route output directly as usual.
-async fn schedule_tx<R: std::future::Future<Output = ()>>(
+async fn schedule_tx<R: std::future::Future<Output = ()>, L: std::future::Future<Output = ()>>(
     hold: txhdl::comp::Reg<U<9>, DefaultClock>,
     drain: txhdl::comp::Reg<U<14>, DefaultClock>,
     reserve: Out<Bit, DefaultClock>,
     route: impl FnOnce(Out<Bit, DefaultClock>) -> R,
-    latency: impl std::future::Future<Output = ()>,
+    phase: (txhdl::comp::Reg<Bit, DefaultClock>, txhdl::comp::Reg<Bit, DefaultClock>),
+    progress: txhdl::comp::Reg<U<19>, DefaultClock>,
+    tx_period: Out<Bit, DefaultClock>,
+    latency: impl FnOnce(Out<Bit, DefaultClock>) -> L,
     grants: impl std::future::Future<Output = ()>,
 ) {
     let (observed_o, observed) = signal::<Bit, DefaultClock>();
+    let (observed_period_o, observed_period) = signal::<Bit, DefaultClock>();
+    let service = || Bit::from_bool(phase.0.get() != phase.1.get() && progress.get() == 0x7ffffu32);
     let reserved = || Bit::from_bool(hold.get() != 0u8 || drain.get() != 0u8);
     let publish = async {
         loop {
             DefaultClock::rising().await;
             reserve.set(reserved());
+            tx_period.set(service());
         }
     };
     let check = async {
         loop {
             DefaultClock::rising().await;
+            assert_eq!(observed_period.get(), service(), "TX service pulse changed during evaluation");
             assert_eq!(observed.get(), reserved(), "TX reservation changed during evaluation");
         }
     };
     join2(
         join2(publish, grants),
-        join2(route(observed_o), join2(check, latency)),
+        join2(route(observed_o), join2(latency(observed_period_o), check)),
     )
     .await;
 }
@@ -395,6 +403,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
         let (net_st_tx, net_st_rx) = chan::<TxCompletion, DefaultClock>();
         let (tx_stamp_o, tx_stamp) = signal::<U<128>, DefaultClock>();
         let client_stamp = tx_stamp.clone();
+        let (tx_period_o, tx_period) = signal::<Bit, DefaultClock>();
         let (client_present_o, client_present) = signal::<Bit, DefaultClock>();
         let (stamp_present_o, stamp_present) = signal::<U<12>, DefaultClock>();
 
@@ -584,8 +593,11 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                             .run((rm_rx, rp_rx, poll4, poll6,
                                 control4, control6, arp_grant, finished, tie(Bit::from_bool(MII_ADMISSION))),
                                 (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o, signed_o, reserve_o)),
-                        self.lat
-                            .run((route_lat, signed, body_len), tx_latency_o),
+                        (self.lat.stable, self.lat.prior),
+                        self.lat.progress,
+                        tx_period_o,
+                        |tx_period_o| self.lat
+                            .run((route_lat, signed, body_len), (tx_latency_o, tx_period_o)),
                         join2(
                             join2(
                                 join2(
@@ -639,6 +651,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                                                 ndr_rx,
                                                 client_stamp,
                                                 client_present,
+                                                tx_period,
                                             ),
                                             (
                                                 lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx,

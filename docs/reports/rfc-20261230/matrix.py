@@ -20,6 +20,7 @@ LEVELS = {"MUST", "MUST NOT", "SHOULD", "SHOULD NOT", "MAY", "RECOMMENDED",
 PAGES = {(768, "Fields"): "page-2", (826, "Packet Reception"): "",
          (894, "Frame Format"): "", (1071, "2"): "page-2", (1122, "3.2.1.8"): "page-35"}
 BASE = "https://www.rfc-editor.org/rfc/rfc"
+PROGRESS = re.compile(r"test ([\w:]+) has been running for over [1-9]\d* seconds")
 SUMMARY = re.compile(r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; (\d+) filtered out;")
 SYMBOL = re.compile(r"^\s*(?:pub(?:\(crate\))? )?(?:(?:const|async) )?(?:fn|const|struct|enum) (\w+)")
 
@@ -51,6 +52,11 @@ def extract(log, ids):
             summaries[suite] = m[0]
             suite = None
         elif line.startswith("test "):
+            progress = PROGRESS.fullmatch(line)
+            if progress:
+                key = (suite, progress[1])
+                check(key in expected and key not in results, line)
+                continue
             m = RESULT.fullmatch(line)
             check(suite and m and m[2] == "ok" and (suite, m[1]) not in results, line)
             count += 1

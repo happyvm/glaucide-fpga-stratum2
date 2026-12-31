@@ -111,7 +111,7 @@ test rfc8633_s5_4_rate_reaches_the_local_cap_once_per_poll_across_era_rollover .
 test rfc9109_s4_reenabled_association_accepts_only_its_new_local_port ... ok
 test rfc9748_s4_2_private_kiss_codes_preserve_normal_retry_and_recovery ... ok
 test rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps ... ok
-test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out;
+test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 95 filtered out;
 Running tests/ntp_server.rs (libtest)
 test rfc5905_s6_server_avoids_unknown_local_time_under_backpressure ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out;

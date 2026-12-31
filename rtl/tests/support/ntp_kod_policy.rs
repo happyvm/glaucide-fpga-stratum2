@@ -248,9 +248,12 @@ fn shared_rate_lost_confirmation_and_step_preserve_spacing() {
     b.feed(kod_reply(&q, PEER6, b"RATE"));
     let lost = one_group_grant(&mut b, 32, 2);
     b.advance(2 * SEC, 1, 300);
+    b.tx_window();
+    assert_eq!((b.misses.len(), b.reqs.len()), (1, 2));
+    b.tx_window();
     assert_eq!(b.misses.len(), 2);
     b.confirm(lost.t1(), b.ntp());
-    let q = one_group_grant(&mut b, 30, 0);
+    let q = one_group_grant(&mut b, 32, 0);
     b.confirm(q.t1(), b.ntp());
     b.feed(kod_reply(&q, PEER6, b"RATE"));
     b.advance(63 * SEC, 1, 300);

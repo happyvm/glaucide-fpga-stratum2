@@ -1,5 +1,9 @@
 # Suivi des preuves formelles
 
+## Résultats du lot 25
+
+Le [lot 25](reports/retry-20261231/README.md) ajoute l’induction sur le compteur de service TX, la conservation des mots dans les deux mémoires UDP et la progression jusqu’à leur sortie. ABC PDR établit la rotation et la propriété des trames sur quatre arbitres. Les bornes de collecte de 7 et 132 cycles NET sont vérifiées par SAT à partir de la prise du mot 40, avec la voie client accordée et le collecteur actif. Le contrôle du servo relie la panique au retrait de synchronisation dans son propre domaine. La [preuve des files à l’entrée](reports/retry-20261231/entry.py) relie les états du collecteur aux dix premiers mots. Les bornes de bout en bout et la publication du statut dans NET restent à établir.
+
 ## Résultats du lot 24
 
 Le [lot 24](reports/offline-20261231/README.md) ajoute des preuves par induction du transport, du serveur en clair et de la cadence, ainsi que des vérifications de la discipline, des calculs et des métadonnées. ABC PDR vérifie onze assertions isolées du retour TX, la rotation et la sérialisation. La recherche globale sur `tx_path` reste bornée à 13 pas.

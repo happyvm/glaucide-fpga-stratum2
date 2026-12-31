@@ -23,6 +23,15 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(self.log, replay)
         self.assertEqual(len(evidence), 307)
 
+    def test_long_case_still_requires_a_result(self):
+        notice = self.first.split(" ...")[0] + " has been running for over 60 seconds"
+        both = notice + "\n" + self.first
+        self.assertEqual(self.log, m.extract(self.log.replace(self.first, both, 1), self.ids)[0])
+        for bad in (notice, self.first + "\n" + notice, "test unknown has " + both.split(" has ")[-1],
+                    both.replace("60 seconds", "60 seconds ... FAILED")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                m.extract(self.log.replace(self.first, bad, 1), self.ids)
+
     def test_corrupt_log(self):
         for old, new in [(self.first, ""), (self.first, self.first + "\n" + self.first),
                          (" ... ok", " ... FAILED"), (" ... ok", " ... ignored"),

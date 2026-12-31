@@ -5,6 +5,7 @@ set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 reports=$(dirname "$here")
 local_report="$reports/local-20261231"
+reference="$reports/retry-20261231"
 root=$(realpath "$reports/../..")
 cd "$root"
 mode=${1:-checks}
@@ -31,7 +32,7 @@ if [[ $mode != cosim ]]; then
     cargo build --offline --locked --release -p ntp_fpga --bin top_gen
     python3 "$reports/tx-expiry-20261230/profiles.py" "${CARGO_TARGET_DIR:-target}/release/top_gen" \
         "$src" > "$work/profiles.csv"
-    diff -u "$reports/local-20261231/profiles.csv" "$work/profiles.csv"
+    diff -u "$reference/profiles.csv" "$work/profiles.csv"
     top="$src/rtl/arty_top.v"
 fi
 if [[ $mode == checks || $mode == all ]]; then
@@ -96,15 +97,12 @@ if [[ $mode == timing || $mode == all ]]; then
     base=$(realpath "${2:?expected directory containing the Vivado reports}")
     if [[ -d "$base/final" ]]; then
         cmp "$top" "$base/profiles/rtl/arty_top.v"
-        (cd "$base/route/rtl" && sha256sum --check <<'HASHES'
-8dabd456de3c82bfe0c84bba129f35b55a194f27d330a4e521bfe82e7f717433  arty_top.v
-7079242fe1f65cdd50bf12e7d88c5ba4d44fc17d0ba91472d34f86b3c9e00f48  arty_top_board.v
-HASHES
-        )
-        python3 "$here/timing.py" "$base/route" "$base/paths"
+        (cd "$base/route/rtl" && sha256sum --check "$reference/sources.sha256")
+        python3 "$here/timing.py" "$base/route" "$base/paths" "$base/gray"
+        python3 "$reference/check_gray.py" "$base"
         python3 "$reports/t3-path-20261231/measure.py" "$base/route" "$base/paths" \
-            | diff -u "$local_report/metrics.csv" -
-        python3 "$local_report/signoff.py" "$base/final" | diff -u "$local_report/signoff.txt" -
+            | diff -u "$reference/metrics.csv" -
+        python3 "$local_report/signoff.py" "$base/final" | diff -u "$reference/signoff.txt" -
         python3 "$local_report/test_signoff.py" "$base/final"
         echo 'PASS timing SFD'
         exit 0

@@ -171,6 +171,11 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub stamp_wait: Reg<U<5>>,
     /// Bit i is set from emitting the nonce until TX confirmation or expiry.
     pub awaiting_tx: Reg<U<4>>,
+    /// Each bit ages only through uninterrupted pending status. Two
+    /// observations guarantee a full TX service period even if a nonce
+    /// was sent immediately before the first observation.
+    pub tx_sampled: Reg<U<4>>,
+    pub tx_mature: Reg<U<4>>,
     /// The last poll of this slot has a confirmed SFD in m_t1. Keep it
     /// through both replies and timeouts, until the next poll starts.
     pub tx_anchor: Reg<U<4>>,
@@ -313,6 +318,8 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             xleave_attempts: Default::default(),
             stamp_wait: Default::default(),
             awaiting_tx: Default::default(),
+            tx_sampled: Default::default(),
+            tx_mature: Default::default(),
             tx_anchor: Default::default(),
             pos: Default::default(),
             ext_left: Default::default(),
@@ -438,6 +445,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             Rx<ArpEntry>,
             In<U<128>>,
             In<Bit>,
+            In<Bit>,
         ),
         (
             Tx<U<32>>,
@@ -489,6 +497,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             nd_rsp,
             tx_stamp,
             stamp_present,
+            tx_period,
         ): (
             In<U<128>>,
             In<Bit>,
@@ -521,6 +530,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             Rx<ArpEntry>,
             Rx<ArpEntry>,
             In<U<128>>,
+            In<Bit>,
             In<Bit>,
         ),
         (
@@ -760,7 +770,10 @@ impl<const TAGGED: bool, C: ConfigSet>
                 | Bit::from(group != 0u8));
             let sc_arm_n =
                 s_en & !f_out & !f_pend & Bit::from(f_burst == U::<3>::from(0u8)) & !f_arm;
-            let sc_dl_n = s_en & f_out & dl_due & !updating;
+            // A wall-clock timeout alone cannot release a nonce which
+            // could still be queued behind a stopped MII transmitter.
+            let can_expire = !tx_pending | Bit::from((self.tx_mature.get() & slot_bit) != 0u8);
+            let sc_dl_n = s_en & f_out & dl_due & !updating & can_expire;
             let sc_fire_n = s_en & !f_out & !f_pend & due & rate_open;
             let sc_lkp_n = s_en & !f_out & f_pend & rt_ok & rate_open;
             // A rebase is due in all four slots on any observed change.
@@ -775,11 +788,15 @@ impl<const TAGGED: bool, C: ConfigSet>
                 | (rebase_n.zext::<6>() << 5u32);
             let action = self.scan_action.get();
             let sc_dis = action.bit(0);
-            let sc_rebase = !sc_dis & (action.bit(5) | (changed & s_en));
-            let sc_arm = action.bit(1) | sc_rebase;
-            let sc_dl = action.bit(2) & !sc_rebase & !updating;
-            let sc_fire = action.bit(3) & !sc_rebase;
-            let sc_lkp = action.bit(4) & !sc_rebase;
+            // An epoch change invalidates the response immediately but
+            // cannot retract a poll already queued in Ethernet. Defer
+            // only this slot's rearm, leaving SCAN free for the others.
+            let rebasing = !sc_dis & (action.bit(5) | (changed & s_en));
+            let sc_rebase = rebasing & can_expire;
+            let sc_arm = mux(rebasing, sc_rebase, action.bit(1));
+            let sc_dl = action.bit(2) & !rebasing & !updating;
+            let sc_fire = action.bit(3) & !rebasing;
+            let sc_lkp = action.bit(4) & !rebasing;
             let sc_act = sc_dis | sc_dl | sc_arm | sc_fire | sc_lkp;
             let scan_decide = is_scan & self.scan_ready.get();
 
@@ -1272,7 +1289,10 @@ impl<const TAGGED: bool, C: ConfigSet>
                 ),
             );
             let w_t40 = send_p & at40;
-            let tm_we = w_arm | w_fire | fail | w_t40 | w_deny;
+            // A lost completion has no known SFD. Start the next interval
+            // at retirement, including the shared interval of RATE aliases.
+            let lost = (w_dl | w_rebase) & tx_pending;
+            let tm_we = w_arm | w_fire | fail | w_t40 | w_deny | lost;
             // A new provisional timing record supersedes the prior SFD.
             // This also invalidates it when the new nonce is armed.
             let anchors = mux(confirmed, hits, U::<4>::from(0u8));
@@ -1280,6 +1300,10 @@ impl<const TAGGED: bool, C: ConfigSet>
             let retire = anchors
                 | mux(w_dis | w_dl | w_rebase | w_deny, slot_bit, U::<4>::from(0u8));
             let armed = mux(w_t40, slot_bit, U::<4>::from(0u8));
+            let keep_pending = pending & !retire & !armed;
+            let sample_mask = mux(tx_period.get(), U::<4>::from(15u8), U::<4>::from(0u8));
+            let sampled = keep_pending & (self.tx_sampled.get() | sample_mask);
+            let mature = keep_pending & (self.tx_mature.get() | (self.tx_sampled.get() & sample_mask));
             let write_t1 = mux(tagged, confirmed, w_t40);
             let t1_slot = mux(tagged, stamp_slot, ix);
             let t1_value = mux(tagged, completion.slice::<0, 64>(), t1p);
@@ -1287,7 +1311,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let tm_fail = (tm.slice::<32, 64>().zext::<96>() << 32u32) | now_t.zext::<96>();
             let tm_t40 =
                 (now_t.zext::<96>() << 64u32) | (now_s.zext::<96>() << 32u32) | m_rt.zext::<96>();
-            let tm_wd = mux(w_arm | w_fire | w_deny, tm_fire, mux(fail, tm_fail, tm_t40));
+            let tm_wd = mux(w_arm | w_fire | w_deny | lost, tm_fire, mux(fail, tm_fail, tm_t40));
 
             // The first shared interval starts at acceptance. Refresh the
             // interval on a provisional TX and again when the confirmed
@@ -1300,7 +1324,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             let forget = mux(w_dis | w_deny, slot_bit, U::<4>::from(0u8));
             let prior = self.rate_prior.get();
             let next_prior = mux(advance_group, (prior & !serving) | slot_bit, prior);
-            let refresh = anchors | mux(rotate, slot_bit, U::<4>::from(0u8));
+            let refresh = anchors | mux(rotate | lost, slot_bit, U::<4>::from(0u8));
             // ------------------------------------------- next state
             let sc_next = mux(
                 sc_dis | sc_fire,
@@ -1462,6 +1486,8 @@ impl<const TAGGED: bool, C: ConfigSet>
                 auth_take & Bit::from(auth_pos > covered_len) ?
                     cmac_wire_tag: (self.cmac_wire_tag.get() << 32u32) | data.zext::<128>(),
                 tagged ? awaiting_tx: (pending & !retire) | armed,
+                tagged ? tx_sampled: sampled,
+                tagged ? tx_mature: mature,
                 tagged ? tx_anchor: (self.tx_anchor.get() | anchors) & !reset_anchor,
                 take_m ? stamp_wait: U::<5>::from(0u8),
                 wait_tx ? stamp_wait: self.stamp_wait.get() + 1u8,

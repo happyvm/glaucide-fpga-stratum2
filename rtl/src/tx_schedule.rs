@@ -19,6 +19,9 @@ pub struct TxSchedule<T: Clock> {
     #[async_reg]
     pub stable: Reg<Bit>,
     pub prior: Reg<Bit>,
+    /// Pulse once per 2^19 observed TX edges (20.97 ms at 25 MHz).
+    /// The client uses two pulses to qualify a missing SFD confirmation.
+    pub progress: Reg<U<19>>,
     /// Time to the earliest final FCS word that would see an idle wire.
     pub remaining: Reg<U<16>>,
 }
@@ -30,17 +33,18 @@ impl<T: Clock> Default for TxSchedule<T> {
             sample: Reg::default(),
             stable: Reg::default(),
             prior: Reg::default(),
+            progress: Reg::default(),
             remaining: Reg::default(),
         }
     }
 }
 
 #[lower]
-impl<T: Clock> Unit<(In<U<64>>, In<Bit>, In<U<16>>), Out<U<64>>> for TxSchedule<T> {
+impl<T: Clock> Unit<(In<U<64>>, In<Bit>, In<U<16>>), (Out<U<64>>, Out<Bit>)> for TxSchedule<T> {
     async fn run(
         &mut self,
         (route, signed, body): (In<U<64>>, In<Bit>, In<U<16>>),
-        latency: Out<U<64>>,
+        (latency, tx_period): (Out<U<64>>, Out<Bit>),
     ) {
         join2(
             async {
@@ -53,6 +57,7 @@ impl<T: Clock> Unit<(In<U<64>>, In<Bit>, In<U<16>>), Out<U<64>>> for TxSchedule<
                 loop {
                     DefaultClock::rising().await;
                     let tick = self.stable.get() ^ self.prior.get();
+                    tx_period.set(tick & Bit::from(self.progress.get() == 0x7ffffu32));
                     let left = self.remaining.get();
                     let size = body.get();
                     // Four cycles per byte. Add FCS, preamble/SFD and IFG.
@@ -105,6 +110,7 @@ impl<T: Clock> Unit<(In<U<64>>, In<Bit>, In<U<16>>), Out<U<64>>> for TxSchedule<
                     );
                     cover!(busy & signed.get(), "a signed reply sees a busy MII");
                     with!(self <= {
+                        tick ? progress: self.progress.get() + 1u8,
                         sample: self.phase.get(),
                         stable: self.sample.get(),
                         prior: self.stable.get(),

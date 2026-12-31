@@ -318,12 +318,12 @@
 ### [RFC 5905 · 6](https://www.rfc-editor.org/rfc/rfc5905.html#section-6)
 
 - **DESCRIPTION** · Deux horodatages non nuls peuvent représenter des instants proches situés dans deux ères adjacentes.
-  - Client classique avec T1 confirmé · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L983`](../../../rtl/src/ntp_client32.rs#L983), [`ntp_client32::run L993`](../../../rtl/src/ntp_client32.rs#L993)
+  - Client classique avec T1 confirmé · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L1000`](../../../rtl/src/ntp_client32.rs#L1000), [`ntp_client32::run L1010`](../../../rtl/src/ntp_client32.rs#L1010)
   - [`rfc5905_s6_nonzero_times_on_either_side_of_the_era_are_valid`](../../../rtl/tests/support/ntp_rfc_client.rs#L168) · [ntp_client ✓](replay.txt#L63)
   - Quatre couples T2 et T3, dont le passage de la valeur maximale à un, donnent un décalage nul et un délai de 32 unités dans les deux familles.
 
 - **DESCRIPTION** · La valeur nulle d’un horodatage signale une heure inconnue ou non synchronisée à la frontière entre deux ères.
-  - Échange client et serveur classique, IPv4 et IPv6 · [`ntp_types::wire_timestamp L34`](../../../rtl/src/ntp_types.rs#L34), [`ntp_server32::run L720`](../../../rtl/src/ntp_server32.rs#L720), [`ntp_server32::run L949`](../../../rtl/src/ntp_server32.rs#L949), [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944)
+  - Échange client et serveur classique, IPv4 et IPv6 · [`ntp_types::wire_timestamp L34`](../../../rtl/src/ntp_types.rs#L34), [`ntp_server32::run L720`](../../../rtl/src/ntp_server32.rs#L720), [`ntp_server32::run L949`](../../../rtl/src/ntp_server32.rs#L949), [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961)
   - [`rfc5905_s6_client_accepts_server_captures_at_the_exact_era_boundary`](../../../rtl/tests/support/ntp_rfc_exchange.rs#L124) · [ntp_client ✓](replay.txt#L61)
   - Quand T2, T3 ou les deux tombent sur zéro, les champs correspondants valent une unité sur le fil. Le client obtient une mesure à une unité près.
   - *Limite* · Le remplacement de zéro par une unité est une convention locale.
@@ -335,7 +335,7 @@
   - *Limite* · Le FPGA tronque la date à la seconde puis remplace zéro par un tic. Cette représentation perd la fraction réelle de l’instant de correction.
 
 - **DESCRIPTION** · Un horodatage entièrement nul ne représente pas une mesure de temps exploitable.
-  - Client classique avec et sans confirmation TX · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944), [`ntp_client32::run L952`](../../../rtl/src/ntp_client32.rs#L952)
+  - Client classique avec et sans confirmation TX · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961), [`ntp_client32::run L969`](../../../rtl/src/ntp_client32.rs#L969)
   - [`rfc5905_s6_unknown_server_time_cannot_discipline_the_clock`](../../../rtl/tests/support/ntp_rfc_client.rs#L117) · [ntp_client ✓](replay.txt#L64)
   - Une réponse avec T2 nul, T3 nul ou les deux ne produit ni mesure ni échec. La réponse valide suivante est acceptée.
   - *Limite* · La conservation du sondage en attente relève du profil. Les KoD suivent une voie distincte.
@@ -347,7 +347,7 @@
   - *Limite* · La substitution et le traitement d’une prédiction antérieure sont locaux. Aucun SFD physique n’est mesuré.
 
 - **LOCAL** · L’identifiant transmis reste non nul sans changer la date locale utilisée comme T1.
-  - Client avec et sans confirmation TX · [`ntp_types::wire_timestamp L34`](../../../rtl/src/ntp_types.rs#L34), [`ntp_client32::run L1109`](../../../rtl/src/ntp_client32.rs#L1109), [`ntp_client32::run L1285`](../../../rtl/src/ntp_client32.rs#L1285), [`ntp_client32::run L980`](../../../rtl/src/ntp_client32.rs#L980)
+  - Client avec et sans confirmation TX · [`ntp_types::wire_timestamp L34`](../../../rtl/src/ntp_types.rs#L34), [`ntp_client32::run L1126`](../../../rtl/src/ntp_client32.rs#L1126), [`ntp_client32::run L1309`](../../../rtl/src/ntp_client32.rs#L1309), [`ntp_client32::run L997`](../../../rtl/src/ntp_client32.rs#L997)
   - [`rfc5905_s6_nonzero_request_timestamp_preserves_the_measured_t1`](../../../rtl/tests/support/ntp_rfc_client.rs#L56) · [ntp_client ✓](replay.txt#L62)
   - Cinq combinaisons de date et d’entropie par famille vérifient le champ transmis, un décalage nul et le délai attendu, même si T1 vaut zéro.
   - *Limite* · La section 6 réserve zéro à une heure inconnue. Elle ne prescrit pas la construction du nonce.
@@ -404,7 +404,7 @@
   - *Limite* · Le choix des versions acceptées et le quota de huit sont locaux. La section 9.2 décrit aussi les versions 1 et 2.
 
 - **DESCRIPTION** · Les champs LI, strate, précision, délai et dispersion racine et RefID ont des positions et représentations définies dans l’en-tête.
-  - Client classique recevant NTPv3 et NTPv4, IPv4 et IPv6 · [`ntp_client32::run L907`](../../../rtl/src/ntp_client32.rs#L907), [`ntp_client32::run L1008`](../../../rtl/src/ntp_client32.rs#L1008), [`ntp_client32::run L1023`](../../../rtl/src/ntp_client32.rs#L1023), [`ntp_client32::run L1026`](../../../rtl/src/ntp_client32.rs#L1026)
+  - Client classique recevant NTPv3 et NTPv4, IPv4 et IPv6 · [`ntp_client32::run L924`](../../../rtl/src/ntp_client32.rs#L924), [`ntp_client32::run L1025`](../../../rtl/src/ntp_client32.rs#L1025), [`ntp_client32::run L1040`](../../../rtl/src/ntp_client32.rs#L1040), [`ntp_client32::run L1043`](../../../rtl/src/ntp_client32.rs#L1043)
   - [`rfc5905_s7_3_wire_metadata_is_independent_of_version_and_precision_boundaries`](../../../rtl/tests/support/ntp_rfc_fields.rs#L157) · [ntp_client ✓](replay.txt#L67)
   - Dix motifs de limites font varier Poll, précision et octets de métadonnées. Le banc compare les mesures publiées et le décodage multioctet.
   - *Limite* · Le même chemin sans confirmation est appelé deux fois. Les motifs ne constituent pas un produit exhaustif des champs.
@@ -428,7 +428,7 @@
   - *Limite* · Le profil émet 16 en alarme. La section mentionne aussi l’usage consistant à transmettre zéro dans ce cas.
 
 - **DESCRIPTION** · Poll encode l’exposant de l’intervalle entre messages successifs.
-  - Client émetteur, après réception de RATE · [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L1134`](../../../rtl/src/ntp_client32.rs#L1134), [`ntp_client32::run L1559`](../../../rtl/src/ntp_client32.rs#L1559)
+  - Client émetteur, après réception de RATE · [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994), [`ntp_client32::run L1151`](../../../rtl/src/ntp_client32.rs#L1151), [`ntp_client32::run L1585`](../../../rtl/src/ntp_client32.rs#L1585)
   - [`rfc5905_s7_3_rate_backoff_is_reflected_in_the_next_request_poll_field`](../../../rtl/tests/support/ntp_rfc_fields.rs#L273) · [ntp_client ✓](replay.txt#L66)
   - Après un premier Poll de 6, un RATE annonçant 10 conduit à une requête de Poll 7 après 128 secondes.
   - *Limite* · L’incrément unitaire et la non-reprise directe du champ reçu sont des décisions locales.
@@ -446,7 +446,7 @@
   - *Limite* · Le corpus vérifie le calcul de l’identifiant sans examiner l’admissibilité de ces adresses comme serveurs.
 
 - **DESCRIPTION** · Precision est un exposant signé sur huit bits donnant la précision de l’horloge en puissances de deux secondes.
-  - Client émettant une requête IPv4 ou IPv6 · [`ntp_client32::run L1135`](../../../rtl/src/ntp_client32.rs#L1135)
+  - Client émettant une requête IPv4 ou IPv6 · [`ntp_client32::run L1152`](../../../rtl/src/ntp_client32.rs#L1152)
   - [`rfc5905_s7_3_outgoing_poll_preserves_all_signed_precision_encodings`](../../../rtl/tests/support/ntp_rfc_fields.rs#L258) · [ntp_client ✓](replay.txt#L65)
   - Les 256 codages signés configurés sont restitués à l’octet 3 dans chaque famille.
   - *Limite* · Le banc vérifie l’encodage sans mesurer la précision physique.
@@ -508,66 +508,66 @@
 ### [RFC 5905 · 7.4](https://www.rfc-editor.org/rfc/rfc5905.html#section-7.4)
 
 - **DESCRIPTION** · Hors des cas précédents du §7.4, le paquet KoD est écarté après inspection et n’a pas d’effet protocolaire.
-  - Client MII après résolution ARP ou NDP, clair et signé · [`ntp_client32::run L933`](../../../rtl/src/ntp_client32.rs#L933), [`ntp_client32::run L947`](../../../rtl/src/ntp_client32.rs#L947)
+  - Client MII après résolution ARP ou NDP, clair et signé · [`ntp_client32::run L950`](../../../rtl/src/ntp_client32.rs#L950), [`ntp_client32::run L964`](../../../rtl/src/ntp_client32.rs#L964)
   - [`rfc5905_s13_2_first_two_mii_sfds_stay_spaced_after_neighbor_resolution`](../../../rtl/tests/support/ntp_rfc_wire.rs#L258) · [top_split32 ✓](replay.txt#L269)
   - INIT laisse la sonde ouverte. La réponse valide suivante est acceptée sur la même sonde avant le deuxième départ.
   - *Limite* · Le banc MII se limite ici à INIT. Les essais complémentaires de R02 étendent les codes et vérifient aussi le silence.
 
 - **LOCAL** · Le profil exige la confirmation du départ avant de valider un KoD lié à ce sondage.
-  - Client avec confirmation TX, IPv4 et IPv6 · [`ntp_client32::run L956`](../../../rtl/src/ntp_client32.rs#L956), [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L1477`](../../../rtl/src/ntp_client32.rs#L1477)
-  - [`rfc5905_s7_4_unconfirmed_transmission_cannot_commit_a_kiss`](../../../rtl/tests/support/ntp_rfc_client.rs#L1083) · [ntp_client ✓](replay.txt#L73)
+  - Client avec confirmation TX, IPv4 et IPv6 · [`ntp_client32::run L973`](../../../rtl/src/ntp_client32.rs#L973), [`ntp_client32::run L974`](../../../rtl/src/ntp_client32.rs#L974), [`ntp_client32::run L1503`](../../../rtl/src/ntp_client32.rs#L1503)
+  - [`rfc5905_s7_4_unconfirmed_transmission_cannot_commit_a_kiss`](../../../rtl/tests/support/ntp_rfc_client.rs#L1087) · [ntp_client ✓](replay.txt#L73)
   - RATE, DENY et RSTR reçus sans confirmation ne changent ni les mesures ni les échecs. Une confirmation ultérieure permet une nouvelle réponse valide et la rafale se poursuit.
   - *Limite* · Le contrôle matériel de la confirmation est une condition d’admission locale.
 
 - **LOCAL** · Une désactivation administrative efface le recul RATE et les interdictions DENY ou RSTR de cet emplacement.
-  - Client IPv4 et IPv6 avec et sans confirmation TX · [`ntp_client32::run L1246`](../../../rtl/src/ntp_client32.rs#L1246), [`ntp_client32::run L1280`](../../../rtl/src/ntp_client32.rs#L1280), [`ntp_client32::run L1546`](../../../rtl/src/ntp_client32.rs#L1546)
+  - Client IPv4 et IPv6 avec et sans confirmation TX · [`ntp_client32::run L1263`](../../../rtl/src/ntp_client32.rs#L1263), [`ntp_client32::run L1300`](../../../rtl/src/ntp_client32.rs#L1300), [`ntp_client32::run L1572`](../../../rtl/src/ntp_client32.rs#L1572)
   - [`rfc5905_s7_4_disabled_association_forgets_rate_deny_and_restrict`](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L134) · [ntp_client ✓](replay.txt#L69)
   - Pour trois codes et huit phases, la réactivation produit un nouvel identifiant, rejette l’ancien KoD et retrouve une cadence de deux secondes après une réponse valide.
   - *Limite* · La RFC ne définit pas la levée administrative d’une interdiction.
 
 - **MUST NOT** · Le destinataire ne doit pas se fier aux dates de réception et d’émission d’un KoD.
-  - Client recevant RATE entre deux mesures · [`ntp_client32::run L952`](../../../rtl/src/ntp_client32.rs#L952), [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926), [`ntp_client32::run L1544`](../../../rtl/src/ntp_client32.rs#L1544)
-  - [`rfc5905_s7_4_kiss_ignores_and_preserves_the_last_server_time`](../../../rtl/tests/support/ntp_rfc_client.rs#L736) · [ntp_client ✓](replay.txt#L71)
+  - Client recevant RATE entre deux mesures · [`ntp_client32::run L969`](../../../rtl/src/ntp_client32.rs#L969), [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943), [`ntp_client32::run L1570`](../../../rtl/src/ntp_client32.rs#L1570)
+  - [`rfc5905_s7_4_kiss_ignores_and_preserves_the_last_server_time`](../../../rtl/tests/support/ntp_rfc_client.rs#L740) · [ntp_client ✓](replay.txt#L71)
   - Un RATE aux dates nulles ou répétées déclenche le recul à 32 secondes. La dernière date temporelle acceptée reste protégée contre un doublon puis une nouvelle mesure passe.
   - *Limite* · La conservation détaillée de l’historique est propre au profil.
 
 - **MUST** · Après DENY ou RSTR, le client doit retirer toutes les associations au serveur concerné et cesser de lui adresser des requêtes.
-  - Client à quatre amonts distincts · [`ntp_client32::run L927`](../../../rtl/src/ntp_client32.rs#L927), [`ntp_client32::run L1219`](../../../rtl/src/ntp_client32.rs#L1219), [`ntp_client32::run L1571`](../../../rtl/src/ntp_client32.rs#L1571)
-  - [`rfc5905_s7_4_deny_and_rstr_stop_only_the_matching_concurrent_association`](../../../rtl/tests/support/ntp_rfc_client.rs#L488) · [ntp_client ✓](replay.txt#L68)
+  - Client à quatre amonts distincts · [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944), [`ntp_client32::run L1236`](../../../rtl/src/ntp_client32.rs#L1236), [`ntp_client32::run L1597`](../../../rtl/src/ntp_client32.rs#L1597)
+  - [`rfc5905_s7_4_deny_and_rstr_stop_only_the_matching_concurrent_association`](../../../rtl/tests/support/ntp_rfc_client.rs#L492) · [ntp_client ✓](replay.txt#L68)
   - Chaque code cible successivement les quatre emplacements. Seul celui ciblé produit un échec et les trois autres fournissent des mesures et repartent.
   - *Limite* · Les associations à une même adresse et le retrait des mesures font l’objet de tests complémentaires dans R02.
 
 - **MUST** · Chaque RATE accepté impose de ralentir de nouveau les sondages de cet amont selon EID 3007.
-  - Client avec et sans confirmation TX démarrant à Poll 6 · [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L1227`](../../../rtl/src/ntp_client32.rs#L1227), [`ntp_client32::run L1559`](../../../rtl/src/ntp_client32.rs#L1559)
+  - Client avec et sans confirmation TX démarrant à Poll 6 · [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994), [`ntp_client32::run L1244`](../../../rtl/src/ntp_client32.rs#L1244), [`ntp_client32::run L1585`](../../../rtl/src/ntp_client32.rs#L1585)
   - [`rfc5905_s13_2_every_four_poll_outcome_sequence_paces_native_peers`](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L83) · [ntp_client ✓](replay.txt#L56)
   - Quatre RATE successifs portent la période à 1 024 secondes. Les autres séquences vérifient la cadence quand des succès ou échecs séparent les RATE.
   - *Limite* · Le quatrième RATE atteint le plafond local de Poll 10 sans tester le RATE suivant.
 
 - **MUST** · Le client doit augmenter l’intervalle de sondage en réponse à RATE selon le correctif EID 3007.
-  - Échange natif client et serveur, IPv4 et IPv6 · [`ntp_server32::run L621`](../../../rtl/src/ntp_server32.rs#L621), [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L1227`](../../../rtl/src/ntp_client32.rs#L1227)
+  - Échange natif client et serveur, IPv4 et IPv6 · [`ntp_server32::run L621`](../../../rtl/src/ntp_server32.rs#L621), [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994), [`ntp_client32::run L1244`](../../../rtl/src/ntp_client32.rs#L1244)
   - [`rfc5905_s7_4_native_rate_and_unsynchronised_replies_have_distinct_recovery`](../../../rtl/tests/support/ntp_rfc_exchange.rs#L190) · [ntp_client ✓](replay.txt#L72)
   - Un RATE de strate zéro conduit à une reprise après 32 secondes. Une réponse de strate 16 en alarme permet une reprise après deux secondes. Chaque paire de copies produit un seul échec puis une réponse valide est acceptée.
   - *Limite* · Ces durées correspondent aux réglages de ce banc.
 
 - **MUST** · Le client doit écarter les dates de réception et d’émission fournies dans un KoD.
-  - Client recevant RATE pendant un suivi en mode classique · [`ntp_client32::run L934`](../../../rtl/src/ntp_client32.rs#L934), [`ntp_client32::run L952`](../../../rtl/src/ntp_client32.rs#L952), [`ntp_client32::run L1479`](../../../rtl/src/ntp_client32.rs#L1479), [`ntp_client32::run L1544`](../../../rtl/src/ntp_client32.rs#L1544)
-  - [`rfc5905_s7_4_kiss_ignores_and_preserves_the_last_server_time`](../../../rtl/tests/support/ntp_rfc_client.rs#L736) · [ntp_client ✓](replay.txt#L71)
+  - Client recevant RATE pendant un suivi en mode classique · [`ntp_client32::run L951`](../../../rtl/src/ntp_client32.rs#L951), [`ntp_client32::run L969`](../../../rtl/src/ntp_client32.rs#L969), [`ntp_client32::run L1505`](../../../rtl/src/ntp_client32.rs#L1505), [`ntp_client32::run L1570`](../../../rtl/src/ntp_client32.rs#L1570)
+  - [`rfc5905_s7_4_kiss_ignores_and_preserves_the_last_server_time`](../../../rtl/tests/support/ntp_rfc_client.rs#L740) · [ntp_client ✓](replay.txt#L71)
   - Le RATE aux dates nulles ou répétées ralentit les sondages sans créer d’échantillon ni remplacer la dernière date de mesure.
 
 - **MUST** · Les codes expérimentaux inconnus commençant par X doivent être ignorés.
-  - Client recevant des KoD en IPv4 et IPv6 · [`ntp_client32::run L933`](../../../rtl/src/ntp_client32.rs#L933), [`ntp_client32::run L947`](../../../rtl/src/ntp_client32.rs#L947), [`ntp_client32::run L958`](../../../rtl/src/ntp_client32.rs#L958)
-  - [`rfc5905_s7_4_experimental_and_near_match_kisses_do_not_disable_the_peer`](../../../rtl/tests/support/ntp_rfc_client.rs#L1111) · [ntp_client ✓](replay.txt#L70)
+  - Client recevant des KoD en IPv4 et IPv6 · [`ntp_client32::run L950`](../../../rtl/src/ntp_client32.rs#L950), [`ntp_client32::run L964`](../../../rtl/src/ntp_client32.rs#L964), [`ntp_client32::run L975`](../../../rtl/src/ntp_client32.rs#L975)
+  - [`rfc5905_s7_4_experimental_and_near_match_kisses_do_not_disable_the_peer`](../../../rtl/tests/support/ntp_rfc_client.rs#L1115) · [ntp_client ✓](replay.txt#L70)
   - Cinq codes en X et trois variantes proches de codes connus ne bloquent pas le pair. Un nouveau sondage part après deux secondes et obtient une mesure.
   - *Limite* · Le test ne distingue pas un échec immédiat. Les essais complémentaires de R02 vérifient la réponse sur la même sonde.
 
 - **MUST** · Les notifications RATE valides imposent chacune un allongement immédiat de l’intervalle selon EID 3007.
-  - Client sans confirmation TX démarrant à Poll 4 · [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L1227`](../../../rtl/src/ntp_client32.rs#L1227), [`ntp_client32::run L1559`](../../../rtl/src/ntp_client32.rs#L1559)
+  - Client sans confirmation TX démarrant à Poll 4 · [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994), [`ntp_client32::run L1244`](../../../rtl/src/ntp_client32.rs#L1244), [`ntp_client32::run L1585`](../../../rtl/src/ntp_client32.rs#L1585)
   - [`rfc5905_s13_2_every_four_poll_outcome_sequence_paces_legacy_peers`](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L76) · [ntp_client ✓](replay.txt#L55)
   - Les séquences contenant plusieurs RATE vérifient le doublement successif de la période et la sortie de rafale dès le premier RATE.
   - *Limite* · Au plus quatre RATE. Le plafond de Poll 10 n’est pas atteint.
 
 - **MUST** · À chaque RATE accepté, le client doit immédiatement allonger l’intervalle de sondage de ce serveur selon l’erratum vérifié EID 3007.
-  - Client avec et sans confirmation TX · [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L1227`](../../../rtl/src/ntp_client32.rs#L1227), [`ntp_client32::run L1559`](../../../rtl/src/ntp_client32.rs#L1559)
+  - Client avec et sans confirmation TX · [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994), [`ntp_client32::run L1244`](../../../rtl/src/ntp_client32.rs#L1244), [`ntp_client32::run L1585`](../../../rtl/src/ntp_client32.rs#L1585)
   - [`rfc5905_s7_3_rate_backoff_is_reflected_in_the_next_request_poll_field`](../../../rtl/tests/support/ntp_rfc_fields.rs#L273) · [ntp_client ✓](replay.txt#L66)
   - Un RATE valide double le premier intervalle ordinaire et le nouveau Poll est visible dans la requête suivante.
   - *Limite* · Un seul RATE par essai. La poursuite de l’allongement au plafond local n’est pas testée ici.
@@ -575,84 +575,84 @@
 ### [RFC 5905 · 8](https://www.rfc-editor.org/rfc/rfc5905.html#section-8)
 
 - **DESCRIPTION** · La comparaison de doublon porte sur l’égalité de l’horodatage d’émission complet mémorisé par le pair.
-  - Client classique IPv4 et IPv6 · [`ntp_client32::run L940`](../../../rtl/src/ntp_client32.rs#L940), [`ntp_client32::run L1410`](../../../rtl/src/ntp_client32.rs#L1410), [`ntp_client32::run L1544`](../../../rtl/src/ntp_client32.rs#L1544)
-  - [`rfc5905_s8_t3_equality_uses_all_bits_and_only_accepted_samples`](../../../rtl/tests/support/ntp_rfc_client.rs#L523) · [ntp_client ✓](replay.txt#L83)
+  - Client classique IPv4 et IPv6 · [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L1434`](../../../rtl/src/ntp_client32.rs#L1434), [`ntp_client32::run L1570`](../../../rtl/src/ntp_client32.rs#L1570)
+  - [`rfc5905_s8_t3_equality_uses_all_bits_and_only_accepted_samples`](../../../rtl/tests/support/ntp_rfc_client.rs#L527) · [ntp_client ✓](replay.txt#L83)
   - L’inversion de chaque bit de T3 rend sa valeur distincte. Une réponse de mauvaise origine ne remplace pas l’historique et l’ancien T3 reste refusé.
   - *Limite* · La mise à jour seulement lors de la publication d’une mesure est une restriction locale par rapport à la description des mises à jour avant rejet.
 
 - **DESCRIPTION** · La date Originate reçue doit correspondre à la requête en attente de l’association visée.
-  - Client avec quatre sondages simultanés · [`ntp_client32::run L843`](../../../rtl/src/ntp_client32.rs#L843), [`ntp_client32::run L938`](../../../rtl/src/ntp_client32.rs#L938), [`ntp_client32::run L947`](../../../rtl/src/ntp_client32.rs#L947), [`ntp_client32::run L1410`](../../../rtl/src/ntp_client32.rs#L1410)
-  - [`rfc5905_s9_1_concurrent_polls_require_each_associations_own_origin`](../../../rtl/tests/support/ntp_rfc_client.rs#L381) · [ntp_client ✓](replay.txt#L88)
+  - Client avec quatre sondages simultanés · [`ntp_client32::run L860`](../../../rtl/src/ntp_client32.rs#L860), [`ntp_client32::run L955`](../../../rtl/src/ntp_client32.rs#L955), [`ntp_client32::run L964`](../../../rtl/src/ntp_client32.rs#L964), [`ntp_client32::run L1434`](../../../rtl/src/ntp_client32.rs#L1434)
+  - [`rfc5905_s9_1_concurrent_polls_require_each_associations_own_origin`](../../../rtl/tests/support/ntp_rfc_client.rs#L385) · [ntp_client ✓](replay.txt#L88)
   - Les permutations d’origine entre les quatre emplacements sont rejetées pour les réponses de temps et RATE. Les bonnes origines donnent ensuite quatre mesures dans un ordre différent.
   - *Limite* · L’application de ce contrôle aux KoD est précisée par la RFC 8633.
 
 - **DESCRIPTION** · La détection du doublon compare la date d’émission reçue à celle mémorisée dans l’association selon EID 4121.
-  - Client classique avec T1 confirmé, deux familles · [`ntp_client32::run L940`](../../../rtl/src/ntp_client32.rs#L940), [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944), [`ntp_client32::run L1544`](../../../rtl/src/ntp_client32.rs#L1544)
-  - [`rfc5905_s8_duplicate_detection_compares_transmit_time_not_receive_time`](../../../rtl/tests/support/ntp_rfc_client.rs#L687) · [ntp_client ✓](replay.txt#L76)
+  - Client classique avec T1 confirmé, deux familles · [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961), [`ntp_client32::run L1570`](../../../rtl/src/ntp_client32.rs#L1570)
+  - [`rfc5905_s8_duplicate_detection_compares_transmit_time_not_receive_time`](../../../rtl/tests/support/ntp_rfc_client.rs#L691) · [ntp_client ✓](replay.txt#L76)
   - Changer seulement T2 ne rend pas un ancien T3 acceptable. Inversement, changer T3 d’une unité permet de reprendre le même T2.
   - *Limite* · L’entrelacé applique une règle différente.
 
 - **DESCRIPTION** · Le décalage résulte de la demi-somme des écarts signés entre les horodatages. Le délai exclut le temps passé chez le serveur.
-  - Client IPv4 et IPv6 avec et sans confirmation TX · [`ntp_client32::run L983`](../../../rtl/src/ntp_client32.rs#L983), [`ntp_client32::run L993`](../../../rtl/src/ntp_client32.rs#L993), [`ntp_client32::run L995`](../../../rtl/src/ntp_client32.rs#L995)
+  - Client IPv4 et IPv6 avec et sans confirmation TX · [`ntp_client32::run L1000`](../../../rtl/src/ntp_client32.rs#L1000), [`ntp_client32::run L1010`](../../../rtl/src/ntp_client32.rs#L1010), [`ntp_client32::run L1012`](../../../rtl/src/ntp_client32.rs#L1012)
   - [`rfc5905_s8_first_order_differences_are_widened_before_averaging`](../../../rtl/tests/support/ntp_rfc_fields.rs#L43) · [ntp_client ✓](replay.txt#L78)
   - Quatre grands décalages positifs et négatifs avec trajets asymétriques vérifient la moyenne, le délai et T4 même si la somme dépasse un entier signé de 64 bits.
   - *Limite* · Les calculs intermédiaires sur 66 bits et l’arrondi inférieur sont des choix locaux.
 
 - **DESCRIPTION** · Le délai mesure les trajets aller et retour hors traitement du serveur. L’asymétrie contribue pour moitié au décalage calculé.
-  - Client classique IPv4 et IPv6 avec T1 confirmé · [`ntp_client32::run L980`](../../../rtl/src/ntp_client32.rs#L980), [`ntp_client32::run L983`](../../../rtl/src/ntp_client32.rs#L983), [`ntp_client32::run L993`](../../../rtl/src/ntp_client32.rs#L993), [`ntp_client32::run L1020`](../../../rtl/src/ntp_client32.rs#L1020)
-  - [`rfc5905_s8_wire_asymmetry_and_clock_offset_across_the_era`](../../../rtl/tests/support/ntp_rfc_client.rs#L1170) · [ntp_client ✓](replay.txt#L86)
+  - Client classique IPv4 et IPv6 avec T1 confirmé · [`ntp_client32::run L997`](../../../rtl/src/ntp_client32.rs#L997), [`ntp_client32::run L1000`](../../../rtl/src/ntp_client32.rs#L1000), [`ntp_client32::run L1010`](../../../rtl/src/ntp_client32.rs#L1010), [`ntp_client32::run L1037`](../../../rtl/src/ntp_client32.rs#L1037)
+  - [`rfc5905_s8_wire_asymmetry_and_clock_offset_across_the_era`](../../../rtl/tests/support/ntp_rfc_client.rs#L1174) · [ntp_client ✓](replay.txt#L86)
   - Les décalages et durées aller, retour et traitement varient autour de deux dates de départ dont une près du changement d’ère. Les mesures de délai, décalage et T4 sont comparées aux valeurs construites.
   - *Limite* · Le banc injecte des horodatages sans mesurer les délais physiques du réseau.
 
 - **DESCRIPTION** · Le texte conseille de borner le délai apparent par la précision locale quand le calcul peut donner une valeur trop faible.
-  - Client IPv4 et IPv6, calcul du délai aller-retour · [`ntp_client32::run L996`](../../../rtl/src/ntp_client32.rs#L996), [`ntp_client32::run L1008`](../../../rtl/src/ntp_client32.rs#L1008), [`ntp_client32::run L1020`](../../../rtl/src/ntp_client32.rs#L1020)
-  - [`rfc5905_s8_round_trip_delay_has_a_local_precision_floor`](../../../rtl/tests/support/ntp_rfc_client.rs#L1230) · [ntp_client ✓](replay.txt#L81)
+  - Client IPv4 et IPv6, calcul du délai aller-retour · [`ntp_client32::run L1013`](../../../rtl/src/ntp_client32.rs#L1013), [`ntp_client32::run L1025`](../../../rtl/src/ntp_client32.rs#L1025), [`ntp_client32::run L1037`](../../../rtl/src/ntp_client32.rs#L1037)
+  - [`rfc5905_s8_round_trip_delay_has_a_local_precision_floor`](../../../rtl/tests/support/ntp_rfc_client.rs#L1234) · [ntp_client ✓](replay.txt#L81)
   - Pour quatre précisions entre les exposants −32 et −8, les délais négatif, nul, juste inférieur, égal et juste supérieur au plancher donnent le maximum attendu.
   - *Limite* · Conseil formulé en minuscules dans la RFC.
 
 - **DESCRIPTION** · Les variables qui servent à reconnaître une réponse répétée appartiennent à chaque association.
-  - Client avec quatre pairs IPv4 et IPv6 simultanés · [`ntp_client32::run L939`](../../../rtl/src/ntp_client32.rs#L939), [`ntp_client32::run L1544`](../../../rtl/src/ntp_client32.rs#L1544)
+  - Client avec quatre pairs IPv4 et IPv6 simultanés · [`ntp_client32::run L956`](../../../rtl/src/ntp_client32.rs#L956), [`ntp_client32::run L1570`](../../../rtl/src/ntp_client32.rs#L1570)
   - [`rfc5905_s8_t3_history_is_local_to_each_association`](../../../rtl/tests/support/ntp_rfc_client.rs#L234) · [ntp_client ✓](replay.txt#L84)
   - Quatre serveurs envoyant le même T3 fournissent chacun une mesure au bon emplacement malgré l’ordre de réception modifié.
   - *Limite* · Les adresses des quatre serveurs diffèrent.
 
 - **DESCRIPTION** · Une origine correcte ne suffit pas pour accepter une réponse qui répète la date d’émission précédente.
-  - Client classique IPv4 et IPv6 avec et sans confirmation TX · [`ntp_client32::run L938`](../../../rtl/src/ntp_client32.rs#L938), [`ntp_client32::run L940`](../../../rtl/src/ntp_client32.rs#L940), [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944)
+  - Client classique IPv4 et IPv6 avec et sans confirmation TX · [`ntp_client32::run L955`](../../../rtl/src/ntp_client32.rs#L955), [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961)
   - [`rfc5905_s8_frozen_t3_with_current_origin_is_rejected`](../../../rtl/tests/support/ntp_rfc_client.rs#L162) · [ntp_client ✓](replay.txt#L79)
   - La deuxième requête a une origine distincte. Le client écarte l’ancien T3 sans produire d’échec puis accepte une réponse fraîche de décalage nul.
 
 - **LOCAL** · Le client borne l’attente de la confirmation matérielle de T1 avant de valider une mesure ou un KoD.
-  - Client avec confirmation TX, IPv4 et IPv6 · [`ntp_client32::run L956`](../../../rtl/src/ntp_client32.rs#L956), [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L1467`](../../../rtl/src/ntp_client32.rs#L1467), [`ntp_client32::run L1468`](../../../rtl/src/ntp_client32.rs#L1468)
-  - [`rfc5905_s8_tx_confirmation_wait_has_a_bounded_commit_edge`](../../../rtl/tests/support/ntp_rfc_client.rs#L313) · [ntp_client ✓](replay.txt#L85)
+  - Client avec confirmation TX, IPv4 et IPv6 · [`ntp_client32::run L973`](../../../rtl/src/ntp_client32.rs#L973), [`ntp_client32::run L974`](../../../rtl/src/ntp_client32.rs#L974), [`ntp_client32::run L1493`](../../../rtl/src/ntp_client32.rs#L1493), [`ntp_client32::run L1494`](../../../rtl/src/ntp_client32.rs#L1494)
+  - [`rfc5905_s8_tx_confirmation_wait_has_a_bounded_commit_edge`](../../../rtl/tests/support/ntp_rfc_client.rs#L317) · [ntp_client ✓](replay.txt#L85)
   - Une confirmation au compteur 29 permet de conclure. Aux valeurs 30 et 31, une nouvelle présentation de la réponse est nécessaire, pour une heure comme pour RATE.
   - *Limite* · La borne dépend de la chronologie interne du client.
 
 - **LOCAL** · Le profil arrondit la demi-somme signée à l’entier inférieur quand le résultat tombe entre deux unités du format NTP.
-  - Client 32 bits avec et sans confirmation TX, IPv4 et IPv6 · [`ntp_client32::run L983`](../../../rtl/src/ntp_client32.rs#L983), [`ntp_client32::run L993`](../../../rtl/src/ntp_client32.rs#L993), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994)
+  - Client 32 bits avec et sans confirmation TX, IPv4 et IPv6 · [`ntp_client32::run L1000`](../../../rtl/src/ntp_client32.rs#L1000), [`ntp_client32::run L1010`](../../../rtl/src/ntp_client32.rs#L1010), [`ntp_client32::run L1011`](../../../rtl/src/ntp_client32.rs#L1011)
   - [`rfc5905_s8_subtick_rounding_is_consistent_across_era_and_client_widths`](../../../rtl/tests/support/ntp_rfc_fields.rs#L89) · [ntp_client ✓](replay.txt#L82)
   - Au changement d’ère, les asymétries de −17 à 17 unités et trois biais confirment l’arrondi, le délai et T4.
   - *Limite* · La formule est décrite en section 8 sans fixer cet arrondi. La largeur reste de 32 bits dans les deux configurations.
 
 - **LOCAL** · L’admission temporelle dépend de T4 à l’arrivée et non du dernier cycle de décodage.
-  - Client IPv4, avec et sans confirmation TX · [`ntp_types::reply_expired L76`](../../../rtl/src/ntp_types.rs#L76), [`ntp_client32::run L946`](../../../rtl/src/ntp_client32.rs#L946), [`ntp_client32::run L958`](../../../rtl/src/ntp_client32.rs#L958)
-  - [`rfc5905_s8_arrival_before_deadline_survives_parsing_across_era_timeout`](../../../rtl/tests/support/ntp_rfc_poll.rs#L305) · [ntp_client ✓](replay.txt#L75)
+  - Client IPv4, avec et sans confirmation TX · [`ntp_types::reply_expired L76`](../../../rtl/src/ntp_types.rs#L76), [`ntp_client32::run L963`](../../../rtl/src/ntp_client32.rs#L963), [`ntp_client32::run L975`](../../../rtl/src/ntp_client32.rs#L975)
+  - [`rfc5905_s8_arrival_before_deadline_survives_parsing_across_era_timeout`](../../../rtl/tests/support/ntp_rfc_poll.rs#L313) · [ntp_client ✓](replay.txt#L75)
   - Une réponse arrivée une unité avant l’échéance fournit encore une mesure quand le décodage franchit la limite après changement d’ère.
   - *Limite* · La datation de T4 relève du protocole. La règle de délai est locale.
 
 - **LOCAL** · Un remplacement de pair ne transmet pas au nouveau pair l’historique des doublons de l’ancien.
-  - Client, réutilisation d’un emplacement IPv4 pour IPv6 · [`ntp_client32::run L1246`](../../../rtl/src/ntp_client32.rs#L1246), [`ntp_client32::run L1544`](../../../rtl/src/ntp_client32.rs#L1544)
-  - [`rfc5905_s8_replacing_a_peer_clears_its_t3_history`](../../../rtl/tests/support/ntp_rfc_client.rs#L718) · [ntp_client ✓](replay.txt#L80)
+  - Client, réutilisation d’un emplacement IPv4 pour IPv6 · [`ntp_client32::run L1263`](../../../rtl/src/ntp_client32.rs#L1263), [`ntp_client32::run L1570`](../../../rtl/src/ntp_client32.rs#L1570)
+  - [`rfc5905_s8_replacing_a_peer_clears_its_t3_history`](../../../rtl/tests/support/ntp_rfc_client.rs#L722) · [ntp_client ✓](replay.txt#L80)
   - Après désactivation puis remplacement, le client accepte un T3 déjà vu pour l’ancien pair lorsque la nouvelle origine correspond.
   - *Limite* · Le scénario comporte une désactivation explicite.
 
 - **LOCAL** · Une confirmation TX ne fournit T1 que si son identifiant désigne une seule requête en attente.
-  - Client avec deux requêtes simultanées et des identifiants identiques · [`ntp_client32::run L642`](../../../rtl/src/ntp_client32.rs#L642), [`ntp_client32::run L649`](../../../rtl/src/ntp_client32.rs#L649), [`ntp_client32::run L1283`](../../../rtl/src/ntp_client32.rs#L1283)
+  - Client avec deux requêtes simultanées et des identifiants identiques · [`ntp_client32::run L652`](../../../rtl/src/ntp_client32.rs#L652), [`ntp_client32::run L659`](../../../rtl/src/ntp_client32.rs#L659), [`ntp_client32::run L1307`](../../../rtl/src/ntp_client32.rs#L1307)
   - [`rfc5905_s8_ambiguous_tx_confirmation_cannot_supply_t1_to_either_poll`](../../../rtl/tests/support/ntp_rfc_client.rs#L264) · [ntp_client ✓](replay.txt#L74)
   - Aux deux dates initiales, les confirmations ambiguës ne produisent aucune mesure. Chaque sondage expire une fois puis les deux identifiants distincts permettent la reprise.
   - *Limite* · La RFC définit le rôle de T1 sans prescrire le mécanisme de confirmation.
 
 - **LOCAL** · Une réponse arrivée à l’échéance est refusée même si le traitement RX devance le balayage des expirations.
-  - Client IPv6 avec et sans confirmation TX · [`ntp_client32::run L684`](../../../rtl/src/ntp_client32.rs#L684), [`ntp_client32::run L763`](../../../rtl/src/ntp_client32.rs#L763), [`ntp_types::reply_expired L76`](../../../rtl/src/ntp_types.rs#L76), [`ntp_client32::run L958`](../../../rtl/src/ntp_client32.rs#L958)
+  - Client IPv6 avec et sans confirmation TX · [`ntp_client32::run L694`](../../../rtl/src/ntp_client32.rs#L694), [`ntp_client32::run L776`](../../../rtl/src/ntp_client32.rs#L776), [`ntp_types::reply_expired L76`](../../../rtl/src/ntp_types.rs#L76), [`ntp_client32::run L975`](../../../rtl/src/ntp_client32.rs#L975)
   - [`rfc5905_s8_expired_reply_cannot_win_against_timeout_scan`](../../../rtl/tests/support/ntp_rfc_poll.rs#L176) · [ntp_client ✓](replay.txt#L77)
   - Douze déphasages à l’entrée de la seconde expirée ne produisent aucune mesure. Un échec est compté et le sondage reprend.
   - *Limite* · Le seuil de deux secondes entières et la priorité entre les traitements sont locaux.
@@ -660,57 +660,57 @@
 ### [RFC 5905 · 9.1](https://www.rfc-editor.org/rfc/rfc5905.html#section-9.1)
 
 - **DESCRIPTION** · Une association conserve les adresses et ports des deux extrémités de l’échange.
-  - Client reconfiguré en réutilisant le même port local · [`ntp_client32::run L831`](../../../rtl/src/ntp_client32.rs#L831), [`ntp_client32::run L843`](../../../rtl/src/ntp_client32.rs#L843), [`ntp_client32::run L1085`](../../../rtl/src/ntp_client32.rs#L1085), [`ntp_client32::run L1410`](../../../rtl/src/ntp_client32.rs#L1410)
-  - [`rfc5905_s9_1_replacement_peer_is_isolated_when_the_local_port_repeats`](../../../rtl/tests/support/ntp_rfc_client.rs#L875) · [ntp_client ✓](replay.txt#L90)
+  - Client reconfiguré en réutilisant le même port local · [`ntp_client32::run L848`](../../../rtl/src/ntp_client32.rs#L848), [`ntp_client32::run L860`](../../../rtl/src/ntp_client32.rs#L860), [`ntp_client32::run L1102`](../../../rtl/src/ntp_client32.rs#L1102), [`ntp_client32::run L1434`](../../../rtl/src/ntp_client32.rs#L1434)
+  - [`rfc5905_s9_1_replacement_peer_is_isolated_when_the_local_port_repeats`](../../../rtl/tests/support/ntp_rfc_client.rs#L879) · [ntp_client ✓](replay.txt#L90)
   - Dans les quatre combinaisons de familles, une ancienne source ou l’ancienne origine échoue, puis la réponse au nouveau pair est acceptée.
   - *Limite* · La vérification de l’origine relève aussi de la section 8. Le banc désactive l’ancien emplacement avant réemploi.
 
 - **LOCAL** · Si deux emplacements utilisent le même couple d’adresses et de ports, le client examine en priorité l’indice le plus faible.
-  - Client IPv4 ou IPv6 avec port partagé · [`ntp_client32::run L831`](../../../rtl/src/ntp_client32.rs#L831), [`ntp_client32::run L844`](../../../rtl/src/ntp_client32.rs#L844), [`ntp_client32::run L1410`](../../../rtl/src/ntp_client32.rs#L1410)
-  - [`rfc5905_s9_1_current_client_prefers_first_slot_at_a_shared_udp_endpoint`](../../../rtl/tests/support/ntp_rfc_client.rs#L410) · [ntp_client ✓](replay.txt#L89)
+  - Client IPv4 ou IPv6 avec port partagé · [`ntp_client32::run L848`](../../../rtl/src/ntp_client32.rs#L848), [`ntp_client32::run L861`](../../../rtl/src/ntp_client32.rs#L861), [`ntp_client32::run L1434`](../../../rtl/src/ntp_client32.rs#L1434)
+  - [`rfc5905_s9_1_current_client_prefers_first_slot_at_a_shared_udp_endpoint`](../../../rtl/tests/support/ntp_rfc_client.rs#L414) · [ntp_client ✓](replay.txt#L89)
   - Aux indices 1 et 2, le DENY et la réponse destinés au second ne sont pas retenus. La première association fournit une mesure et la deuxième expire.
   - *Limite* · La priorité est locale et peut priver le second emplacement de réponse. Le cas ne couvre pas les ports locaux distincts.
 
 ### [RFC 5905 · 9.2](https://www.rfc-editor.org/rfc/rfc5905.html#section-9.2)
 
 - **DESCRIPTION** · La recherche de l’association par adresse et port source reste nécessaire pour un paquet authentifié.
-  - Client à amont signé IPv4 et IPv6 sur le chemin MII · [`ntp_client32::run L796`](../../../rtl/src/ntp_client32.rs#L796), [`ntp_client32::run L843`](../../../rtl/src/ntp_client32.rs#L843), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902), [`ntp_client32::run L1475`](../../../rtl/src/ntp_client32.rs#L1475)
+  - Client à amont signé IPv4 et IPv6 sur le chemin MII · [`ntp_client32::run L813`](../../../rtl/src/ntp_client32.rs#L813), [`ntp_client32::run L860`](../../../rtl/src/ntp_client32.rs#L860), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919), [`ntp_client32::run L1501`](../../../rtl/src/ntp_client32.rs#L1501)
   - [`rfc5905_s9_1_signed_time_and_kod_must_match_the_configured_endpoint`](../../../rtl/tests/support/ntp_rfc_wire.rs#L200) · [top_split32 ✓](replay.txt#L276)
   - Des réponses temporelles et DENY correctement signées mais de famille, adresse source ou port incorrects laissent le sondage ouvert. La réponse temporelle du bon pair fournit une mesure.
   - *Limite* · Le profil du test utilise deux ports 123 et AES-CMAC. La politique de port local est distincte de la vérification du code d’authentification.
 
 - **DESCRIPTION** · La réception vérifie le format de la réponse avant son traitement par l’association.
-  - Client clair sur le chemin MII IPv4 et IPv6 · [`udp_rx32::run L113`](../../../rtl/src/udp_rx32.rs#L113), [`udp_rx32::run L117`](../../../rtl/src/udp_rx32.rs#L117), [`ntp_client32::run L796`](../../../rtl/src/ntp_client32.rs#L796), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870)
+  - Client clair sur le chemin MII IPv4 et IPv6 · [`udp_rx32::run L113`](../../../rtl/src/udp_rx32.rs#L113), [`udp_rx32::run L117`](../../../rtl/src/udp_rx32.rs#L117), [`ntp_client32::run L813`](../../../rtl/src/ntp_client32.rs#L813), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887)
   - [`rfc5905_s9_1_empty_payload_and_wrong_destination_port_cannot_close_a_poll`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1365) · [top_split32 ✓](replay.txt#L275)
   - Neuf longueurs de 0 à 47 octets et les seize inversions d’un bit du port de destination ne ferment pas le sondage. Une réponse valide est ensuite acceptée.
   - *Limite* · L’unique erreur ICMPv6 de port fermé et sa limitation relèvent du traitement UDP et ICMPv6 du profil.
 
 - **DESCRIPTION** · Le contrôle de format vérifie que l’en-tête de base est complet et que les champs ont une longueur correcte.
-  - Client IPv4 et IPv6, réponses de temps et DENY · [`ntp_client32::run L862`](../../../rtl/src/ntp_client32.rs#L862), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902)
+  - Client IPv4 et IPv6, réponses de temps et DENY · [`ntp_client32::run L879`](../../../rtl/src/ntp_client32.rs#L879), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919)
   - [`rfc5905_s9_2_every_nonempty_short_header_leaves_the_association_open`](../../../rtl/tests/support/ntp_rfc_fields.rs#L199) · [ntp_client ✓](replay.txt#L91)
   - Pour les préfixes de 1 à 47 octets, le banc ne relève ni mesure ni échec. La réponse complète fournit ensuite la mesure attendue.
   - *Limite* · Le préfixe vide relève de la couche UDP. Le chemin sans confirmation est invoqué deux fois.
 
 - **DESCRIPTION** · Le récepteur recherche l’association qui correspond à l’adresse et au port source du paquet.
-  - Client recevant RATE, avec et sans confirmation TX · [`ntp_client32::run L796`](../../../rtl/src/ntp_client32.rs#L796), [`ntp_client32::run L831`](../../../rtl/src/ntp_client32.rs#L831), [`ntp_client32::run L843`](../../../rtl/src/ntp_client32.rs#L843)
+  - Client recevant RATE, avec et sans confirmation TX · [`ntp_client32::run L813`](../../../rtl/src/ntp_client32.rs#L813), [`ntp_client32::run L848`](../../../rtl/src/ntp_client32.rs#L848), [`ntp_client32::run L860`](../../../rtl/src/ntp_client32.rs#L860)
   - [`rfc5905_s9_1_all_address_and_source_port_bits_bind_the_kiss_to_its_peer`](../../../rtl/tests/support/ntp_rfc_fields.rs#L249) · [ntp_client ✓](replay.txt#L87)
   - Avec une origine correcte, l’inversion de chaque bit de l’adresse ou du port source et le changement de famille neutralisent RATE. Le message correct porte ensuite l’intervalle à 128 secondes.
   - *Limite* · La section 9.1 définit les variables d’adresse. Le choix du port distant 123 est local au profil client.
 
 - **DESCRIPTION** · Le traitement des réponses combine le contrôle d’authentification et les contrôles de validité temporelle du protocole.
-  - Client à amont signé IPv4 et IPv6 sur le chemin MII · [`ntp_client32::run L1475`](../../../rtl/src/ntp_client32.rs#L1475), [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L940`](../../../rtl/src/ntp_client32.rs#L940), [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944)
+  - Client à amont signé IPv4 et IPv6 sur le chemin MII · [`ntp_client32::run L1501`](../../../rtl/src/ntp_client32.rs#L1501), [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961)
   - [`rfc5905_s9_2_valid_cmac_cannot_make_unknown_or_repeated_time_usable`](../../../rtl/tests/support/ntp_rfc_wire.rs#L363) · [top_split32 ✓](replay.txt#L278)
   - Sur deux sondages, les réponses signées avec T2 nul, T3 nul ou dates répétées ne changent pas la dernière mesure. Une réponse fraîche est ensuite acceptée.
   - *Limite* · La signification de zéro est définie en section 6 et les doublons en section 8. AES-CMAC relève du profil actualisé.
 
 - **DESCRIPTION** · Un paquet doit passer les contrôles de format et de syntaxe des extensions avant traitement.
-  - Échange natif client et serveur IPv4 et IPv6, sans authentification · [`ntp_types::unsigned_extension_word L60`](../../../rtl/src/ntp_types.rs#L60), [`ntp_server32::run L515`](../../../rtl/src/ntp_server32.rs#L515), [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944), [`ntp_client32::run L1250`](../../../rtl/src/ntp_client32.rs#L1250)
+  - Échange natif client et serveur IPv4 et IPv6, sans authentification · [`ntp_types::unsigned_extension_word L60`](../../../rtl/src/ntp_types.rs#L60), [`ntp_server32::run L515`](../../../rtl/src/ntp_server32.rs#L515), [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961), [`ntp_client32::run L1267`](../../../rtl/src/ntp_client32.rs#L1267)
   - [`rfc5905_s9_2_native_client_and_server_round_trip_with_and_without_extensions`](../../../rtl/tests/support/ntp_rfc_exchange.rs#L155) · [ntp_client ✓](replay.txt#L92)
   - Une requête sans extension puis trois chaînes correctement formées permettent de restituer T2 et T3, la strate et les mesures attendues. La copie de la réponse n’ajoute pas de mesure.
   - *Limite* · Les extensions sans MAC suivent la RFC 7822. La vérification du doublon relève de la section 8.
 
 - **MAY** · Le client peut choisir de rejeter les données d’une réponse crypto-NAK.
-  - Client exigeant une authentification, IPv4 et IPv6 · [`ntp_client32::run L874`](../../../rtl/src/ntp_client32.rs#L874), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902), [`ntp_client32::run L1209`](../../../rtl/src/ntp_client32.rs#L1209), [`ntp_client32::run L1475`](../../../rtl/src/ntp_client32.rs#L1475)
+  - Client exigeant une authentification, IPv4 et IPv6 · [`ntp_client32::run L891`](../../../rtl/src/ntp_client32.rs#L891), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919), [`ntp_client32::run L1226`](../../../rtl/src/ntp_client32.rs#L1226), [`ntp_client32::run L1501`](../../../rtl/src/ntp_client32.rs#L1501)
   - [`rfc5905_s9_2_crypto_nak_and_incomplete_authentication_cannot_apply_deny`](../../../rtl/tests/support/ntp_rfc_wire.rs#L324) · [top_split32 ✓](replay.txt#L277)
   - Le DENY avec identifiant de clé nul et sans empreinte, les longueurs tronquées, les suffixes et les extensions non couvertes ne ferment pas le sondage. Une réponse temporelle correctement signée aboutit.
   - *Limite* · Le refus des autres formes incomplètes suit le profil AES-CMAC. Le test porte sur le récepteur.
@@ -718,19 +718,19 @@
 ### [RFC 5905 · A.5.1.1](https://www.rfc-editor.org/rfc/rfc5905.html#appendix-A.5.1.1)
 
 - **EXEMPLE** · La référence d’une réponse temporelle ne doit pas dépasser son horodatage d’émission dans l’exemple de réception.
-  - Client avec amont signé IPv4 et IPv6 · [`ntp_client32::run L1475`](../../../rtl/src/ntp_client32.rs#L1475), [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943), [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51)
+  - Client avec amont signé IPv4 et IPv6 · [`ntp_client32::run L1501`](../../../rtl/src/ntp_client32.rs#L1501), [`ntp_client32::run L960`](../../../rtl/src/ntp_client32.rs#L960), [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51)
   - [`rfc5905_s7_3_signed_future_reference_preserves_poll_until_valid_reply`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1644) · [top_split32 ✓](replay.txt#L274)
   - Une réponse correctement signée dont la référence dépasse T3 d’une unité laisse le sondage ouvert. La réponse de référence égale à T3 fournit ensuite une mesure.
   - *Limite* · La section 7.3 définit les champs. Le contrôle de leur ordre relève de l’exemple de l’annexe.
 
 - **EXEMPLE** · L’exemple de validation compare la référence du serveur à T3 avant de calculer la mesure.
-  - Client classique avec T1 confirmé, IPv4 et IPv6 · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L944`](../../../rtl/src/ntp_client32.rs#L944)
+  - Client classique avec T1 confirmé, IPv4 et IPv6 · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961)
   - [`rfc5905_a5_1_1_client_rejects_reference_time_later_than_transmit`](../../../rtl/tests/support/ntp_rfc_fields.rs#L124) · [ntp_client ✓](replay.txt#L45)
   - Pour deux T3 encadrant le changement d’ère, les références nulle, antérieure et égale passent. Une référence avancée de deux unités est refusée avant correction.
   - *Limite* · Le profil interprète zéro comme référence inconnue et traite l’ordre sur une demi-ère.
 
 - **EXEMPLE** · L’exemple écarte une référence postérieure à la date d’émission du serveur.
-  - Client classique avec T1 confirmé, IPv4 et IPv6 · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943)
+  - Client classique avec T1 confirmé, IPv4 et IPv6 · [`ntp_types::valid_server_times L51`](../../../rtl/src/ntp_types.rs#L51), [`ntp_client32::run L960`](../../../rtl/src/ntp_client32.rs#L960)
   - [`rfc5905_a5_1_1_client_orders_reference_time_across_the_era`](../../../rtl/tests/support/ntp_rfc_client.rs#L197) · [ntp_client ✓](replay.txt#L44)
   - Une référence future de part et d’autre du changement d’ère laisse la requête ouverte. Une référence antérieure, égale ou inconnue permet ensuite une mesure de décalage nul.
   - *Limite* · L’ordre modulaire et la tolérance de la référence nulle sont des choix du profil.
@@ -1036,8 +1036,8 @@
   - *Limite* · Couverture partielle. L’essai du servo ne vérifie pas la réinitialisation de chaque association ni celle des autres étages.
 
 - **MUST** · Une correction par saut qui invalide les données des pairs impose de réinitialiser toutes les associations.
-  - Client, réacquisition après un saut · [`ntp_client32::run L634`](../../../rtl/src/ntp_client32.rs#L634), [`ntp_client32::run L1233`](../../../rtl/src/ntp_client32.rs#L1233), [`ntp_client32::run L1544`](../../../rtl/src/ntp_client32.rs#L1544)
-  - [`rfc5905_s11_2_3_acquisition_restarts_duplicate_detection`](../../../rtl/tests/support/ntp_rfc_client.rs#L772) · [ntp_client ✓](replay.txt#L46)
+  - Client, réacquisition après un saut · [`ntp_client32::run L644`](../../../rtl/src/ntp_client32.rs#L644), [`ntp_client32::run L1250`](../../../rtl/src/ntp_client32.rs#L1250), [`ntp_client32::run L1570`](../../../rtl/src/ntp_client32.rs#L1570)
+  - [`rfc5905_s11_2_3_acquisition_restarts_duplicate_detection`](../../../rtl/tests/support/ntp_rfc_client.rs#L776) · [ntp_client ✓](replay.txt#L46)
   - Après recul de deux secondes et changement de génération, l’ancienne origine échoue mais une nouvelle requête accepte le même T3 et fournit une mesure dans la nouvelle génération.
   - *Limite* · Une seule association par essai. Les états de limitation et d’interdiction peuvent survivre à un saut, contrairement à un redémarrage intégral.
 
@@ -1138,57 +1138,57 @@
 ### [RFC 5905 · 13.1](https://www.rfc-editor.org/rfc/rfc5905.html#section-13.1)
 
 - **DESCRIPTION** · Chaque association possède ses propres dates de dernier et de prochain sondage.
-  - Deux associations clientes simultanées, IPv4 et IPv6 · [`ntp_client32::run L642`](../../../rtl/src/ntp_client32.rs#L642), [`ntp_client32::run L681`](../../../rtl/src/ntp_client32.rs#L681), [`ntp_client32::run L1284`](../../../rtl/src/ntp_client32.rs#L1284)
+  - Deux associations clientes simultanées, IPv4 et IPv6 · [`ntp_client32::run L652`](../../../rtl/src/ntp_client32.rs#L652), [`ntp_client32::run L691`](../../../rtl/src/ntp_client32.rs#L691), [`ntp_client32::run L1308`](../../../rtl/src/ntp_client32.rs#L1308)
   - [`rfc5905_s13_1_reordered_confirmations_keep_independent_poll_times`](../../../rtl/tests/support/ntp_rfc_poll.rs#L126) · [ntp_client ✓](replay.txt#L52)
   - Deux confirmations en ordre inverse produisent deux mesures et des échéances distinctes. IPv6 repart un quart de seconde avant IPv4.
   - *Limite* · Les confirmations physiques sont simulées.
 
 - **DESCRIPTION** · Le client conserve pour chaque association le dernier départ et le prochain sondage.
-  - Ordonnanceur client avec confirmation TX, IPv4 · [`ntp_client32::run L681`](../../../rtl/src/ntp_client32.rs#L681), [`ntp_client32::run L729`](../../../rtl/src/ntp_client32.rs#L729), [`ntp_client32::run L1283`](../../../rtl/src/ntp_client32.rs#L1283)
-  - [`rfc5905_s13_1_all_sfd_fractions_use_the_correct_scheduler_tick`](../../../rtl/tests/support/ntp_rfc_poll.rs#L311) · [ntp_client ✓](replay.txt#L47)
+  - Ordonnanceur client avec confirmation TX, IPv4 · [`ntp_client32::run L691`](../../../rtl/src/ntp_client32.rs#L691), [`ntp_client32::run L739`](../../../rtl/src/ntp_client32.rs#L739), [`ntp_client32::run L1307`](../../../rtl/src/ntp_client32.rs#L1307)
+  - [`rfc5905_s13_1_all_sfd_fractions_use_the_correct_scheduler_tick`](../../../rtl/tests/support/ntp_rfc_poll.rs#L319) · [ntp_client ✓](replay.txt#L47)
   - La dernière unité de chacune des 64 subdivisions de seconde place le départ dans la bonne subdivision. Le sondage suivant démarre au seuil attendu.
   - *Limite* · Le pas de 1/64 s est local. Le test ne parcourt pas toutes les fractions de T1.
 
 - **LOCAL** · Après un saut, les échéances de la requête suivante sont recalées dans la nouvelle base de temps.
-  - Client IPv4, première réacquisition · [`ntp_client32::run L778`](../../../rtl/src/ntp_client32.rs#L778), [`ntp_client32::run L1233`](../../../rtl/src/ntp_client32.rs#L1233), [`ntp_client32::run L1290`](../../../rtl/src/ntp_client32.rs#L1290)
-  - [`rfc5905_s13_1_step_after_a_confirmed_sample_discards_the_old_time_base`](../../../rtl/tests/support/ntp_rfc_poll.rs#L364) · [ntp_client ✓](replay.txt#L54)
+  - Client IPv4, première réacquisition · [`ntp_client32::run L795`](../../../rtl/src/ntp_client32.rs#L795), [`ntp_client32::run L1250`](../../../rtl/src/ntp_client32.rs#L1250), [`ntp_client32::run L1314`](../../../rtl/src/ntp_client32.rs#L1314)
+  - [`rfc5905_s13_1_step_after_a_confirmed_sample_discards_the_old_time_base`](../../../rtl/tests/support/ntp_rfc_poll.rs#L372) · [ntp_client ✓](replay.txt#L54)
   - Après une mesure confirmée et un saut de plus ou moins 100 secondes, aucune relance immédiate ni erreur parasite ne précède la nouvelle échéance à deux secondes.
   - *Limite* · Ce scénario ne valide pas la remise à zéro de toutes les associations.
 
 - **LOCAL** · La réactivation d’un emplacement retire l’ancien départ confirmé et impose une confirmation propre au nouveau sondage.
-  - Client avec désactivation puis réactivation, IPv4 et IPv6 · [`ntp_client32::run L649`](../../../rtl/src/ntp_client32.rs#L649), [`ntp_client32::run L1280`](../../../rtl/src/ntp_client32.rs#L1280), [`ntp_client32::run L1465`](../../../rtl/src/ntp_client32.rs#L1465)
-  - [`rfc5905_s13_1_reconfigured_slot_requires_a_new_tx_confirmation`](../../../rtl/tests/support/ntp_rfc_poll.rs#L211) · [ntp_client ✓](replay.txt#L51)
+  - Client avec désactivation puis réactivation, IPv4 et IPv6 · [`ntp_client32::run L659`](../../../rtl/src/ntp_client32.rs#L659), [`ntp_client32::run L1300`](../../../rtl/src/ntp_client32.rs#L1300), [`ntp_client32::run L1491`](../../../rtl/src/ntp_client32.rs#L1491)
+  - [`rfc5905_s13_1_reconfigured_slot_requires_a_new_tx_confirmation`](../../../rtl/tests/support/ntp_rfc_poll.rs#L219) · [ntp_client ✓](replay.txt#L51)
   - Les quatre transitions de famille et d’adresse testées rejettent la confirmation périmée puis acceptent la réponse liée à la nouvelle requête.
   - *Limite* · Les identifiants successifs sont distincts.
 
 - **LOCAL** · L’échéance de réception utilise la seconde entière du départ confirmé, distincte du calcul du prochain sondage.
-  - Client IPv6, franchissement de l’ère · [`ntp_client32::run L682`](../../../rtl/src/ntp_client32.rs#L682), [`ntp_client32::run L684`](../../../rtl/src/ntp_client32.rs#L684), [`ntp_types::reply_expired L76`](../../../rtl/src/ntp_types.rs#L76)
+  - Client IPv6, franchissement de l’ère · [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L694`](../../../rtl/src/ntp_client32.rs#L694), [`ntp_types::reply_expired L76`](../../../rtl/src/ntp_types.rs#L76)
   - [`rfc5905_s13_1_deadline_uses_confirmed_second_across_wrap`](../../../rtl/tests/support/ntp_rfc_poll.rs#L107) · [ntp_client ✓](replay.txt#L49)
   - Le départ confirmé un quart de seconde après le changement d’ère produit un échec à la seconde 2 puis une nouvelle émission un quart de seconde plus tard.
   - *Limite* · Le délai local de deux secondes entières peut expirer avant deux secondes écoulées.
 
 - **LOCAL** · Un sondage sans confirmation ne doit pas reprendre l’ancrage temporel de la requête précédente.
-  - Client avec confirmation TX dans les deux familles · [`ntp_client32::run L649`](../../../rtl/src/ntp_client32.rs#L649), [`ntp_client32::run L1279`](../../../rtl/src/ntp_client32.rs#L1279), [`ntp_client32::run L1465`](../../../rtl/src/ntp_client32.rs#L1465)
+  - Client avec confirmation TX dans les deux familles · [`ntp_client32::run L659`](../../../rtl/src/ntp_client32.rs#L659), [`ntp_client32::run L1299`](../../../rtl/src/ntp_client32.rs#L1299), [`ntp_client32::run L1491`](../../../rtl/src/ntp_client32.rs#L1491)
   - [`rfc5905_s13_1_missing_confirmation_cannot_reuse_previous_sfd`](../../../rtl/tests/support/ntp_rfc_poll.rs#L188) · [ntp_client ✓](replay.txt#L50)
   - La deuxième requête expire une fois. Sa confirmation tardive ne produit pas de mesure et la troisième requête confirmée réussit.
   - *Limite* · L’association des confirmations à un identifiant est propre au circuit.
 
 - **LOCAL** · Une confirmation reçue durant le contrôle du délai remplace l’échéance provisoire de cette requête.
-  - Client IPv4, arbitrage entre confirmation TX et expiration · [`ntp_client32::run L683`](../../../rtl/src/ntp_client32.rs#L683), [`ntp_client32::run L687`](../../../rtl/src/ntp_client32.rs#L687), [`ntp_client32::run L763`](../../../rtl/src/ntp_client32.rs#L763)
-  - [`rfc5905_s13_1_confirmation_during_timeout_scan_replaces_provisional_deadline`](../../../rtl/tests/support/ntp_rfc_poll.rs#L262) · [ntp_client ✓](replay.txt#L48)
+  - Client IPv4, arbitrage entre confirmation TX et expiration · [`ntp_client32::run L693`](../../../rtl/src/ntp_client32.rs#L693), [`ntp_client32::run L697`](../../../rtl/src/ntp_client32.rs#L697), [`ntp_client32::run L776`](../../../rtl/src/ntp_client32.rs#L776)
+  - [`rfc5905_s13_1_confirmation_during_timeout_scan_replaces_provisional_deadline`](../../../rtl/tests/support/ntp_rfc_poll.rs#L270) · [ntp_client ✓](replay.txt#L48)
   - Sur douze phases du balayage, la confirmation tardive prévient un échec indu, autorise la mesure puis fixe le prochain sondage.
   - *Limite* · La RFC décrit les dates de sondage sans définir cet arbitrage matériel.
 
 ### [RFC 5905 · 13.2](https://www.rfc-editor.org/rfc/rfc5905.html#section-13.2)
 
 - **DESCRIPTION** · Après une rafale, le délai ordinaire repose sur le dernier départ et un exposant borné.
-  - Ordonnanceur IPv4 et IPv6 avec et sans confirmation · [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L734`](../../../rtl/src/ntp_client32.rs#L734), [`ntp_client32::run L1243`](../../../rtl/src/ntp_client32.rs#L1243), [`ntp_client32::run L1288`](../../../rtl/src/ntp_client32.rs#L1288)
+  - Ordonnanceur IPv4 et IPv6 avec et sans confirmation · [`ntp_client32::run L702`](../../../rtl/src/ntp_client32.rs#L702), [`ntp_client32::run L744`](../../../rtl/src/ntp_client32.rs#L744), [`ntp_client32::run L1260`](../../../rtl/src/ntp_client32.rs#L1260), [`ntp_client32::run L1312`](../../../rtl/src/ntp_client32.rs#L1312)
   - [`rfc5905_s13_2_stalled_fourth_transmission_keeps_full_regular_interval`](../../../rtl/tests/support/ntp_rfc_poll.rs#L73) · [ntp_client ✓](replay.txt#L59)
   - Le quatrième départ retardé d’un quart de seconde reste suivi d’un intervalle complet pour les exposants 4 à 17 et les entrées 0 et 255.
   - *Limite* · Le modèle décrit huit messages par rafale. Le test ne vérifie pas la prise du minimum avec le Poll du pair.
 
 - **DESCRIPTION** · En rafale l’intervalle vaut deux secondes. L’intervalle ordinaire dépend d’un exposant de sondage borné.
-  - Client sans confirmation TX, exposant initial 4, deux familles · [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L729`](../../../rtl/src/ntp_client32.rs#L729), [`ntp_client32::run L1212`](../../../rtl/src/ntp_client32.rs#L1212), [`ntp_client32::run L1227`](../../../rtl/src/ntp_client32.rs#L1227)
+  - Client sans confirmation TX, exposant initial 4, deux familles · [`ntp_client32::run L702`](../../../rtl/src/ntp_client32.rs#L702), [`ntp_client32::run L739`](../../../rtl/src/ntp_client32.rs#L739), [`ntp_client32::run L1229`](../../../rtl/src/ntp_client32.rs#L1229), [`ntp_client32::run L1244`](../../../rtl/src/ntp_client32.rs#L1244)
   - [`rfc5905_s13_2_every_four_poll_outcome_sequence_paces_legacy_peers`](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L76) · [ntp_client ✓](replay.txt#L55)
   - Les 256 suites par famille combinent succès, silence, INIT et RATE. Le banc vérifie la cadence et l’échec unique à échéance pour INIT comme pour le silence.
   - *Limite* · Quatre requêtes initiales et sortie de rafale sur RATE sont des choix locaux.
@@ -1200,38 +1200,38 @@
   - *Limite* · Le registre local est actualisé à réception du résultat ou de l’absence. Le test compare les historiques constitués sans vérifier le moment de l’émission du sondage.
 
 - **DESCRIPTION** · La date du sondage suivant est obtenue à partir du dernier sondage et de l’intervalle retenu.
-  - Client avec et sans confirmation TX, exposant initial 6, deux familles · [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L729`](../../../rtl/src/ntp_client32.rs#L729), [`ntp_client32::run L1212`](../../../rtl/src/ntp_client32.rs#L1212), [`ntp_client32::run L1227`](../../../rtl/src/ntp_client32.rs#L1227)
+  - Client avec et sans confirmation TX, exposant initial 6, deux familles · [`ntp_client32::run L702`](../../../rtl/src/ntp_client32.rs#L702), [`ntp_client32::run L739`](../../../rtl/src/ntp_client32.rs#L739), [`ntp_client32::run L1229`](../../../rtl/src/ntp_client32.rs#L1229), [`ntp_client32::run L1244`](../../../rtl/src/ntp_client32.rs#L1244)
   - [`rfc5905_s13_2_every_four_poll_outcome_sequence_paces_native_peers`](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L83) · [ntp_client ✓](replay.txt#L56)
   - Les 256 suites par famille et par mode de confirmation combinent succès, silence, INIT et RATE. Le banc contrôle les échéances et exclut tout échec immédiat sur INIT.
   - *Limite* · Les deux chemins partent du même exposant pour comparer la cadence.
 
 - **DESCRIPTION** · La rafale initiale utilise un espacement de deux secondes.
-  - Client MII après résolution ARP ou NDP, clair et signé · [`ntp_client32::run L681`](../../../rtl/src/ntp_client32.rs#L681), [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L1283`](../../../rtl/src/ntp_client32.rs#L1283)
+  - Client MII après résolution ARP ou NDP, clair et signé · [`ntp_client32::run L691`](../../../rtl/src/ntp_client32.rs#L691), [`ntp_client32::run L702`](../../../rtl/src/ntp_client32.rs#L702), [`ntp_client32::run L1307`](../../../rtl/src/ntp_client32.rs#L1307)
   - [`rfc5905_s13_2_first_two_mii_sfds_stay_spaced_after_neighbor_resolution`](../../../rtl/tests/support/ntp_rfc_wire.rs#L258) · [top_split32 ✓](replay.txt#L269)
   - Après INIT puis une réponse valide à la même requête, l’intervalle entre les deux premiers SFD simulés est compris entre 1,984375 et 2,08 secondes sur les quatre profils testés.
   - *Limite* · Horloge accélérée et tolérance du banc. Le nombre total de requêtes de la rafale n’est pas contrôlé.
 
 - **DESCRIPTION** · Le client entretient la joignabilité du serveur et reprend ses échanges quand des réponses valides reviennent.
-  - Client IPv4 et IPv6 avec confirmation TX · [`ntp_client32::run L763`](../../../rtl/src/ntp_client32.rs#L763), [`ntp_client32::run L947`](../../../rtl/src/ntp_client32.rs#L947), [`ntp_client32::run L960`](../../../rtl/src/ntp_client32.rs#L960), [`ntp_client32::run L1014`](../../../rtl/src/ntp_client32.rs#L1014)
-  - [`rfc5905_s13_2_upstream_recovers_after_eight_unanswered_polls`](../../../rtl/tests/support/ntp_rfc_client.rs#L836) · [ntp_client ✓](replay.txt#L60)
+  - Client IPv4 et IPv6 avec confirmation TX · [`ntp_client32::run L776`](../../../rtl/src/ntp_client32.rs#L776), [`ntp_client32::run L964`](../../../rtl/src/ntp_client32.rs#L964), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L1031`](../../../rtl/src/ntp_client32.rs#L1031)
+  - [`rfc5905_s13_2_upstream_recovers_after_eight_unanswered_polls`](../../../rtl/tests/support/ntp_rfc_client.rs#L840) · [ntp_client ✓](replay.txt#L60)
   - Après un succès, huit réponses à l’ancienne origine provoquent huit expirations. La dixième requête obtient une mesure de décalage nul.
   - *Limite* · Le test ne contrôle ni le registre de joignabilité complet ni l’allongement du sondage après inaccessibilité prolongée.
 
 - **DESCRIPTION** · Le processus de sondage espace de deux secondes les émissions d’une rafale.
-  - Client au démarrage, attente du voisin IPv4 ou IPv6 · [`ntp_client32::run L682`](../../../rtl/src/ntp_client32.rs#L682), [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L1288`](../../../rtl/src/ntp_client32.rs#L1288)
+  - Client au démarrage, attente du voisin IPv4 ou IPv6 · [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L702`](../../../rtl/src/ntp_client32.rs#L702), [`ntp_client32::run L1312`](../../../rtl/src/ntp_client32.rs#L1312)
   - [`rfc5905_s13_1_resolution_never_shortens_iburst`](../../../rtl/tests/support/ntp_rfc_poll.rs#L38) · [ntp_client ✓](replay.txt#L53)
   - La résolution retardée au changement d’ère laisse deux secondes au pas de l’ordonnanceur entre les deux premiers départs, avec et sans confirmation.
   - *Limite* · Le profil utilise quatre requêtes initiales. Le paramètre BCOUNT de la RFC vaut huit.
 
 - **LOCAL** · Un sondage sans mesure valide produit un seul événement d’échec à expiration, même en cas de doublons et de sortie bloquée.
-  - Client IPv4 et IPv6, huit réponses aux dates figées · [`ntp_client32::run L763`](../../../rtl/src/ntp_client32.rs#L763), [`ntp_client32::run L940`](../../../rtl/src/ntp_client32.rs#L940), [`ntp_client32::run L960`](../../../rtl/src/ntp_client32.rs#L960)
-  - [`rfc5905_s13_2_frozen_replies_produce_one_miss_only_at_expiry`](../../../rtl/tests/support/ntp_rfc_client.rs#L798) · [ntp_client ✓](replay.txt#L58)
+  - Client IPv4 et IPv6, huit réponses aux dates figées · [`ntp_client32::run L776`](../../../rtl/src/ntp_client32.rs#L776), [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977)
+  - [`rfc5905_s13_2_frozen_replies_produce_one_miss_only_at_expiry`](../../../rtl/tests/support/ntp_rfc_client.rs#L802) · [ntp_client ✓](replay.txt#L58)
   - Les répétitions ne produisent aucune nouvelle mesure ni erreur anticipée. Le canal bloqué puis libéré ne livre qu’un échec.
   - *Limite* · Le format interne de l’événement et le délai d’expiration sont locaux.
 
 - **LOCAL** · Un échec de résolution du voisin consomme une seule tentative de sondage, puis la cadence reprend.
-  - Client IPv4 et IPv6 après une première réponse · [`ntp_client32::run L740`](../../../rtl/src/ntp_client32.rs#L740), [`ntp_client32::run L1062`](../../../rtl/src/ntp_client32.rs#L1062), [`ntp_client32::run L1237`](../../../rtl/src/ntp_client32.rs#L1237), [`ntp_client32::run L1287`](../../../rtl/src/ntp_client32.rs#L1287)
-  - [`rfc5905_s13_2_failed_resolution_counts_once_and_paces_next_attempt`](../../../rtl/tests/support/ntp_rfc_poll.rs#L246) · [ntp_client ✓](replay.txt#L57)
+  - Client IPv4 et IPv6 après une première réponse · [`ntp_client32::run L750`](../../../rtl/src/ntp_client32.rs#L750), [`ntp_client32::run L1079`](../../../rtl/src/ntp_client32.rs#L1079), [`ntp_client32::run L1254`](../../../rtl/src/ntp_client32.rs#L1254), [`ntp_client32::run L1311`](../../../rtl/src/ntp_client32.rs#L1311)
+  - [`rfc5905_s13_2_failed_resolution_counts_once_and_paces_next_attempt`](../../../rtl/tests/support/ntp_rfc_poll.rs#L254) · [ntp_client ✓](replay.txt#L57)
   - Huit tentatives de résolution épuisées donnent un seul échec et aucune émission NTP supplémentaire avant l’échéance de reprise.
   - *Limite* · La RFC ne fixe ni le nombre de recherches ARP ou NDP ni leur temporisation.
 
@@ -1240,7 +1240,7 @@
 ### [RFC 6056 · 3.3](https://www.rfc-editor.org/rfc/rfc6056.html#section-3.3)
 
 - **DESCRIPTION** · Les méthodes de sélection des ports éphémères cherchent à en réduire la prévisibilité.
-  - Client NTP, allocation par association · [`ntp_client32::run L1082`](../../../rtl/src/ntp_client32.rs#L1082)
+  - Client NTP, allocation par association · [`ntp_client32::run L1099`](../../../rtl/src/ntp_client32.rs#L1099)
   - [`rfc6056_s3_3_upstream_udp_ports_depend_on_the_seed_for_each_association`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1576) · [top_split32 ✓](replay.txt#L279)
   - Faire varier trois graines de démarrage et vérifier que chaque allocation peut changer.
   - *Limite* · Ne mesure ni l’entropie ni la résistance à la prédiction.
@@ -1260,7 +1260,7 @@
 ### [RFC 6724 · 5](https://www.rfc-editor.org/rfc/rfc6724.html#section-5)
 
 - **DESCRIPTION** · La sélection de source tient compte de la portée de la destination.
-  - Client avec une adresse de lien et une globale · [`ntp_client32::run L676`](../../../rtl/src/ntp_client32.rs#L676)
+  - Client avec une adresse de lien et une globale · [`ntp_client32::run L686`](../../../rtl/src/ntp_client32.rs#L686)
   - [`rfc6724_s5_ipv6_upstream_uses_link_or_global_source_independently_of_next_hop`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1555) · [top_split32 ✓](replay.txt#L281)
   - Vérifier le choix vers une cible locale au lien et deux cibles globales, sur lien ou via routeur.
   - *Limite* · Sous-ensemble des règles, sans classement complet des adresses candidates.
@@ -1290,7 +1290,7 @@
 ### [RFC 7821 · 3.2.4](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.2.4)
 
 - **SHOULD** · Après validation de la somme par UDP, le récepteur NTP devrait ignorer le champ de compensation.
-  - Client amont IPv4 et IPv6 en clair · [`udp_rx32::run L175`](../../../rtl/src/udp_rx32.rs#L175), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902)
+  - Client amont IPv4 et IPv6 en clair · [`udp_rx32::run L175`](../../../rtl/src/udp_rx32.rs#L175), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919)
   - [`rfc7821_s3_2_4_upstream_accepts_a_compensated_timestamp_update`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1780) · [top_split32 ✓](replay.txt#L287)
   - Le T3 corrigé sans compensation laisse le sondage ouvert. Le même paquet compensé fournit ensuite une mesure.
   - *Limite* · Aucune émission de ce champ par le client n’est vérifiée.
@@ -1298,7 +1298,7 @@
 ### [RFC 7821 · 3.4](https://www.rfc-editor.org/rfc/rfc7821.html#section-3.4)
 
 - **MUST NOT** · Le complément de somme ne doit pas être utilisé avec l’authentification.
-  - Client amont AES-CMAC IPv4 et IPv6 · [`ntp_client32::run L884`](../../../rtl/src/ntp_client32.rs#L884), [`ntp_client32::run L1451`](../../../rtl/src/ntp_client32.rs#L1451), [`ntp_client32::run L896`](../../../rtl/src/ntp_client32.rs#L896)
+  - Client amont AES-CMAC IPv4 et IPv6 · [`ntp_client32::run L901`](../../../rtl/src/ntp_client32.rs#L901), [`ntp_client32::run L1475`](../../../rtl/src/ntp_client32.rs#L1475), [`ntp_client32::run L913`](../../../rtl/src/ntp_client32.rs#L913)
   - [`rfc7821_s3_4_checksum_complement_cannot_complete_an_authenticated_poll`](../../../rtl/tests/support/ntp_rfc_auth.rs#L552) · [top_split32 ✓](replay.txt#L288)
   - Une réponse horaire ou DENY avec ce champ avant ou après le MAC laisse le sondage ouvert. Une réponse signée ordinaire le termine.
   - *Limite* · Le rejet systématique en réception est la politique choisie pour la combinaison interdite.
@@ -1312,7 +1312,7 @@
   - *Limite* · Le banc modifie le champ d’émission de la demande et réalise la compensation. Le quota est local.
 
 - **EXEMPLE** · Compenser la modification d’une date dans le champ final permet de conserver la somme UDP initiale.
-  - Client amont IPv6 en clair · [`udp_rx32::run L175`](../../../rtl/src/udp_rx32.rs#L175), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870)
+  - Client amont IPv6 en clair · [`udp_rx32::run L175`](../../../rtl/src/udp_rx32.rs#L175), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887)
   - [`rfc7821_a_ipv6_timestamp_compensation_preserves_encoded_zero_udp_checksum`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1786) · [top_split32 ✓](replay.txt#L285)
   - Accepte la correction de T3 avec somme calculée nulle codée 0xffff. Rejette une correction sans compensation et une somme absente.
   - *Limite* · Le contrôle du zéro encodé relève aussi de la RFC 8200 §8.1. Le banc simule la compensation.
@@ -1328,8 +1328,8 @@
   - *Limite* · Ce profil réserve le clair à l’en-tête de 48 octets. Les suffixes non signés, même bien formés, sont refusés.
 
 - **LOCAL** · La validation du suffixe s’ajoute à celle de la somme et de l’origine avant tout effet de RATE.
-  - Client amont en clair avec ou sans confirmation TX · [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902), [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926)
-  - [`rfc7822_s3_opaque_trailers_do_not_bypass_kiss_validation`](../../../rtl/tests/support/ntp_rfc_client.rs#L1351) · [ntp_client ✓](replay.txt#L96)
+  - Client amont en clair avec ou sans confirmation TX · [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919), [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943)
+  - [`rfc7822_s3_opaque_trailers_do_not_bypass_kiss_validation`](../../../rtl/tests/support/ntp_rfc_client.rs#L1355) · [ntp_client ✓](replay.txt#L96)
   - Une erreur finale ou une origine fausse ne change pas le sondage. Seul un RATE valide déclenche un échec et reporte le sondage à 32 s.
   - *Limite* · La RFC 7822 ne fixe pas le délai de reprise du KoD.
 
@@ -1341,19 +1341,19 @@
 
 - **LOCAL** · Le serveur accepte les extensions inconnues valides sans les recopier dans ses réponses.
   - Serveur natif en clair IPv4 et IPv6 · [`ntp_server32::run L439`](../../../rtl/src/ntp_server32.rs#L439), [`ntp_server32::run L515`](../../../rtl/src/ntp_server32.rs#L515), [`ntp_server32::run L683`](../../../rtl/src/ntp_server32.rs#L683)
-  - [`rfc7822_s3_mtu_queries_do_not_expand_time_or_rate_responses`](../../../rtl/tests/support/ntp_rfc_client.rs#L1472) · [ntp_client ✓](replay.txt#L95)
+  - [`rfc7822_s3_mtu_queries_do_not_expand_time_or_rate_responses`](../../../rtl/tests/support/ntp_rfc_client.rs#L1476) · [ntp_client ✓](replay.txt#L95)
   - Les demandes à la MTU avec un ou plusieurs champs produisent 48 octets, une origine exacte et l’heure ou RATE selon le quota.
   - *Limite* · La taille de réponse fixe et le quota relèvent du profil.
 
 - **MUST** · Chaque champ précédant le dernier sans MAC mesure au moins 16 octets.
-  - Client amont en clair à la MTU · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870)
-  - [`rfc7822_s3_invalid_inner_length_rejects_an_mtu_sized_reply`](../../../rtl/tests/support/ntp_rfc_client.rs#L1443) · [ntp_client ✓](replay.txt#L93)
+  - Client amont en clair à la MTU · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887)
+  - [`rfc7822_s3_invalid_inner_length_rejects_an_mtu_sized_reply`](../../../rtl/tests/support/ntp_rfc_client.rs#L1447) · [ntp_client ✓](replay.txt#L93)
   - Des longueurs internes de 0, 12 ou 65 532 octets à trois positions empêchent la mesure. La réponse intacte reste admissible.
   - *Limite* · 65 532 est représentable, mais le champ déborde ici du datagramme.
 
 - **MUST** · Le seuil sans MAC est de 28 octets pour le dernier champ ou le champ unique et de 16 octets pour les précédents.
-  - Client natif IPv4 et IPv6 avec ou sans confirmation TX · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_types::unsigned_extension_word L67`](../../../rtl/src/ntp_types.rs#L67), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902)
-  - [`rfc7822_s3_unsigned_native_client_validates_each_field_and_can_recover`](../../../rtl/tests/support/ntp_rfc_client.rs#L1308) · [ntp_client ✓](replay.txt#L101)
+  - Client natif IPv4 et IPv6 avec ou sans confirmation TX · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_types::unsigned_extension_word L67`](../../../rtl/src/ntp_types.rs#L67), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919)
+  - [`rfc7822_s3_unsigned_native_client_validates_each_field_and_can_recover`](../../../rtl/tests/support/ntp_rfc_client.rs#L1312) · [ntp_client ✓](replay.txt#L101)
   - Vérifie pour chaque suffixe l’erreur terminale, le verdict attendu et la reprise avec une réponse de 48 octets si nécessaire.
   - *Limite* · La politique locale rejette la totalité du paquet mal formé.
 
@@ -1376,37 +1376,37 @@
   - *Limite* · Profil sans authentification.
 
 - **MUST** · Sans MAC, les champs intermédiaires mesurent au moins 16 octets et le champ final au moins 28 octets.
-  - Client amont en clair IPv4 et IPv6 · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_types::unsigned_extension_word L67`](../../../rtl/src/ntp_types.rs#L67), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870)
-  - [`rfc7822_s3_unsigned_minimum_length_depends_on_field_position`](../../../rtl/tests/support/ntp_rfc_client.rs#L1409) · [ntp_client ✓](replay.txt#L100)
+  - Client amont en clair IPv4 et IPv6 · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_types::unsigned_extension_word L67`](../../../rtl/src/ntp_types.rs#L67), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887)
+  - [`rfc7822_s3_unsigned_minimum_length_depends_on_field_position`](../../../rtl/tests/support/ntp_rfc_client.rs#L1413) · [ntp_client ✓](replay.txt#L100)
   - Teste des tailles de 12 à 32 octets par pas de quatre aux deux positions et la reprise après rejet.
 
 - **MUST** · Un champ unique ou final sans MAC mesure au moins 28 octets. Les autres mesurent au moins 16 octets.
-  - Client amont MII en clair IPv4 et IPv6 · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_types::unsigned_extension_word L67`](../../../rtl/src/ntp_types.rs#L67), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870)
+  - Client amont MII en clair IPv4 et IPv6 · [`ntp_types::unsigned_extension_word L65`](../../../rtl/src/ntp_types.rs#L65), [`ntp_types::unsigned_extension_word L67`](../../../rtl/src/ntp_types.rs#L67), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887)
   - [`rfc7822_s3_mii_upstream_rejects_malformed_tails_without_consuming_the_poll`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1277) · [top_split32 ✓](replay.txt#L290)
   - Les suffixes invalides laissent le sondage actif jusqu’à la réponse valide suivante.
   - *Limite* · Conserver le sondage après rejet est un choix du client.
 
 - **SHOULD** · La valeur d’un champ inconnu devrait être ignorée au cours du traitement de l’en-tête NTP.
-  - Client amont en clair IPv4 et IPv6 · [`ntp_client32::run L864`](../../../rtl/src/ntp_client32.rs#L864), [`ntp_client32::run L938`](../../../rtl/src/ntp_client32.rs#L938), [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926)
-  - [`rfc7822_s3_second_header_in_unknown_field_cannot_override_a_time_reply`](../../../rtl/tests/support/ntp_rfc_client.rs#L1357) · [ntp_client ✓](replay.txt#L97)
+  - Client amont en clair IPv4 et IPv6 · [`ntp_client32::run L881`](../../../rtl/src/ntp_client32.rs#L881), [`ntp_client32::run L955`](../../../rtl/src/ntp_client32.rs#L955), [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943)
+  - [`rfc7822_s3_second_header_in_unknown_field_cannot_override_a_time_reply`](../../../rtl/tests/support/ntp_rfc_client.rs#L1361) · [ntp_client ✓](replay.txt#L97)
   - Une extension de 52 octets contenant un faux DENY laisse la mesure et le sondage suivant à deux secondes inchangés.
   - *Limite* · Le rythme de sondage est local.
 
 - **SHOULD** · Le contenu d’une extension inconnue devrait rester sans effet sur l’interprétation du paquet.
-  - Client amont en clair IPv4 et IPv6 · [`ntp_client32::run L864`](../../../rtl/src/ntp_client32.rs#L864), [`ntp_client32::run L938`](../../../rtl/src/ntp_client32.rs#L938), [`ntp_client32::run L926`](../../../rtl/src/ntp_client32.rs#L926)
-  - [`rfc7822_s3_unknown_field_data_cannot_override_a_kiss_or_its_origin`](../../../rtl/tests/support/ntp_rfc_client.rs#L1496) · [ntp_client ✓](replay.txt#L99)
+  - Client amont en clair IPv4 et IPv6 · [`ntp_client32::run L881`](../../../rtl/src/ntp_client32.rs#L881), [`ntp_client32::run L955`](../../../rtl/src/ntp_client32.rs#L955), [`ntp_client32::run L943`](../../../rtl/src/ntp_client32.rs#L943)
+  - [`rfc7822_s3_unknown_field_data_cannot_override_a_kiss_or_its_origin`](../../../rtl/tests/support/ntp_rfc_client.rs#L1500) · [ntp_client ✓](replay.txt#L99)
   - Le faux DENY dans le second champ ne remplace ni RATE ni son origine. Une origine externe incorrecte est rejetée.
   - *Limite* · Le délai de 32 secondes est propre au profil de sondage.
 
 - **SHOULD** · Le destinataire devrait ignorer la valeur des extensions inconnues structurées correctement.
-  - Client amont en clair avec ou sans confirmation TX · [`ntp_types::unsigned_extension_word L60`](../../../rtl/src/ntp_types.rs#L60), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902)
-  - [`rfc7822_s3_mtu_extension_chains_are_drained_before_accepting_a_sample`](../../../rtl/tests/support/ntp_rfc_client.rs#L1403) · [ntp_client ✓](replay.txt#L94)
+  - Client amont en clair avec ou sans confirmation TX · [`ntp_types::unsigned_extension_word L60`](../../../rtl/src/ntp_types.rs#L60), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919)
+  - [`rfc7822_s3_mtu_extension_chains_are_drained_before_accepting_a_sample`](../../../rtl/tests/support/ntp_rfc_client.rs#L1407) · [ntp_client ✓](replay.txt#L94)
   - À la MTU IPv4 et IPv6, un champ unique ou une chaîne permet une mesure. Une erreur au dernier mot l’empêche.
   - *Limite* · Une politique locale peut aussi écarter un paquet contenant un champ inconnu.
 
 - **SHOULD** · Les champs inconnus devraient être ignorés lorsqu’ils sont bien délimités.
-  - Client amont en clair IPv4 et IPv6 · [`ntp_types::unsigned_extension_word L60`](../../../rtl/src/ntp_types.rs#L60), [`ntp_client32::run L870`](../../../rtl/src/ntp_client32.rs#L870), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902)
-  - [`rfc7822_s3_unknown_extension_chains_are_skipped_through_the_last_word`](../../../rtl/tests/support/ntp_rfc_client.rs#L1519) · [ntp_client ✓](replay.txt#L98)
+  - Client amont en clair IPv4 et IPv6 · [`ntp_types::unsigned_extension_word L60`](../../../rtl/src/ntp_types.rs#L60), [`ntp_client32::run L887`](../../../rtl/src/ntp_client32.rs#L887), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919)
+  - [`rfc7822_s3_unknown_extension_chains_are_skipped_through_the_last_word`](../../../rtl/tests/support/ntp_rfc_client.rs#L1523) · [ntp_client ✓](replay.txt#L98)
   - Quatre configurations d’un à trois champs produisent la mesure attendue uniquement après réception sans erreur du dernier mot.
 
 ## RFC 8200
@@ -1479,7 +1479,7 @@
 ### [RFC 8573 · 3](https://www.rfc-editor.org/rfc/rfc8573.html#section-3)
 
 - **LOCAL** · La validité du MAC ne dispense pas de contrôler les limites des extensions avant de traiter une réponse.
-  - Client amont authentifié IPv4 et IPv6 · [`ntp_client32::run L896`](../../../rtl/src/ntp_client32.rs#L896), [`ntp_client32::run L1451`](../../../rtl/src/ntp_client32.rs#L1451), [`ntp_client32::run L1209`](../../../rtl/src/ntp_client32.rs#L1209)
+  - Client amont authentifié IPv4 et IPv6 · [`ntp_client32::run L913`](../../../rtl/src/ntp_client32.rs#L913), [`ntp_client32::run L1475`](../../../rtl/src/ntp_client32.rs#L1475), [`ntp_client32::run L1226`](../../../rtl/src/ntp_client32.rs#L1226)
   - [`rfc8573_s3_upstream_keeps_poll_open_after_signed_malformed_extensions`](../../../rtl/tests/support/ntp_rfc_auth.rs#L318) · [top_split32 ✓](replay.txt#L311)
   - Un champ qui dépasse la zone couverte, même avec MAC recalculé, empêche une réponse horaire ou DENY de fermer le sondage. Une réponse valide reste utilisable.
   - *Limite* · Le format des champs relève de la RFC 7822 §3.
@@ -1497,7 +1497,7 @@
   - *Limite* · Le test isole les 48 octets de base. Des essais distincts portent sur les extensions.
 
 - **MUST** · Chaque paire d’hôtes authentifiée utilise le même identifiant, le même algorithme et la même clé secrète AES-128.
-  - Client amont à plusieurs associations · [`ntp_client32::run L608`](../../../rtl/src/ntp_client32.rs#L608), [`ntp_client32::run L896`](../../../rtl/src/ntp_client32.rs#L896), [`ntp_client32::run L1178`](../../../rtl/src/ntp_client32.rs#L1178), [`ntp_client32::run L1209`](../../../rtl/src/ntp_client32.rs#L1209)
+  - Client amont à plusieurs associations · [`ntp_client32::run L618`](../../../rtl/src/ntp_client32.rs#L618), [`ntp_client32::run L913`](../../../rtl/src/ntp_client32.rs#L913), [`ntp_client32::run L1195`](../../../rtl/src/ntp_client32.rs#L1195), [`ntp_client32::run L1226`](../../../rtl/src/ntp_client32.rs#L1226)
   - [`rfc8573_s3_upstream_keys_and_authentication_are_isolated_by_association`](../../../rtl/tests/support/ntp_rfc_auth.rs#L460) · [top_split32 ✓](replay.txt#L312)
   - Compare les demandes émises par chaque association et refuse les réponses portant les paramètres d’une autre association, y compris en configuration mixte.
   - *Limite* · La séparation des associations et les quatre configurations testées sont propres au projet.
@@ -1515,7 +1515,7 @@
   - *Limite* · Les réponses locales contiennent 48 ou 68 octets.
 
 - **MUST** · L’authentification de l’en-tête complet utilise la clé convenue et une étiquette d’au moins 128 bits.
-  - Client amont authentifié IPv4 et IPv6 · [`ntp_client32::run L896`](../../../rtl/src/ntp_client32.rs#L896), [`ntp_client32::run L902`](../../../rtl/src/ntp_client32.rs#L902), [`ntp_client32::run L1209`](../../../rtl/src/ntp_client32.rs#L1209)
+  - Client amont authentifié IPv4 et IPv6 · [`ntp_client32::run L913`](../../../rtl/src/ntp_client32.rs#L913), [`ntp_client32::run L919`](../../../rtl/src/ntp_client32.rs#L919), [`ntp_client32::run L1226`](../../../rtl/src/ntp_client32.rs#L1226)
   - [`rfc8573_s3_upstream_checks_every_reply_byte_before_updating_the_filter`](../../../rtl/tests/support/ntp_rfc_wire.rs#L140) · [top_split32 ✓](replay.txt#L310)
   - Altère successivement chacun des 68 octets de la réponse, contrôle que seule la réponse intacte complète le sondage et vérifie que sa répétition ne change pas T4.
   - *Limite* · Sur les 68 octets, les 48 premiers sont couverts. Les quatre suivants sélectionnent la clé et les seize derniers forment l’étiquette.
@@ -1527,7 +1527,7 @@
   - *Limite* · Le choix des états de synchronisation relève de la politique NTP locale.
 
 - **MUST** · L’étiquette AES-CMAC compte au moins 128 bits et couvre aussi les extensions présentes.
-  - Client amont configuré pour AES-CMAC IPv4 et IPv6 · [`ntp_client32::run L874`](../../../rtl/src/ntp_client32.rs#L874), [`ntp_client32::run L896`](../../../rtl/src/ntp_client32.rs#L896), [`ntp_client32::run L1209`](../../../rtl/src/ntp_client32.rs#L1209)
+  - Client amont configuré pour AES-CMAC IPv4 et IPv6 · [`ntp_client32::run L891`](../../../rtl/src/ntp_client32.rs#L891), [`ntp_client32::run L913`](../../../rtl/src/ntp_client32.rs#L913), [`ntp_client32::run L1226`](../../../rtl/src/ntp_client32.rs#L1226)
   - [`rfc8573_s3_upstream_rejects_truncated_and_extended_tags_without_downgrade`](../../../rtl/tests/support/ntp_rfc_wire.rs#L318) · [top_split32 ✓](replay.txt#L313)
   - Écarte les réponses de 48 à 67 octets, le crypto-NAK, les octets après étiquette et les extensions non couvertes. Une réponse correcte termine ensuite le sondage.
   - *Limite* · Le profil impose exactement 16 octets d’étiquette et 4 octets d’identifiant.
@@ -1539,7 +1539,7 @@
   - *Limite* · Le nombre d’emplacements est local. Le partage des clés hors bande reste hors essai.
 
 - **MUST** · Tous les champs d’extension présents entrent dans le calcul AES-CMAC avec l’en-tête.
-  - Client amont authentifié IPv4 et IPv6 · [`ntp_client32::run L896`](../../../rtl/src/ntp_client32.rs#L896), [`ntp_client32::run L1174`](../../../rtl/src/ntp_client32.rs#L1174), [`ntp_client32::run L1209`](../../../rtl/src/ntp_client32.rs#L1209), [`ntp_client32::run L1451`](../../../rtl/src/ntp_client32.rs#L1451)
+  - Client amont authentifié IPv4 et IPv6 · [`ntp_client32::run L913`](../../../rtl/src/ntp_client32.rs#L913), [`ntp_client32::run L1191`](../../../rtl/src/ntp_client32.rs#L1191), [`ntp_client32::run L1226`](../../../rtl/src/ntp_client32.rs#L1226), [`ntp_client32::run L1475`](../../../rtl/src/ntp_client32.rs#L1475)
   - [`rfc8573_s3_upstream_authenticates_the_complete_extension_chain`](../../../rtl/tests/support/ntp_rfc_auth.rs#L366) · [top_split32 ✓](replay.txt#L309)
   - Vérifie des champs de 16, 20, 24 et 28 octets et des chaînes à la MTU. Une modification au début ou à la fin, une couverture partielle, un identifiant erroné ou une troncature laisse le sondage ouvert.
 
@@ -1586,61 +1586,61 @@
 ### [RFC 8633 · 5.4](https://www.rfc-editor.org/rfc/rfc8633.html#section-5.4)
 
 - **LOCAL** · Décider si RATE est tardif avec l’heure de réception de la réponse.
-  - Client IPv4 et IPv6 · [`ntp_client32::run L946`](../../../rtl/src/ntp_client32.rs#L946), [`ntp_client32::run L958`](../../../rtl/src/ntp_client32.rs#L958)
-  - [`rfc8633_s5_4_rate_either_side_of_era_expiry_uses_arrival_time`](../../../rtl/tests/support/ntp_rfc_poll.rs#L334) · [ntp_client ✓](replay.txt#L108)
+  - Client IPv4 et IPv6 · [`ntp_client32::run L963`](../../../rtl/src/ntp_client32.rs#L963), [`ntp_client32::run L975`](../../../rtl/src/ntp_client32.rs#L975)
+  - [`rfc8633_s5_4_rate_either_side_of_era_expiry_uses_arrival_time`](../../../rtl/tests/support/ntp_rfc_poll.rs#L342) · [ntp_client ✓](replay.txt#L108)
   - Distinguer les deux côtés de la limite d’expiration au changement d’ère.
   - *Limite* · La règle de fraîcheur précise est locale.
 
 - **LOCAL** · La politique locale exige aussi que la demande soit encore active à la réception de DENY.
-  - Client avant et après confirmation TX selon le profil · [`ntp_client32::run L946`](../../../rtl/src/ntp_client32.rs#L946), [`ntp_client32::run L958`](../../../rtl/src/ntp_client32.rs#L958)
+  - Client avant et après confirmation TX selon le profil · [`ntp_client32::run L963`](../../../rtl/src/ntp_client32.rs#L963), [`ntp_client32::run L975`](../../../rtl/src/ntp_client32.rs#L975)
   - [`rfc8633_s5_4_expired_deny_cannot_win_against_timeout_scan`](../../../rtl/tests/support/ntp_rfc_poll.rs#L182) · [ntp_client ✓](replay.txt#L105)
   - Faire précéder le balayage des expirations par un DENY déjà tardif.
   - *Limite* · La durée de validité relève du profil.
 
 - **LOCAL** · Le report après RATE prend comme base l’émission effective confirmée.
-  - Client avec confirmation TX · [`ntp_client32::run L682`](../../../rtl/src/ntp_client32.rs#L682), [`ntp_client32::run L729`](../../../rtl/src/ntp_client32.rs#L729), [`ntp_client32::run L734`](../../../rtl/src/ntp_client32.rs#L734), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977)
+  - Client avec confirmation TX · [`ntp_client32::run L692`](../../../rtl/src/ntp_client32.rs#L692), [`ntp_client32::run L739`](../../../rtl/src/ntp_client32.rs#L739), [`ntp_client32::run L744`](../../../rtl/src/ntp_client32.rs#L744), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994)
   - [`rfc8633_s5_4_rate_after_delayed_tx_uses_actual_sfd`](../../../rtl/tests/support/ntp_rfc_poll.rs#L84) · [ntp_client ✓](replay.txt#L106)
   - Retarder le SFD de départ et vérifier la prochaine sonde y compris sur un changement d’ère.
   - *Limite* · L’origine du délai est un choix d’implémentation.
 
 - **MUST NOT** · Si le client exploite le champ Poll du RATE, ne pas accepter arbitrairement sa valeur.
-  - Client qui ignore cet exposant · [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977)
-  - [`rfc8633_s5_4_rate_never_adopts_an_untrusted_poll_exponent`](../../../rtl/tests/support/ntp_rfc_client.rs#L1011) · [ntp_client ✓](replay.txt#L109)
+  - Client qui ignore cet exposant · [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994)
+  - [`rfc8633_s5_4_rate_never_adopts_an_untrusted_poll_exponent`](../../../rtl/tests/support/ntp_rfc_client.rs#L1015) · [ntp_client ✓](replay.txt#L109)
   - Les 256 encodages distants donnent le même report local de 16 à 32 secondes.
   - *Limite* · Obligation conditionnelle évitée en n’utilisant pas la valeur distante.
 
 - **MUST** · N’accepter un KoD que si l’origine est valide.
-  - Client avec confirmation TX · [`ntp_client32::run L938`](../../../rtl/src/ntp_client32.rs#L938), [`ntp_client32::run L951`](../../../rtl/src/ntp_client32.rs#L951)
+  - Client avec confirmation TX · [`ntp_client32::run L955`](../../../rtl/src/ntp_client32.rs#L955), [`ntp_client32::run L968`](../../../rtl/src/ntp_client32.rs#L968)
   - [`rfc8633_s5_4_empty_origin_cannot_disable_a_peer_at_the_era_boundary`](../../../rtl/tests/support/ntp_rfc_client.rs#L62) · [ntp_client ✓](replay.txt#L102)
   - Ignorer RATE, DENY et RSTR à origine vide près du passage d’ère puis accepter la réponse valide.
 
 - **MUST** · Une origine non valide exclut le traitement du KoD.
-  - Client IPv4 et IPv6 · [`ntp_client32::run L1406`](../../../rtl/src/ntp_client32.rs#L1406), [`ntp_client32::run L1410`](../../../rtl/src/ntp_client32.rs#L1410)
-  - [`rfc8633_s5_4_every_origin_bit_protects_the_pending_poll_from_kod`](../../../rtl/tests/support/ntp_rfc_client.rs#L980) · [ntp_client ✓](replay.txt#L104)
+  - Client IPv4 et IPv6 · [`ntp_client32::run L1430`](../../../rtl/src/ntp_client32.rs#L1430), [`ntp_client32::run L1434`](../../../rtl/src/ntp_client32.rs#L1434)
+  - [`rfc8633_s5_4_every_origin_bit_protects_the_pending_poll_from_kod`](../../../rtl/tests/support/ntp_rfc_client.rs#L984) · [ntp_client ✓](replay.txt#L104)
   - Inverser chaque bit d’origine pour les trois codes et vérifier que la sonde reste exploitable.
 
 - **RECOMMENDED** · Espacer les requêtes après RATE.
-  - Client avec confirmation TX · [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977)
+  - Client avec confirmation TX · [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994)
   - [`rfc8633_s5_4_every_four_poll_outcome_sequence_caps_confirmed_rate_backoff`](../../../rtl/tests/support/ntp_rfc_poll_matrix.rs#L91) · [ntp_client ✓](replay.txt#L103)
   - Jouer les 256 suites par famille depuis l’exposant 9. Après INIT ou silence, l’échec ne survient qu’à échéance.
   - *Limite* · Le texte suggère un plafond de 13 en minuscules. L’incrément et le plafond 10 sont locaux.
 
 - **RECOMMENDED** · Réduire le rythme après RATE.
-  - Client avec confirmation TX · [`ntp_client32::run L960`](../../../rtl/src/ntp_client32.rs#L960), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977)
-  - [`rfc8633_s5_4_rate_reaches_the_local_cap_once_per_poll_across_era_rollover`](../../../rtl/tests/support/ntp_rfc_client.rs#L1032) · [ntp_client ✓](replay.txt#L110)
+  - Client avec confirmation TX · [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994)
+  - [`rfc8633_s5_4_rate_reaches_the_local_cap_once_per_poll_across_era_rollover`](../../../rtl/tests/support/ntp_rfc_client.rs#L1036) · [ntp_client ✓](replay.txt#L110)
   - Atteindre le plafond local à travers le passage d’ère avec un seul incrément par sonde.
   - *Limite* · Le plafond et la conservation du rythme après succès sont locaux.
 
 - **RECOMMENDED** · Réduire le rythme vers le serveur ayant demandé le ralentissement.
-  - Quatre sondes simultanées · [`ntp_client32::run L961`](../../../rtl/src/ntp_client32.rs#L961), [`ntp_client32::run L977`](../../../rtl/src/ntp_client32.rs#L977), [`ntp_client32::run L1559`](../../../rtl/src/ntp_client32.rs#L1559)
-  - [`rfc8633_s5_4_rate_backoff_is_local_to_one_of_four_concurrent_polls`](../../../rtl/tests/support/ntp_rfc_client.rs#L449) · [ntp_client ✓](replay.txt#L107)
+  - Quatre sondes simultanées · [`ntp_client32::run L978`](../../../rtl/src/ntp_client32.rs#L978), [`ntp_client32::run L994`](../../../rtl/src/ntp_client32.rs#L994), [`ntp_client32::run L1585`](../../../rtl/src/ntp_client32.rs#L1585)
+  - [`rfc8633_s5_4_rate_backoff_is_local_to_one_of_four_concurrent_polls`](../../../rtl/tests/support/ntp_rfc_client.rs#L453) · [ntp_client ✓](replay.txt#L107)
   - Appliquer RATE à chaque emplacement et vérifier les trois autres sondes.
   - *Limite* · Isolation locale, sans conclusion sur plusieurs associations à une même adresse.
 
 ### [RFC 8633 · 5.5](https://www.rfc-editor.org/rfc/rfc8633.html#section-5.5)
 
 - **SHOULD** · Réserver le mode diffusion aux réseaux de confiance.
-  - Hors profil, client unicast signé · [`ntp_client32::run L949`](../../../rtl/src/ntp_client32.rs#L949)
+  - Hors profil, client unicast signé · [`ntp_client32::run L966`](../../../rtl/src/ntp_client32.rs#L966)
   - [`rfc8633_s5_5_broadcast_mode_cannot_act_as_a_unicast_reply`](../../../rtl/tests/support/ntp_rfc_ports_and_modes.rs#L112) · [top_split32 ✓](replay.txt#L315)
   - Le mode 5 ne remplace jamais la réponse attendue dans les cas testés.
   - *Limite* · Aucune mise en œuvre du mode diffusion.
@@ -1648,7 +1648,7 @@
 ### [RFC 8633 · 5.6](https://www.rfc-editor.org/rfc/rfc8633.html#section-5.6)
 
 - **SHOULD** · N’accepter des associations symétriques passives qu’avec des pairs de confiance.
-  - Hors profil, client unicast signé · [`ntp_client32::run L949`](../../../rtl/src/ntp_client32.rs#L949)
+  - Hors profil, client unicast signé · [`ntp_client32::run L966`](../../../rtl/src/ntp_client32.rs#L966)
   - [`rfc8633_s5_6_symmetric_modes_cannot_mobilize_an_association`](../../../rtl/tests/support/ntp_rfc_ports_and_modes.rs#L118) · [top_split32 ✓](replay.txt#L316)
   - Les modes 1 et 2 ne déclenchent pas de trafic, laissent le sondage ouvert et préservent T4.
   - *Limite* · Aucune mise en œuvre du mode symétrique.
@@ -1696,20 +1696,20 @@
   - *Limite* · Le §4 ne définit pas la politique de limitation du serveur.
 
 - **SHOULD NOT** · Le port choisi aléatoirement pour une association ne devrait pas être partagé avec une autre.
-  - Client amont IPv4 avec deux associations vers la même adresse · [`ntp_client32::run L831`](../../../rtl/src/ntp_client32.rs#L831), [`ntp_client32::run L834`](../../../rtl/src/ntp_client32.rs#L834), [`ntp_client32::run L1082`](../../../rtl/src/ntp_client32.rs#L1082)
+  - Client amont IPv4 avec deux associations vers la même adresse · [`ntp_client32::run L848`](../../../rtl/src/ntp_client32.rs#L848), [`ntp_client32::run L851`](../../../rtl/src/ntp_client32.rs#L851), [`ntp_client32::run L1099`](../../../rtl/src/ntp_client32.rs#L1099)
   - [`rfc9109_s4_distinct_ports_demultiplex_two_polls_to_the_same_upstream`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1593) · [top_split32 ✓](replay.txt#L318)
   - Les deux sondages utilisent des ports distincts. Un DENY ou une réponse horaire livré au port de l’autre association laisse les états inchangés.
   - *Limite* · Le projet réserve les deux bits de poids faible à l’indice d’association.
 
 - **SHOULD** · En mode client, le port source devrait être tiré aléatoirement puis utilisé pour les paquets de l’association.
-  - Client amont IPv4 et IPv6 en clair ou signé · [`ntp_client32::run L796`](../../../rtl/src/ntp_client32.rs#L796), [`ntp_client32::run L831`](../../../rtl/src/ntp_client32.rs#L831), [`ntp_client32::run L1082`](../../../rtl/src/ntp_client32.rs#L1082), [`ntp_client32::run L1453`](../../../rtl/src/ntp_client32.rs#L1453)
+  - Client amont IPv4 et IPv6 en clair ou signé · [`ntp_client32::run L813`](../../../rtl/src/ntp_client32.rs#L813), [`ntp_client32::run L848`](../../../rtl/src/ntp_client32.rs#L848), [`ntp_client32::run L1099`](../../../rtl/src/ntp_client32.rs#L1099), [`ntp_client32::run L1477`](../../../rtl/src/ntp_client32.rs#L1477)
   - [`rfc9109_s4_native_upstream_reuses_only_its_allocated_port`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1404) · [top_split32 ✓](replay.txt#L320)
   - Vérifie la plage dynamique, le rejet des réponses destinées à deux autres ports, l’acceptation au bon port et sa réutilisation au sondage suivant.
   - *Limite* · Tirage par association parmi 4 096 valeurs par emplacement. Cet essai ne mesure pas l’aléa.
 
 - **SHOULD** · Le client devrait sélectionner un port aléatoire pour l’association.
-  - Client amont IPv4 et IPv6 après réactivation · [`ntp_client32::run L831`](../../../rtl/src/ntp_client32.rs#L831), [`ntp_client32::run L1082`](../../../rtl/src/ntp_client32.rs#L1082), [`ntp_client32::run L1454`](../../../rtl/src/ntp_client32.rs#L1454)
-  - [`rfc9109_s4_reenabled_association_accepts_only_its_new_local_port`](../../../rtl/tests/support/ntp_rfc_client.rs#L916) · [ntp_client ✓](replay.txt#L111)
+  - Client amont IPv4 et IPv6 après réactivation · [`ntp_client32::run L848`](../../../rtl/src/ntp_client32.rs#L848), [`ntp_client32::run L1099`](../../../rtl/src/ntp_client32.rs#L1099), [`ntp_client32::run L1478`](../../../rtl/src/ntp_client32.rs#L1478)
+  - [`rfc9109_s4_reenabled_association_accepts_only_its_new_local_port`](../../../rtl/tests/support/ntp_rfc_client.rs#L920) · [ntp_client ✓](replay.txt#L111)
   - Avec deux tirages imposés, la réactivation remplace le port initial. Les réponses et KoD destinés à l’ancien port ne modifient plus la nouvelle association.
   - *Limite* · Les valeurs sont imposées par le banc. La RFC ne garantit pas deux tirages successifs différents.
 
@@ -1726,8 +1726,8 @@
 ### [RFC 9748 · 4.2](https://www.rfc-editor.org/rfc/rfc9748.html#section-4.2)
 
 - **DESCRIPTION** · Les codes KoD commençant par X sont réservés aux expériences et au développement.
-  - Client unicast · [`ntp_client32::run L933`](../../../rtl/src/ntp_client32.rs#L933), [`ntp_client32::run L947`](../../../rtl/src/ntp_client32.rs#L947)
-  - [`rfc9748_s4_2_private_kiss_codes_preserve_normal_retry_and_recovery`](../../../rtl/tests/support/ntp_rfc_client.rs#L1136) · [ntp_client ✓](replay.txt#L112)
+  - Client unicast · [`ntp_client32::run L950`](../../../rtl/src/ntp_client32.rs#L950), [`ntp_client32::run L964`](../../../rtl/src/ntp_client32.rs#L964)
+  - [`rfc9748_s4_2_private_kiss_codes_preserve_normal_retry_and_recovery`](../../../rtl/tests/support/ntp_rfc_client.rs#L1140) · [ntp_client ✓](replay.txt#L112)
   - Les codes expérimentaux testés permettent une nouvelle requête au rythme normal et une récupération.
   - *Limite* · Les essais complémentaires de R02 vérifient aussi la réception sur la sonde initiale.
 
@@ -1860,8 +1860,8 @@
   - *Limite* · Le rapprochement de la confirmation matérielle et de T2 est une technique locale.
 
 - **RECOMMENDED** · Pour un client filtrant les délais, la mesure entrelacée devrait associer les T1, T2 et T4 précédents au T3 reçu dans la nouvelle réponse.
-  - Client amont IPv4 et IPv6 avec confirmation TX · [`ntp_client32::run L937`](../../../rtl/src/ntp_client32.rs#L937), [`ntp_client32::run L940`](../../../rtl/src/ntp_client32.rs#L940), [`ntp_client32::run L980`](../../../rtl/src/ntp_client32.rs#L980), [`ntp_client32::run L1505`](../../../rtl/src/ntp_client32.rs#L1505)
-  - [`rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps`](../../../rtl/tests/support/ntp_rfc_client.rs#L609) · [ntp_client ✓](replay.txt#L113)
+  - Client amont IPv4 et IPv6 avec confirmation TX · [`ntp_client32::run L954`](../../../rtl/src/ntp_client32.rs#L954), [`ntp_client32::run L957`](../../../rtl/src/ntp_client32.rs#L957), [`ntp_client32::run L997`](../../../rtl/src/ntp_client32.rs#L997), [`ntp_client32::run L1531`](../../../rtl/src/ntp_client32.rs#L1531)
+  - [`rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps`](../../../rtl/tests/support/ntp_rfc_client.rs#L613) · [ntp_client ✓](replay.txt#L113)
   - Vérifie l’origine de la seconde demande, le jeton distinct de T4, le rejet d’une origine erronée et la mesure avec T3 répété et T2 renouvelé.
   - *Limite* · T3 est répété et T1 et T2 progressent ensemble. Le contrôle ne distingue pas chaque opérande historique.
 
@@ -1871,14 +1871,14 @@
   - Sur six échanges avec changements de port et perte simulée d’une réponse entrelacée, vérifie la destination, le repli puis la reprise avec la paire correcte à 45 ns près.
 
 - **SHOULD NOT** · Une réponse invalide ne devrait pas entraîner la mise à jour de l’état NTP nécessaire à l’échange suivant.
-  - Client amont entrelacé signé IPv4 et IPv6 · [`ntp_client32::run L1209`](../../../rtl/src/ntp_client32.rs#L1209), [`ntp_client32::run L1505`](../../../rtl/src/ntp_client32.rs#L1505), [`ntp_client32::run L1538`](../../../rtl/src/ntp_client32.rs#L1538)
+  - Client amont entrelacé signé IPv4 et IPv6 · [`ntp_client32::run L1226`](../../../rtl/src/ntp_client32.rs#L1226), [`ntp_client32::run L1531`](../../../rtl/src/ntp_client32.rs#L1531), [`ntp_client32::run L1564`](../../../rtl/src/ntp_client32.rs#L1564)
   - [`rfc9769_s2_upstream_interleaved_cmac_covers_the_timestamps_and_extensions`](../../../rtl/tests/support/ntp_rfc_auth.rs#L509) · [top_split32 ✓](replay.txt#L327)
   - Vérifie les champs et le MAC de trois demandes. Une extension altérée laisse le sondage ouvert. Seule la réponse valide fournit le prochain T2.
   - *Limite* · La couverture cryptographique est prescrite par la RFC 8573 §3. Le banc observe le sondage et les dates transmises.
 
 - **SHOULD** · Le client devrait borner le nombre de demandes entrelacées envoyées sans nouvelle réponse.
-  - Client amont après perte de réponses · [`ntp_client32::run L1118`](../../../rtl/src/ntp_client32.rs#L1118), [`ntp_client32::run L1535`](../../../rtl/src/ntp_client32.rs#L1535), [`ntp_client32::run L1537`](../../../rtl/src/ntp_client32.rs#L1537)
-  - [`rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps`](../../../rtl/tests/support/ntp_rfc_client.rs#L609) · [ntp_client ✓](replay.txt#L113)
+  - Client amont après perte de réponses · [`ntp_client32::run L1135`](../../../rtl/src/ntp_client32.rs#L1135), [`ntp_client32::run L1561`](../../../rtl/src/ntp_client32.rs#L1561), [`ntp_client32::run L1563`](../../../rtl/src/ntp_client32.rs#L1563)
+  - [`rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps`](../../../rtl/tests/support/ntp_rfc_client.rs#L613) · [ntp_client ✓](replay.txt#L113)
   - Après perte, le client reprend l’origine, renouvelle son jeton puis revient à une demande de base après deux échecs.
   - *Limite* · Le plafond de deux tentatives relève du projet.
 
@@ -1903,7 +1903,7 @@
   - *Limite* · Ne démontre pas l’unicité des dates pour toutes les évolutions d’horloge.
 
 - **DESCRIPTION** · Un client de base devrait écarter une réponse entrelacée inattendue dont l’origine ne correspond pas à sa demande de base.
-  - Client amont de base en clair et signé IPv4 et IPv6 · [`ntp_client32::run L938`](../../../rtl/src/ntp_client32.rs#L938), [`ntp_client32::run L947`](../../../rtl/src/ntp_client32.rs#L947), [`ntp_client32::run L1410`](../../../rtl/src/ntp_client32.rs#L1410)
+  - Client amont de base en clair et signé IPv4 et IPv6 · [`ntp_client32::run L955`](../../../rtl/src/ntp_client32.rs#L955), [`ntp_client32::run L964`](../../../rtl/src/ntp_client32.rs#L964), [`ntp_client32::run L1434`](../../../rtl/src/ntp_client32.rs#L1434)
   - [`rfc9769_s5_basic_upstream_client_ignores_interleaved_responses`](../../../rtl/tests/support/ntp_rfc_wire.rs#L1174) · [top_split32 ✓](replay.txt#L329)
   - Les réponses à origine inattendue laissent le sondage actif et préservent T4. La réponse de base correcte termine l’échange.
   - *Limite* · Le §5 analyse les erreurs de mise en œuvre.
@@ -1947,6 +1947,6 @@
   - *Limite* · Le test porte sur le serveur. L’obligation de tolérer le repli concerne le client.
 
 - **MUST NOT** · Un client ne doit pas dépendre de la disponibilité du mode entrelacé chez le serveur.
-  - Client amont IPv4 et IPv6 · [`ntp_client32::run L938`](../../../rtl/src/ntp_client32.rs#L938), [`ntp_client32::run L980`](../../../rtl/src/ntp_client32.rs#L980), [`ntp_client32::run L982`](../../../rtl/src/ntp_client32.rs#L982)
-  - [`rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps`](../../../rtl/tests/support/ntp_rfc_client.rs#L609) · [ntp_client ✓](replay.txt#L113)
+  - Client amont IPv4 et IPv6 · [`ntp_client32::run L955`](../../../rtl/src/ntp_client32.rs#L955), [`ntp_client32::run L997`](../../../rtl/src/ntp_client32.rs#L997), [`ntp_client32::run L999`](../../../rtl/src/ntp_client32.rs#L999)
+  - [`rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps`](../../../rtl/tests/support/ntp_rfc_client.rs#L613) · [ntp_client ✓](replay.txt#L113)
   - Accepte une réponse de base après une demande entrelacée et vérifie que la mesure reprend le T4 courant.

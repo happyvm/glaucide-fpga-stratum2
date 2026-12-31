@@ -196,7 +196,7 @@ fn bench() -> Bench<impl Future<Output = ()>> {
             (
                 a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
                 gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_word_r, arp_rsp_r,
-                nd_rsp_r, tie(U::<128>::from(0u8)), tie(Bit::Zero),
+                nd_rsp_r, tie(U::<128>::from(0u8)), tie(Bit::Zero), tie(Bit::Zero),
             ),
             (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
         ),

@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 report=$root/docs/reports/offline-20261231
+candidate=$root/docs/reports/retry-20261231
 previous=$root/docs/reports/qualification-20261231
 export CARGO_NET_OFFLINE=true PYTHONDONTWRITEBYTECODE=1
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} RUST_TEST_THREADS=${RUST_TEST_THREADS:-3}
@@ -22,7 +23,7 @@ export COSIM_TOOL_TARGET_DIR=${COSIM_TOOL_TARGET_DIR:-"$root/out/cosim/tool-targ
 cargo build --offline --locked --release -p ntp_fpga --bin formal_gen --bin top_gen
 bin=$(realpath "${CARGO_TARGET_DIR:-target}/release")
 python3 "$report/../tx-expiry-20261230/profiles.py" "$bin/top_gen" "$work/profiles" > "$work/profiles.csv"
-diff -u "$report/../local-20261231/profiles.csv" "$work/profiles.csv"
+diff -u "$candidate/profiles.csv" "$work/profiles.csv"
 top=$work/profiles/rtl/arty_top.v
 cargo test --release --offline --locked -p ntp_fpga --no-run --message-format=json > "$work/tests.jsonl"
 cargo test --release --offline --locked -p ntp_fpga --no-fail-fast > "$work/all.log" 2>&1
@@ -45,23 +46,29 @@ python3 "$report/resolution.py" "$bin/formal_gen" "$work/resolution"
 python3 "$report/rotation.py" "$top" "$work/rotation"
 python3 "$report/stamps.py" "$top"
 python3 "$report/alarm.py" "$top"
-python3 "$report/grace.py" "$work/grace"
-python3 "$report/pause.py" "$top" "$work/pause" | diff -u "$report/pause.csv" -
+python3 "$candidate/service.py" "$top" "$work/service"
+python3 "$candidate/arbiter.py" "$top" "$work/arbiters"
+python3 "$candidate/tail.py" "$top" "$work/tail"
+python3 "$candidate/prefix.py" "$top" "$work/prefix"
+python3 "$candidate/entry.py" "$top" "$work/entry"
+python3 "$candidate/collect.py" "$top" "$work/collect"
+python3 "$candidate/udp.py" "$top" "$work/udp"
+python3 "$candidate/passages.py" "$top" "$work/passages"
+python3 "$candidate/ip.py" "$top" "$work/ip"
+python3 "$candidate/budget.py" | diff -u "$candidate/budget.csv" -
+python3 "$candidate/pause.py" "$top" "$work/pause" | diff -u "$candidate/pause.csv" -
 bash "$previous/run.sh" mii
 # Require a fresh implementation by default. Explicit reuse is limited to
 # the identified SFD reference and requires all comparison reports.
 if [[ -n ${SFD_REFERENCE:-} ]]; then
     base=$(realpath "$SFD_REFERENCE")
-    (cd "$base" && sha256sum --check <<'HASHES'
-bd7400e5b326e595e9df223eb07a65000e890b4828161cefbce7a0e752cc2709  route/post_route.dcp
-307ccb9053ea4b0939f815ba83f09b79ac69005ee1d4eca7792d5e5c916fefc4  final/arty_sfd.bit
-HASHES
-    )
+    (cd "$base" && sha256sum --check "$candidate/images.sha256")
 else
     base=$work
-    bash "$report/route.sh" "$base"
+    bash "$candidate/route.sh" "$base"
 fi
 bash "$previous/run.sh" timing "$base"
+python3 "$candidate/panic.py" "$base/route/rtl/arty_top.v" "$work/panic"
 args=()
 for csv in "$@"; do args+=(--previous "$csv"); done
 bash tools/cosim/run.sh --inventory "$work/tests.jsonl" --jobs "${COSIM_JOBS:-3}" --timeout 3600 "${args[@]}"
