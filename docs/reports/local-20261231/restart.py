@@ -14,8 +14,7 @@ def once(text, old, new):
     return text.replace(old, new)
 
 
-def main(top, work):
-    work.mkdir(parents=True)
+def build(top):
     source = top.read_text()
     i = source.index('module arty_top_core_tx_path_store(')
     store = source[i:source.index('endmodule', i)]
@@ -36,6 +35,11 @@ def main(top, work):
     config = once(config, '~cover: read_verilog -formal -sv -noautowire stage.sv',
                   'prove: read_verilog -formal -sv -noautowire stage.sv\n'
                   'bmc: read_verilog -DREACH -formal -sv -noautowire stage.sv')
+    return model, config
+
+
+def verify(work, model, config, witnesses, faults):
+    work.mkdir(parents=True)
     (work/'test.sby').write_text(config)
     (work/'stage.sv').write_text(model)
     for task in ('prove', 'cover'):
@@ -43,14 +47,10 @@ def main(top, work):
             subprocess.run(['sby', '-f', 'test.sby', task], cwd=work, stdout=log,
                            stderr=subprocess.STDOUT, timeout=360, check=True)
         result = (work/('test_'+task)/'PASS').read_text()
-        if task == 'cover' and result.count('reached cover statement') != 3:
+        if task == 'cover' and result.count('reached cover statement') != witnesses:
             raise ValueError('lost witness')
         print(task, 'PASS', flush=True)
-    for label, src, dst in [
-        ('uncleared', '      cx <= 0;', '      cx <= cx;'),
-        ('early', ' || !rx_ready || !tx_ready;', ' || !rx_ready;'),
-        ('wrong_pointer', 'cpt <= cx;', 'cpt <= cptr;'),
-    ]:
+    for label, src, dst in faults:
         fault = once(model, src, dst)
         if label == 'wrong_pointer':
             fault = once(fault, "11'h123 :", "(f_tick < 346 ? 11'h123 : 11'h124) :")
@@ -62,6 +62,14 @@ def main(top, work):
             raise ValueError(label)
         print(label, 'rejected', flush=True)
     (work/'stage.sv').write_text(model)
+
+
+def main(top, work):
+    verify(work, *build(top), 3, [
+        ('uncleared', '      cx <= 0;', '      cx <= cx;'),
+        ('early', ' || !rx_ready || !tx_ready;', ' || !rx_ready;'),
+        ('wrong_pointer', 'cpt <= cx;', 'cpt <= cptr;'),
+    ])
 
 
 if __name__ == '__main__':

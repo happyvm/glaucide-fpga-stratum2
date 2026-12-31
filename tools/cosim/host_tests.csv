@@ -25,8 +25,9 @@ refid,ipv6_is_the_md5_prefix,const reference ID evaluated during elaboration
 refid,md5_is_const_evaluable,const MD5 evaluated by Rust during elaboration
 refid,md5_matches_hashlib,const MD5 evaluated by Rust during elaboration
 refid,md5_rejects_two_blocks,rejected host-side constant input
+top_gen,board_reset::tests::refuses_renamed_phy_even_if_a_child_contains_the_old_binding,host-side Verilog generation or configuration parser
 top_gen,board_reset::tests::split_processes_and_channels_keep_the_reset_of_their_clock,host-side Verilog generation or configuration parser
-top_gen,channel::tests::only_selected_links_change_in_the_discipline_engine,host-side Verilog generation or configuration parser
+top_gen,channel::tests::only_selected_and_event_links_change,host-side Verilog generation or configuration parser
 top_gen,channel::tests::only_the_registered_definition_changes,host-side Verilog generation or configuration parser
 top_gen,channel::tests::refuses_ambiguous_definition,host-side Verilog generation or configuration parser
 top_gen,channel::tests::refuses_changed_servo_clock_or_handshake,host-side Verilog generation or configuration parser

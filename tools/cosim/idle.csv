@@ -1,0 +1,7 @@
+suite,test,signal,first,last
+crc32,any_single_bit_flip_breaks_the_residue,bytes_ready,bench-0000,bench-0511
+crc32,check_string_value,bytes_ready,bench-0000,bench-0000
+crc32,consecutive_frames_are_independent,bytes_ready,bench-0000,bench-0000
+crc32,frame_with_fcs_has_residue,bytes_ready,bench-0000,bench-0000
+crc32,frame_without_fcs_has_its_crc_and_no_residue,bytes_ready,bench-0000,bench-0000
+stream,frame_lengths_are_reported,bytes_ready,bench-0000,bench-0000

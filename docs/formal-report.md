@@ -1,5 +1,9 @@
 # Suivi des preuves formelles
 
+## Résultats du lot 24
+
+Le [lot 24](reports/offline-20261231/README.md) ajoute des preuves par induction du transport, du serveur en clair et de la cadence, ainsi que des vérifications de la discipline, des calculs et des métadonnées. ABC PDR vérifie onze assertions isolées du retour TX, la rotation et la sérialisation. La recherche globale sur `tx_path` reste bornée à 13 pas.
+
 ## Traversées et reprise du lot 23
 
 Le [rapport de qualification](reports/local-20261231/README.md) couvre les FIFO d’événements et de crédits RX, la propagation des transitions TX vers NET et le transfert du pointeur de commit avec arrêt TX et perte du verrouillage. Le nouveau témoin part d’un pointeur non nul. Il détecte la levée anticipée du reset même si TX reste arrêté. La cohérence entre phase et SFD lors d’une capture sur des fronts SYS distincts reste à établir.

@@ -2,6 +2,10 @@
 
 Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100T, écrit en TxHDL (Rust → Verilog).
 
+## Qualification hors carte du lot 24
+
+Le [lot 24](reports/offline-20261231/README.md) rapproche les 1 086 cas Rust du rejeu Verilog et vérifie la cadence après reprise. Le nouveau routage confirme 88,39 % des slices, WNS +951 ps et WHS +12 ps. La simulation reproduit deux sondes vers le même amont à 18,24 µs d’intervalle. Les deux variantes restent expérimentales. Le profil de production et la carte sont inchangés.
+
 ## Qualification locale du lot 23
 
 Le [routage SFD du 31 décembre](reports/local-20261231/README.md) utilise 88,39 % des slices. Les deux modèles de délai passent. La simulation Rust respecte désormais le cycle de fin FCS et les accords simultanés du routeur. Les deux cas gigabit et le sondage concurrent en MII concordent avec le Verilog. La carte conserve `73712ac`.

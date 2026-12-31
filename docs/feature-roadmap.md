@@ -7,9 +7,21 @@ Les [mesures par image](status.md) et [l’audit local](reports/audit-20261230/R
 servent de référence. Les identifiants renvoient au [plan de qualification](COMPLETION.md).
 Le [premier lot](reports/roadmap-20261230/README.md) a corrigé les erreurs de configuration et aligné le vote LI sur la sélection. Le [deuxième lot](reports/clock-step-20261230/README.md) protège les réponses lors des sauts d’horloge. Le [troisième lot](reports/double-step-20261230/README.md) couvre deux sauts avant la prise des métadonnées. Le [quatrième lot](reports/four-step-20261230/README.md) empêche la réutilisation d’une génération après quatre sauts ou davantage. Le [cinquième lot](reports/upstream-step-20261230/README.md) étend la génération aux amonts et actualise la gigue du filtre. Le [sixième lot](reports/cdc-20261230/README.md) attend les confirmations de reset des domaines RX et TX. Le [septième lot](reports/refid-20261230/README.md) empêche les cycles de références et leurs descendants de voter. Le [huitième lot](reports/neighbor-20261230/README.md) rétablit les mesures après remplacement de la passerelle. Le [neuvième lot](reports/discipline-20261230/README.md) protège le filtre et le servo pendant un changement de génération. Le [dixième lot](reports/tx-guard-20261230/README.md) ferme la sortie NTP avant les deux échéances LI possibles de chaque fin de mois. Ces corrections sont locales. La dernière image documentée sur carte reste `73712ac`.
 
+### Lot 24 · Qualification hors carte
+
+Le [rapport du lot 24](reports/offline-20261231/README.md) clôt U01 et T02 sur la référence numérique SFD. **Trois des cinq P0 étudiés restent ouverts.** Le routage inchangé occupe 88,39 % des slices avec +951 ps en setup et +12 ps en hold. Aucun changement de la carte.
+
+| Critère | Résultat et décision |
+|---|---|
+| U01 | [Pilote local](../tools/qualify-local.sh) et [bilan par suite](reports/offline-20261231/suites.csv). Le rapprochement des journaux, des empreintes, de Cargo et des exceptions est obligatoire. Rejouer le pilote sur toute nouvelle image de référence. |
+| T02 | Reset, commit et suivi des fronts composés. Le compteur de cadence, la lecture d’une case arbitraire et les deux seuils de comparaison sont vérifiés sur les valeurs échantillonnées. Le comptage intégral suppose au plus un front TX par période NET. L’erreur au SFD physique relève de S02. |
+| S01 | Au plus deux en-têtes concurrents sous éligibilité continue et 41 fronts TX supplémentaires au plus pour la prise d’un octet au MAC. Relier les réservations, le magasin plein et le service jusqu’au FCS. |
+| R02 | [Deux sondes espacées de 18,24 µs à la reprise](reports/offline-20261231/pause.csv). La variante 2 réarme les dates individuelle et collective après perte. Valider les confirmations tardives, les changements d’époque, RATE et les sondes signées avant intégration. Les écarts de politique du servo restent à instruire. |
+| P02 | Induction pour cinq unités de transport et le serveur en clair. Le chemin TX complet reste borné à 13 pas. Poursuivre la preuve des pointeurs et de la correspondance des données, puis la composition du limiteur et du serveur mixte. |
+
 ### Lot 23 · Timing et cohérence Rust/Verilog
 
-Le [rapport du 31 décembre](reports/local-20261231/README.md) clôt T01 pour le bitstream SFD local. **19 critères P0 restent ouverts.** La carte conserve le diagnostic `73712ac`. Les 1 086 tests Rust, dont le test long, les 233 tests Python et les quatre contrôles de la matrice RFC passent.
+Le [rapport du 31 décembre](reports/local-20261231/README.md) clôt T01 pour le bitstream SFD local. Le bilan de ce lot comptait 19 P0 ouverts. La carte conserve le diagnostic `73712ac`. Les 1 086 tests Rust, dont le test long, les 233 tests Python et les quatre contrôles de la matrice RFC passent.
 
 | Critère | Résultat local | Suite |
 |---|---|---|
@@ -140,24 +152,24 @@ Le [dix-neuvième lot](reports/kod-20261230/README.md) corrige trois comportemen
 
 Le [vingtième lot](reports/kod-policy-20261230/README.md) corrige les deux écarts des 36 observations. Les douze cas INIT, STEP et ZZZZ acceptent une réponse valide sur la même sonde. Les huit cas RATE avec deux associations préservent la mesure déjà en vol et retardent toute nouvelle sonde du groupe. Le plafond de la hausse reste à Poll 10.
 
-**R02 reste ouvert.** Contrôler la cadence sur le fil si TX reste arrêté au-delà du délai de réponse. Traiter les dates répétées, les sauts et alarmes du servo, le réassemblage, les options IP et le profil mixte. Pour chaque [point à qualifier](reports/rfc-20261230/README.md#priorités-de-r02), confronter l’obligation au rôle du FPGA, rechercher les exigences encore sans banc et faire relire les conclusions. En exploitation, [séparer les adresses amont de niveaux de confiance différents](security.md#refus-des-amonts-r02).
+**R02 reste ouvert.** Corriger le [réarmement prématuré](reports/offline-20261231/README.md) lorsque TX reste arrêté au-delà du délai de réponse. Traiter les dates répétées, les sauts et alarmes du servo, le réassemblage, les options IP et le profil mixte. Pour chaque [point à qualifier](reports/rfc-20261230/README.md#priorités-de-r02), confronter l’obligation au rôle du FPGA, rechercher les exigences encore sans banc et faire relire les conclusions. En exploitation, [séparer les adresses amont de niveaux de confiance différents](security.md#refus-des-amonts-r02).
 
 ### Inventaire des tests
 
-Le [candidat du lot 21](reports/t3-path-20261231/README.md) passe 1 086 tests Rust dont 149 multihorloges et le test long, ainsi que 226 tests Python. Le [rapprochement U02](reports/inventory-20261230/README.md) distingue les 355 tests TxHDL des tests Glaucide et explique les 133 exécutions retirées. Chaque scénario retiré reste présent sur un banc natif. La vérification des équivalences reste suivie en U01.
+Le [candidat du lot 21](reports/t3-path-20261231/README.md) passe 1 086 tests Rust dont 149 multihorloges et le test long, ainsi que 226 tests Python. Le [rapprochement U02](reports/inventory-20261230/README.md) distingue les 355 tests TxHDL des tests Glaucide et explique les 133 exécutions retirées. Chaque scénario retiré reste présent sur un banc natif. Le [lot 24](reports/offline-20261231/README.md) qualifie les comparaisons restantes.
 
 Le [catalogue P01](reports/proof-inventory-20261230/README.md) recense 854 déclarations Rust et repère les 29 modules modifiés sur les 102 du profil scindé, dont `arty_top` pour le reset du PHY. Les preuves à compléter relèvent de P02.
 
 ### Travail restant
 
-**19 critères P0 ouverts** dans le [plan de qualification](COMPLETION.md) après clôture de A01, A03, U02, P01, F02, C02, X01, X02, N01, R01 et T01 sur le candidat local. Le décompte porte sur les lignes non cochées marquées P0. Les étapes de simulation d’un même critère ne comptent pas séparément.
+**17 critères P0 ouverts** dans le [plan de qualification](COMPLETION.md) après clôture de A01, A03, U02, P01, F02, C02, X01, X02, N01, R01, T01, T02 et U01 sur le candidat local. Le décompte porte sur les lignes non cochées marquées P0. Les étapes de simulation d’un même critère ne comptent pas séparément.
 
 | Domaine | Critères ouverts | Nombre |
 |---|---|---:|
 | Émission et protocole | S01, S02 | 2 |
 | Conformité RFC | R02 | 1 |
 | Amonts et discipline | C01, F01, D01, D02 | 4 |
-| Timing, automatismes et preuves | T02, U01, P02 | 3 |
+| Preuves formelles | P02 | 1 |
 | Performances et endurance | Q01, Q02, E01, E02 | 4 |
 | Sécurité | SEC01b, SEC02 | 2 |
 | Métrologie | M01, M02, M03 | 3 |
@@ -166,8 +178,8 @@ Le [catalogue P01](reports/proof-inventory-20261230/README.md) recense 854 décl
 
 | Priorité | Travail | Critère de sortie |
 |---|---|---|
-| P0 · T02 | Vérifier les captures de phase et de SFD | Évaluer une référence de cadence indépendante du décalage entre phase et SFD. Rejouer les 40 essais entrelacés, puis les reprises avec quarantaine et les deux signes d’erreur autour de 100 ns. |
-| P0 · U01 | Terminer la qualification du simulateur | Relancer les cas restants sur les entrées du candidat. Exiger une explication pour toute exception au rejeu strict. |
+| P0 · S02 | Qualifier les captures de phase et de SFD | Mesurer l’erreur physique pour les deux signes autour de 100 ns et expliquer les variations de seuil de 8 à 12 cycles des 40 essais entrelacés. |
+| P0 · S01/R02 | Espacer les sondes à la reprise TX | Vérifier la cadence au SFD après perte ou retard de confirmation et démontrer la reprise sans bloquer une association. Conserver la garde de groupe après RATE. |
 | P0 · S01/S02 | Garantir la fin du vidage avant l’échéance LI | Le [rejeu des 92 scénarios](reports/tx-guard-20261230/README.md) élimine les départs décalés. Justifier les hypothèses du [budget de 12,61 ms](reports/tx-guard-20261230/bound/README.md) à 100 Mbit/s, étendre la couverture aux suspensions MII et assurer la continuité de la garde après un saut de phase imprévu. |
 | P0 · D02/S02 | Garantir la provenance de T1 et des confirmations autour du SFD | [Prise au lancement](reports/tx-launch-20261230/README.md) vérifiée en simulation. Couvrir les sauts avant la capture de T1, l’ère, les resets, l’épuisement et la mesure des traversées sur carte avec quatre amonts. |
 | P0 · S01/S02 | Qualifier la progression et T3 sous trafic continu | [62 cas et sept rafales](reports/tx-latency-20261230/README.md) sous 100 ns au SFD confirmé. Mesurer les cas de blocage en aval, le délai réel des sondages signés et IPv6, la concurrence ARP/NDP et les pertes éventuelles pendant une suspension MII. |

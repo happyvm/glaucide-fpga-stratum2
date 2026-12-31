@@ -23,7 +23,7 @@ Il nécessite trois sources concordantes au démarrage.
 | Horloge et discipline | [Sauts entre T2 et T3](docs/reports/clock-step-20261230/README.md), [générations successives](docs/reports/four-step-20261230/README.md), [servo et mesures en transit](docs/reports/discipline-20261230/README.md), [seconde intercalaire](docs/reports/tx-guard-20261230/README.md). |
 | Émission en simulation | [Admission après saturation](docs/reports/tx-admission-20261230/README.md), [annulation après arrêt TX](docs/reports/tx-expiry-20261230/README.md) et [précision au départ MII](docs/reports/tx-accuracy-20261230/README.md). |
 | Réseau et client | [2 309 trames simulées](docs/reports/network-20261230/README.md), [retrait des associations](docs/reports/kod-20261230/README.md), [cadence après RATE et KoD sans action](docs/reports/kod-policy-20261230/README.md). |
-| Validation locale | [Lot 23](docs/reports/local-20261231/README.md) avec 1 086 tests Rust, 233 tests Python et 30 traces Rust/Verilog strictes. [Preuves partielles](docs/formal-report.md) et [historique des lots](docs/status.md). |
+| Validation locale | [Lot 24](docs/reports/offline-20261231/README.md) avec 1 086 tests Rust, 240 tests Python et 43 432 bancs Rust/Verilog dont 42 915 stricts. [Preuves partielles](docs/formal-report.md) et [historique des lots](docs/status.md). |
 | Régressions RFC | [278 scénarios sur 33 RFC](docs/reports/rfc-20261230/matrix.md) et [résultats des 12 bancs](docs/reports/rfc-20261230/README.md). Les écarts de conformité restent à instruire. |
 | À qualifier | Précision aux SFD, sélection, [attente TX](docs/reports/tx-wait-20261222/README.md), associations et limiteur. Voir la [feuille de route](docs/feature-roadmap.md). |
 

@@ -6,6 +6,7 @@
 # prove = unbounded k-induction; bmc = bounded search; cover = reach cover points.
 # FORMAL_SOLVER selects the SMT solver (default: z3).
 # FORMAL_STATIC_PEER_IDS=1 models ClientSync's fixed IDs and count for selection.
+# FORMAL_ARBITRARY_QUOTA=1 on the plain ntp_server leaves initial quota RAM free.
 # UNKNOWN or FAIL exits non-zero: a proof must be a PASS.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -33,6 +34,11 @@ if [ "$unit" = tx_path ]; then
   # Insert this test-environment assumption only in the proof artifact.
   monitor=tools/formal/tx_path_reset.vh
   multiclock="multiclock on"
+elif [[ $unit == ntp_server && ${FORMAL_ARBITRARY_QUOTA:-0} == 1 ]]; then
+  monitor=tools/formal/ntp_server_invariants.vh
+elif [[ $unit == ipv4_tx || $unit == ipv6_tx ]]; then
+  monitor=tools/formal/ip_tx_invariants.vh
+  if [[ $unit == ipv6_tx ]]; then profile="-DFORMAL_IPV6_TX"; fi
 elif [ "$unit" = clock_filter ]; then
   # Prove the reach and timestamp invariants alongside every RTL assertion.
   monitor=tools/formal/clock_filter_invariants.vh
@@ -51,10 +57,42 @@ from pathlib import Path
 import sys
 path = Path(sys.argv[1])
 source = path.read_text()
-assert source.count("endmodule") == 1, "formal top must be a single module"
+if source.count("endmodule") != 1:
+    raise ValueError("formal top must be a single module")
+if Path(sys.argv[2]).name == "ntp_server_invariants.vh":
+    # Prove safety for all initial counter values, including the actual
+    # zero image. Preserve subsequent reads, writes and all assertions.
+    init = "  initial for (rl_i = 0; rl_i < 4096; rl_i = rl_i + 1) rl[rl_i] = 0;"
+    if source.count(init) != 1:
+        raise ValueError("expected one quota RAM initialization")
+    source = source.replace(init, "")
 path.write_text(source.replace("endmodule", Path(sys.argv[2]).read_text() + "\nendmodule"))
 PYEOF
 fi
+case "$unit" in
+  csum|csum32|udp4_rx|udp6_rx|udp_rx32)
+    if [[ $unit == csum || $unit == csum32 ]]; then profile="-DFORMAL_STANDALONE_CSUM"; fi
+    # The UDP selectors instantiate the same Csum32 under different names.
+    python3 - "$work/$unit.v" tools/formal/csum_invariants.vh "$unit" <<'PYEOF'
+from pathlib import Path
+import sys
+path, monitor = map(Path, sys.argv[1:3])
+source = path.read_text()
+marker = '// checksum packet-active bit matches the byte-count witness'
+if source.count(marker) != 1:
+    raise ValueError('expected exactly one checksum engine')
+end = source.index('endmodule', source.index(marker))
+source = source[:end] + monitor.read_text() + source[end:]
+if sys.argv[3].startswith('udp'):
+    marker = '// UDP32 payload has a positive remaining length'
+    if source.count(marker) != 1:
+        raise ValueError('expected exactly one UDP receive engine')
+    end = source.index('endmodule', source.index(marker))
+    source = source[:end] + monitor.with_name('udp_rx_invariants.vh').read_text() + source[end:]
+path.write_text(source)
+PYEOF
+    ;;
+esac
 # PDR (mode `pdr`) needs a native yosys-abc: YOSYS_ABC=/path/to/yosys-abc (e.g. from
 # `pip install pyosys` in a venv: <venv>/lib/pythonX/site-packages/pyosys/yosys-abc).
 if [ -n "${YOSYS_ABC:-}" ]; then ln -sf "$YOSYS_ABC" "$shim/yosys-abc"; fi
