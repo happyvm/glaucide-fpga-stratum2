@@ -1,5 +1,9 @@
 # Suivi des preuves formelles
 
+## Résultats du lot 26
+
+Le [lot 26](reports/store-20261231/README.md) ajoute des inductions sur la traversée NET vers SYS et le magasin TX de 1 024 mots, sur trois étages Ethernet et sur les 33 canaux de métadonnées. Les producteurs des 32 canaux ordinaires respectent leurs domaines sous les hypothèses du rapport. Les deux versions du préfixe IPv6 donnent les mêmes sorties valides et les mêmes transitions du récepteur. Les contrôles locaux incluent aussi la longueur des extensions NTP sur les profils clair et mixte. L’induction sur le MAC et ses files borne leur service résiduel à 88 fronts TX dans le profil Ethernet. Les 35 témoins sont atteints et les 61 variantes incorrectes sont détectées. La preuve globale de `tx_path` reste bornée à 13 pas.
+
 ## Résultats du lot 25
 
 Le [lot 25](reports/retry-20261231/README.md) ajoute l’induction sur le compteur de service TX, la conservation des mots dans les deux mémoires UDP et la progression jusqu’à leur sortie. ABC PDR établit la rotation et la propriété des trames sur quatre arbitres. Les bornes de collecte de 7 et 132 cycles NET sont vérifiées par SAT à partir de la prise du mot 40, avec la voie client accordée et le collecteur actif. Le contrôle du servo relie la panique au retrait de synchronisation dans son propre domaine. La [preuve des files à l’entrée](reports/retry-20261231/entry.py) relie les états du collecteur aux dix premiers mots. Les bornes de bout en bout et la publication du statut dans NET restent à établir.

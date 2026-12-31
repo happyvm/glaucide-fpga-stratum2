@@ -17,13 +17,13 @@ Il nécessite trois sources concordantes au démarrage.
 
 | Élément | État |
 |---|---|
-| Dernier routage local | [Lot 25, SFD](docs/reports/retry-20261231/README.md). 34 358 LUT, 41 765 FF, 13 824 slices (87,22 %), 54 BRAM et 5 DSP. WNS +1,154 ns et WHS +16 ps avec 50 ps d’incertitude de hold. Bitstream de test non chargé. |
+| Dernier routage local | [Lot 26, SFD](docs/reports/store-20261231/README.md). 34 358 LUT, 41 765 FF, 13 824 slices (87,22 %), 54 BRAM et 5 DSP. WNS +1,154 ns et WHS +16 ps avec 50 ps d’incertitude de hold. Bitstream de test non chargé. |
 | Référence sur carte | [Arty scindée](docs/status.md), réseau `a230cc8`, diagnostic SFD `73712ac`. Horodatage 100 MHz, réseau 50 MHz, discipline 25 MHz. |
 | Mesures sur carte | [2 048 réponses NTP sur 2 048 sondes](docs/reports/sfd-latency-20261219/README.md). Sous ICMP à 89,92 Mbit/s, le p95 signé atteint 253,605 µs en IPv4 et 255,195 µs en IPv6. |
 | Horloge et discipline | [Sauts entre T2 et T3](docs/reports/clock-step-20261230/README.md), [générations successives](docs/reports/four-step-20261230/README.md), [servo et mesures en transit](docs/reports/discipline-20261230/README.md), [seconde intercalaire](docs/reports/tx-guard-20261230/README.md). |
 | Émission en simulation | [Reprise des sondes après arrêt TX](docs/reports/retry-20261231/README.md), [Admission après saturation](docs/reports/tx-admission-20261230/README.md), [annulation après arrêt TX](docs/reports/tx-expiry-20261230/README.md) et [précision au départ MII](docs/reports/tx-accuracy-20261230/README.md). |
 | Réseau et client | [2 309 trames simulées](docs/reports/network-20261230/README.md), [retrait des associations](docs/reports/kod-20261230/README.md), [cadence après RATE et KoD sans action](docs/reports/kod-policy-20261230/README.md). |
-| Validation locale | [Lot 25](docs/reports/retry-20261231/README.md) avec 1 088 tests Rust, 245 tests Python et 43 500 bancs Rust/Verilog dont 42 983 stricts. [Preuves partielles](docs/formal-report.md) et [historique des lots](docs/status.md). |
+| Validation locale | [Lot 26](docs/reports/store-20261231/README.md) avec 1 088 tests Rust, 245 tests Python et 160 simulations TX. Réutilisation des 43 500 comparaisons Rust/Verilog après contrôle des empreintes et journaux. [Preuves partielles](docs/formal-report.md) et [historique des lots](docs/status.md). |
 | Régressions RFC | [278 scénarios sur 33 RFC](docs/reports/rfc-20261230/matrix.md) et [résultats des 12 bancs](docs/reports/rfc-20261230/README.md). Les écarts de conformité restent à instruire. |
 | À qualifier | Précision aux SFD, sélection, [attente TX](docs/reports/tx-wait-20261222/README.md), associations et limiteur. Voir la [feuille de route](docs/feature-roadmap.md). |
 

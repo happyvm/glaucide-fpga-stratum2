@@ -2,6 +2,10 @@
 
 Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100T, écrit en TxHDL (Rust → Verilog).
 
+## Second routage et contrôles du lot 26
+
+Le [lot 26](reports/store-20261231/README.md) retrouve les mêmes 3 825 788 octets de configuration que le lot 25, avec 87,22 % des slices et des marges de +1,154 ns en setup et +16 ps en hold. Les [80 simulations MII à mémoire pleine](reports/store-20261231/wire.csv) contrôlent le contenu de chaque trame jusqu’au FCS. Le délai maximal de 424,920 µs du commit au SFD est propre au banc synthétique. La carte reste inchangée.
+
 ## Reprise TX et routage du lot 25
 
 Le [lot 25](reports/retry-20261231/README.md) supprime en simulation la double sonde à la reprise TX. Le [routage local](reports/retry-20261231/metrics.csv) occupe 34 358 LUT, 41 765 FF, 13 824 slices (87,22 %), 54 BRAM et 5 DSP. WNS +1,154 ns et WHS +16 ps avec 50 ps d’incertitude de hold. Les quatre nouveaux avertissements de placement ont été examinés sur le DCP. Le bitstream est resté local. La dernière référence sur carte est `73712ac`.

@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 report=$root/docs/reports/offline-20261231
 candidate=$root/docs/reports/retry-20261231
+store=$root/docs/reports/store-20261231
 previous=$root/docs/reports/qualification-20261231
 export CARGO_NET_OFFLINE=true PYTHONDONTWRITEBYTECODE=1
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} RUST_TEST_THREADS=${RUST_TEST_THREADS:-3}
@@ -59,16 +60,18 @@ python3 "$candidate/budget.py" | diff -u "$candidate/budget.csv" -
 python3 "$candidate/pause.py" "$top" "$work/pause" | diff -u "$candidate/pause.csv" -
 bash "$previous/run.sh" mii
 # Require a fresh implementation by default. Explicit reuse is limited to
-# the identified SFD reference and requires all comparison reports.
+# either identified SFD reference and requires all comparison reports.
 if [[ -n ${SFD_REFERENCE:-} ]]; then
     base=$(realpath "$SFD_REFERENCE")
-    (cd "$base" && sha256sum --check "$candidate/images.sha256")
+    python3 "$store/image.py" "$base" --reference
 else
     base=$work
     bash "$candidate/route.sh" "$base"
+    python3 "$store/image.py" "$base"
 fi
 bash "$previous/run.sh" timing "$base"
 python3 "$candidate/panic.py" "$base/route/rtl/arty_top.v" "$work/panic"
+bash "$store/run.sh" "$top" "$base/route/rtl/arty_top.v" "$work/store-proof"
 args=()
 for csv in "$@"; do args+=(--previous "$csv"); done
 bash tools/cosim/run.sh --inventory "$work/tests.jsonl" --jobs "${COSIM_JOBS:-3}" --timeout 3600 "${args[@]}"
