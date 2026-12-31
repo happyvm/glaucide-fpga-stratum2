@@ -1,0 +1,9 @@
+rollback detected
+stale-commit detected
+lock detected
+resume detected
+nominal detected
+simultaneous detected
+integral detected
+freq-count detected
+stepout detected

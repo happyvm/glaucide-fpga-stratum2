@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+[options]
+prove: mode prove
+prove: aigsmt none
+cover: mode cover
+cover: depth 8
+[engines]
+prove: abc pdr
+cover: smtbmc z3
+[script]
+read_verilog -formal -sv rx.sv
+hierarchy -top arty_top_core_rx_path_egress
+proc
+delete -output w:*
+memory
+opt_clean
+prep -top arty_top_core_rx_path_egress
+[files]
+rx.sv

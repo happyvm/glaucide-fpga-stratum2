@@ -15,10 +15,10 @@ module ntp_client_cmac_tb;
     wire [351:0] req6;
     wire [37:0] p4, p6;
     wire mready, dready, q4v, q6v, p4v, p6v, sample_valid, miss_valid;
-    wire [364:0] sample;
+    wire [379:0] sample;
     wire [37:0] data = v6 ? p6 : p4;
-    wire [416:0] meta = {v6, (v6 ? PEER6 : PEER4), 128'd0, 16'd123, port,
-                         16'd84, 48'd1, T1 + 64'h30000};
+    wire [432:0] meta = {v6, (v6 ? PEER6 : PEER4), 128'd0, 16'd123, port,
+                         16'd84, 48'd1, T1 + 64'h30000, 16'b0};
     arty_top_core_client dut (
         .clk_net(clk), .rst_net(rst), .rst(rst),
         .up0_addr(PEER4), .up0_en(!v6), .up0_v6(1'b0),

@@ -45,7 +45,7 @@ use ntp_fpga::ntp_server::{rl_mult, NtpReplyMeta};
             tie(U::from(0u128)),
             tie(U::from(0u16)),
         ),
-        (mt, pt),
+        (mt, pt, txhdl::comp::signal::<Bit, DefaultClock>().0),
     ));
     let (meta, data) = if q.v6 {
         (meta6, words6)
@@ -58,6 +58,7 @@ use ntp_fpga::ntp_server::{rl_mult, NtpReplyMeta};
     let mut transact = |bytes: &[u8]| {
         assert!(meta.ready().to_bool());
         meta.send(Meta {
+            rx_epoch: U::from(0u8),
             family: Bit::from_bool(q.v6),
             src: U::from(src),
             dst: U::from(q.dst_ip),

@@ -5,6 +5,7 @@
 # Needs `pip install yowasp-yosys z3-solver` (or native sby, yosys, z3 on PATH).
 # prove = unbounded k-induction; bmc = bounded search; cover = reach cover points.
 # FORMAL_SOLVER selects the SMT solver (default: z3).
+# FORMAL_STATIC_PEER_IDS=1 models ClientSync's fixed IDs and count for selection.
 # UNKNOWN or FAIL exits non-zero: a proof must be a PASS.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -25,18 +26,34 @@ else
   cargo run -q -p ntp_fpga --bin formal_gen -- "$unit" > "$work/$unit.v"
 fi
 multiclock=
+monitor=
+profile=
 if [ "$unit" = tx_path ]; then
   # The hardware reset wrapper guarantees a reset edge in both domains.
   # Insert this test-environment assumption only in the proof artifact.
-  python3 - "$work/$unit.v" tools/formal/tx_path_reset.vh <<'PYEOF'
+  monitor=tools/formal/tx_path_reset.vh
+  multiclock="multiclock on"
+elif [ "$unit" = clock_filter ]; then
+  # Prove the reach and timestamp invariants alongside every RTL assertion.
+  monitor=tools/formal/clock_filter_invariants.vh
+elif [ "$unit" = servo ]; then
+  monitor=tools/formal/servo_invariants.vh
+elif [ "$unit" = selection ]; then
+  monitor=tools/formal/selection_invariants.vh
+  if [[ ${FORMAL_STATIC_PEER_IDS:-0} == 1 ]]; then
+    profile="-DFORMAL_STATIC_PEER_IDS"
+    echo "selection: assuming compile-time peer_ids and n_en as in ClientSync"
+  fi
+fi
+if [ -n "$monitor" ]; then
+  python3 - "$work/$unit.v" "$monitor" <<'PYEOF'
 from pathlib import Path
 import sys
 path = Path(sys.argv[1])
 source = path.read_text()
-assert source.count("endmodule") == 1, "TX formal top must be a single module"
+assert source.count("endmodule") == 1, "formal top must be a single module"
 path.write_text(source.replace("endmodule", Path(sys.argv[2]).read_text() + "\nendmodule"))
 PYEOF
-  multiclock="multiclock on"
 fi
 # PDR (mode `pdr`) needs a native yosys-abc: YOSYS_ABC=/path/to/yosys-abc (e.g. from
 # `pip install pyosys` in a venv: <venv>/lib/pythonX/site-packages/pyosys/yosys-abc).
@@ -49,6 +66,11 @@ case $mode in
   cover) engine="smtbmc $solver"; smtmode=cover ;;
   *) echo "Unknown formal mode: $mode" >&2; exit 2 ;;
 esac
+# Some Yosys releases have no read_verilog -unroll-limit option.
+unroll=
+if yosys -Q -T -p 'help read_verilog' | grep -F -- '-unroll-limit' >/dev/null; then
+  unroll="-unroll-limit 100000"
+fi
 cat > "$work/$unit.sby" <<SBYEOF
 [options]
 mode $smtmode
@@ -58,7 +80,7 @@ ${multiclock}
 [engines]
 $engine
 [script]
-read_verilog -formal -DFORMAL -unroll-limit 100000 $unit.v
+read_verilog -formal -DFORMAL $profile $unroll $unit.v
 prep -top $unit
 [files]
 $unit.v

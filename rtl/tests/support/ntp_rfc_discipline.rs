@@ -144,7 +144,7 @@ fn rfc5905_a5_5_6_first_large_correction_is_the_only_step_even_past_panic() {
         let next = corrected.wrapping_add(16 * Q32);
         b.time.set(U::new(((next as u128) << 32) | 1));
         b.tx.send(Selected {
-            epoch: txhdl::types::Bit::One,
+            epoch: U::from(1u16),
             t4: U::from(next),
             ..first
         });

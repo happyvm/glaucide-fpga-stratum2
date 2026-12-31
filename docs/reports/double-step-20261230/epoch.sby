@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+[options]
+prove: mode prove
+prove: aigsmt none
+cover: mode cover
+cover: depth 44
+[engines]
+prove: abc pdr
+cover: smtbmc --unroll --nopresat z3
+[script]
+read_verilog -formal -sv server.sv
+hierarchy -top arty_top_core_server
+proc
+delete -output w:*
+# Over-approximate the results of data-dependent decisions. Leave the
+# state machine, both handshakes, epoch tags and error control intact.
+cutpoint w:valid_w w:allowed w:leaked w:hash_ready w:plain w:rx_valid w:key_read
+cutpoint w:matching w:monotonic w:fresh w:distinct_tx w:xl_initializing
+cutpoint w:round_last w:column_last w:block_last w:aes_state
+opt_clean
+prep -top arty_top_core_server
+[files]
+server.sv

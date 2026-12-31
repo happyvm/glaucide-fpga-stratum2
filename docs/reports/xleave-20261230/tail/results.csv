@@ -1,0 +1,9 @@
+case,length,result,sfd,last,ok,end,abort,err,und,bad,interrupted
+frame94,94,witness,40,204,220,228,,,,,
+frame114,114,witness,40,244,260,268,,,,,
+frame134,134,witness,40,284,300,308,,,,,
+late,94,witness,40,221,237,228,,,,,
+starved,94,witness,40,222,,,224,,225,225,
+early,94,counterexample,40,222,223,,224,,225,,224
+cut,94,counterexample,40,204,220,,224,,225,,224
+odd,94,counterexample,40,204,220,,,227,,,227

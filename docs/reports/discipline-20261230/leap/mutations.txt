@@ -1,0 +1,4 @@
+notification detected
+command detected
+status detected
+consumed detected

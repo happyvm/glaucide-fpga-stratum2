@@ -7,7 +7,7 @@ use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
-use txhdl::comp::{tie, chan, join2, Clock, DefaultClock, In, Rx, Tx, Unit};
+use txhdl::comp::{tie, chan, signal, join2, Clock, DefaultClock, In, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 
@@ -130,10 +130,12 @@ impl Unit<(Rx<EthHdr>, Rx<FrameByte>, In<U<48>>), Tx<FrameByte>> for Eth {
     ) {
         let (pt, wr) = chan::<FrameWord32, DefaultClock>();
         let (wt, ur) = chan::<FrameWord32, DefaultClock>();
+        let (finished, _finished) = signal::<Bit, DefaultClock>();
+        let (body_len, _body) = signal::<U<16>, DefaultClock>();
         join2(
             self.pack.run(payload, pt),
             join2(
-                self.native.run((hdr, wr, local_mac), (wt)),
+                self.native.run((hdr, wr, local_mac, tie(Bit::Zero), tie(Bit::Zero)), (wt, body_len, finished)),
                 self.unpack.run(ur, frames),
             ),
         )
@@ -220,6 +222,7 @@ impl
         let (a_tx, a_rx) = chan::<FrameWord32, DefaultClock>();
         let (b_tx, b_rx) = chan::<FrameWord32, DefaultClock>();
         let (w_tx, w_rx) = chan::<FrameWord32, DefaultClock>();
+        let (compare, _unused) = signal::<Bit, DefaultClock>();
         join2(
             join2(self.p4.run(req4, a_tx), self.p6.run(req6, b_tx)),
             join2(
@@ -229,7 +232,7 @@ impl
                         root_delay, root_disp, precision, tx_latency, rate_limit, kod_enable,
                         hash_key, leak, tie(U::<128>::from(0u8)), tie(U::<12>::from(0u8)),
                     ),
-                    (reply_meta, w_tx),
+                    (reply_meta, w_tx, compare),
                 ),
                 self.unpack.run(w_rx, reply),
             ),
@@ -256,6 +259,7 @@ impl Unit<
     async fn run(&mut self, (h0, p0, h1, p1, h2, p2, h3, p3):
         (Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>, Rx<EthHdr>, Rx<FrameByte>),
         (header, bytes): (Tx<EthHdr>, Tx<FrameByte>)) {
+        let (arp, _arp) = signal::<Bit, DefaultClock>();
         let (w0t, w0r) = chan::<FrameWord32, DefaultClock>();
         let (w1t, w1r) = chan::<FrameWord32, DefaultClock>();
         let (w2t, w2r) = chan::<FrameWord32, DefaultClock>();
@@ -263,7 +267,7 @@ impl Unit<
         let (ot, or) = chan::<FrameWord32, DefaultClock>();
         join2(join2(self.p0.run(p0, w0t), self.p1.run(p1, w1t)),
             join2(join2(self.p2.run(p2, w2t), self.p3.run(p3, w3t)),
-                join2(self.native.run((h0, w0r, h1, w1r, h2, w2r, h3, w3r), (header, ot)), self.unpack.run(or, bytes))))
+                join2(self.native.run((h0, w0r, h1, w1r, h2, w2r, h3, w3r, tie(Bit::Zero)), (header, ot, arp)), self.unpack.run(or, bytes))))
             .await;
     }
 }

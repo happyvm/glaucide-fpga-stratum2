@@ -27,6 +27,7 @@ impl Unit<Rx<IpMeta>, Tx<Meta>> for Meta4 {
                     len: m.len,
                     eth_src: m.eth_src,
                     rx_ts: m.rx_ts,
+                    rx_epoch: m.rx_epoch,
                 });
             }
         }
@@ -52,6 +53,7 @@ impl Unit<Rx<Ip6Meta>, Tx<Meta>> for Meta6 {
                     len: m.len,
                     eth_src: m.eth_src,
                     rx_ts: m.rx_ts,
+                    rx_epoch: m.rx_epoch,
                 });
             }
         }

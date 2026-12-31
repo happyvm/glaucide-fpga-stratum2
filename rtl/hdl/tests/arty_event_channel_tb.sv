@@ -55,13 +55,13 @@ module event_channel_case #(parameter W = 1)(output reg done = 0);
 endmodule
 
 module arty_event_channel_tb;
-  wire d1, d140, d438;
+  wire d1, d140, d453;
   event_channel_case #(.W(1)) a(d1);
   event_channel_case #(.W(140)) b(d140);
-  event_channel_case #(.W(438)) c(d438);
+  event_channel_case #(.W(453)) c(d453);
   initial begin
-    wait(d1 && d140 && d438);
-    $display("PASS: one-entry event channels, widths 1, 140, 438");
+    wait(d1 && d140 && d453);
+    $display("PASS: one-entry event channels, widths 1, 140, 453");
     $finish;
   end
 endmodule

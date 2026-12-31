@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Word-wide ARP with the same solicited-only cache and resolution policy as `arp`.
-use super::arp::{ArpEntry, ArpTiming, Board};
+//! Word-wide ARP with solicited-only learning. An entry expires on
+//! the 128th one-second network tick after commit. Its address remains
+//! allocated for in-place renewal but it cannot suppress a new request.
+use super::arp::{cache_age, ArpEntry, ArpTiming, Board};
 use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use super::eth_rx::EthMeta;
 use super::eth_tx::EthHdr;
@@ -47,6 +49,13 @@ pub struct ArpWord32With<T: ArpTiming> {
     /// The frame in progress is a request (else a reply).
     pub tx_req: Reg<Bit>,
     // Cache.
+    // Independent of the disciplined clock. An NTP step cannot make a
+    // stale mapping young again. The divider phase survives a cache flush.
+    pub age_div: Reg<U<27>>,
+    pub age0: Reg<U<8>>,
+    pub age1: Reg<U<8>>,
+    pub age2: Reg<U<8>>,
+    pub age3: Reg<U<8>>,
     pub v0: Reg<Bit>,
     pub v1: Reg<Bit>,
     pub v2: Reg<Bit>,
@@ -137,6 +146,12 @@ impl<T: ArpTiming>
             let v1 = self.v1.get();
             let v2 = self.v2.get();
             let v3 = self.v3.get();
+            let age_div = self.age_div.get();
+            let age_tick = Bit::from(age_div == T::AGE_CYCLES - 1);
+            let fresh0 = v0 & !self.age0.get().bit(7);
+            let fresh1 = v1 & !self.age1.get().bit(7);
+            let fresh2 = v2 & !self.age2.get().bit(7);
+            let fresh3 = v3 & !self.age3.get().bit(7);
             let ip0 = self.ip0.get();
             let ip1 = self.ip1.get();
             let ip2 = self.ip2.get();
@@ -224,10 +239,10 @@ impl<T: ArpTiming>
             let lip = lookup.head();
             let lk_take = lk_v & lookup_rsp.ready() & !commit;
             let _ = lookup.recv_if(lk_take);
-            let k0 = v0 & Bit::from(ip0 == lip);
-            let k1 = v1 & Bit::from(ip1 == lip);
-            let k2 = v2 & Bit::from(ip2 == lip);
-            let k3 = v3 & Bit::from(ip3 == lip);
+            let k0 = fresh0 & Bit::from(ip0 == lip);
+            let k1 = fresh1 & Bit::from(ip1 == lip);
+            let k2 = fresh2 & Bit::from(ip2 == lip);
+            let k3 = fresh3 & Bit::from(ip3 == lip);
             let lfound = k0 | k1 | k2 | k3;
             let lmac = mux(
                 k0,
@@ -244,10 +259,10 @@ impl<T: ArpTiming>
             // ---------------------------------------------------- resolve
             let rs_v = Bit::from(resolve.peek().is_some());
             let rip = resolve.head();
-            let r0 = v0 & Bit::from(ip0 == rip);
-            let r1 = v1 & Bit::from(ip1 == rip);
-            let r2 = v2 & Bit::from(ip2 == rip);
-            let r3 = v3 & Bit::from(ip3 == rip);
+            let r0 = fresh0 & Bit::from(ip0 == rip);
+            let r1 = fresh1 & Bit::from(ip1 == rip);
+            let r2 = fresh2 & Bit::from(ip2 == rip);
+            let r3 = fresh3 & Bit::from(ip3 == rip);
             let rs_hit = r0 | r1 | r2 | r3;
             let inflight = Bit::from(tx_st == 1) & tx_req;
             let same = wait & Bit::from(rip == req_ip);
@@ -514,6 +529,15 @@ impl<T: ArpTiming>
                 dec_rep & !learn,
                 "a request for us is answered but its sender is not learned"
             );
+            check!(
+                Bit::from(age_div < T::AGE_CYCLES),
+                "the network clock divider stays below its one-second period"
+            );
+            check!(
+                Bit::from(self.age0.get() <= 128u8) & Bit::from(self.age1.get() <= 128u8)
+                    & Bit::from(self.age2.get() <= 128u8) & Bit::from(self.age3.get() <= 128u8),
+                "neighbor age saturates instead of wrapping"
+            );
             cover!(lk_take & lfound, "a lookup hits");
             cover!(lk_take & !lfound, "a lookup misses");
             cover!(
@@ -573,6 +597,11 @@ impl<T: ArpTiming>
                 // command on another 80-bit register enable tree.
                 learn_ip: spa,
                 learn_mac: sha,
+                age_div: mux(age_tick, U::<27>::from(0u8), age_div + U::<27>::from(1u8)),
+                age0: cache_age(self.age0.get(), age_tick, fl | w0),
+                age1: cache_age(self.age1.get(), age_tick, fl | w1),
+                age2: cache_age(self.age2.get(), age_tick, fl | w2),
+                age3: cache_age(self.age3.get(), age_tick, fl | w3),
                 w0 ? { v0: Bit::One, ip0: write_ip, mac0: write_mac },
                 w1 ? { v1: Bit::One, ip1: write_ip, mac1: write_mac },
                 w2 ? { v2: Bit::One, ip2: write_ip, mac2: write_mac },

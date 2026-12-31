@@ -1,0 +1,5 @@
+suite,packets,samples,max_err_ns,latency_changed,min_delta_ns,max_delta_ns,poll_changed,min_poll_ns,max_poll_ns
+mix,95,72,25.146,0,0,0,,,
+up,26,26,25.146,0,0,0,0,0,0
+edge,4,4,16.298,0,0,0,0,0,0
+shift,2,2,25.844,0,0,0,0,0,0

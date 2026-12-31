@@ -1,0 +1,5 @@
+network_observation,cases,scenarios,epoch_minus_commit_min_ns,epoch_minus_commit_max_ns,epoch_minus_preamble_min_ns,epoch_minus_preamble_max_ns,epoch_minus_sfd_min_ns,epoch_minus_sfd_max_ns
+before_commit,24,lag saved tail,-3420,-280,-7853,-533,-8453,-1133
+queued_before_preamble,8,load,16580,19280,-92293,-86653,-92893,-87253
+during_preamble,8,queued,320,340,67,67,-533,-533
+after_sfd,8,before,960,980,707,707,107,107

@@ -9,7 +9,7 @@
 mod cosim;
 use crate::cosim::Running;
 use ntp_fpga::clock_filter::{ClockFilter, MAXDISP, MAX_EVENT_CYCLES};
-use ntp_fpga::ntp_types::{PeerStat, Sample};
+use ntp_fpga::ntp_types::{PeerStat, PollMiss, Sample};
 use txhdl::comp::{chan, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
@@ -22,7 +22,7 @@ mod rfc_filter_matrix;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Smp {
-    epoch: bool,
+    epoch: u16,
     peer: u8,
     offset: u64,
     delay: u64,
@@ -38,7 +38,7 @@ struct Smp {
 impl Smp {
     fn new(peer: u8, offset: i64, delay: u64, disp: u64, t4: u64) -> Smp {
         Smp {
-            epoch: false,
+            epoch: 0,
             peer,
             offset: offset as u64,
             delay,
@@ -53,7 +53,7 @@ impl Smp {
     }
     fn to_sample(&self) -> Sample {
         Sample {
-            epoch: Bit::from_bool(self.epoch),
+            epoch: U::from(self.epoch),
             peer: U::<2>::from(self.peer),
             offset: U::<64>::from(self.offset),
             delay: U::<64>::from(self.delay),
@@ -135,7 +135,7 @@ fn parse_vectors() -> Vec<(Ev, Stat)> {
         let b: Vec<u64> = b.split_whitespace().map(num).collect();
         let ev = match a[0] {
             "sample" => Ev::S(Smp {
-                epoch: false,
+                epoch: 0,
                 peer: num(a[1]) as u8,
                 offset: num(a[2]),
                 delay: num(a[3]),
@@ -175,7 +175,7 @@ fn parse_vectors() -> Vec<(Ev, Stat)> {
 #[derive(Debug)]
 struct Result {
     stat: Stat,
-    epoch: bool,
+    epoch: u16,
     /// Cycle `send` was called / cycle `recv` returned the PeerStat.
     sent: usize,
     got: usize,
@@ -195,10 +195,20 @@ fn run_with_reset(
     evs: &[Ev],
     seq: bool,
     take: impl Fn(usize) -> bool,
+    reset_before: Option<usize>,
+) -> Vec<Result> {
+    run_events(evs, seq, take, reset_before, &[])
+}
+
+fn run_events(
+    evs: &[Ev],
+    seq: bool,
+    take: impl Fn(usize) -> bool,
     mut reset_before: Option<usize>,
+    withdrawals: &[usize],
 ) -> Vec<Result> {
     let (st_t, st_r) = chan::<Sample, DefaultClock>();
-    let (mi_t, mi_r) = chan::<U<2>, DefaultClock>();
+    let (mi_t, mi_r) = chan::<PollMiss, DefaultClock>();
     let (ou_t, ou_r) = chan::<PeerStat, DefaultClock>();
     let mut dut = ClockFilter::default();
     let local_ids = tie(U::new(0x9e6f8000_76474715_c000020a));
@@ -207,6 +217,7 @@ fn run_with_reset(
     let mut out: Vec<Result> = vec![];
     let mut sent_at: Vec<usize> = vec![];
     let mut next = 0usize;
+    let mut epoch = 0u16;
     let mut t = 0usize;
     while out.len() < evs.len() {
         assert!(
@@ -222,6 +233,7 @@ fn run_with_reset(
                 sim.cycle();
                 txhdl::comp::set_reset(false);
                 reset_before = None;
+                epoch = 0;
                 t += 1;
             }
             let kind_ok = next == 0
@@ -231,6 +243,7 @@ fn run_with_reset(
                 match &evs[next] {
                     Ev::S(s) => {
                         if st_t.ready().to_bool() {
+                            epoch = s.epoch;
                             st_t.send(s.to_sample());
                             sent_at.push(t);
                             next += 1;
@@ -238,7 +251,11 @@ fn run_with_reset(
                     }
                     Ev::M(p) => {
                         if mi_t.ready().to_bool() {
-                            mi_t.send(U::<2>::from(*p));
+                            mi_t.send(PollMiss {
+                                demobilize: Bit::from_bool(withdrawals.contains(&next)),
+                                epoch: U::from(epoch),
+                                peer: U::from(*p),
+                            });
                             sent_at.push(t);
                             next += 1;
                         }
@@ -251,7 +268,7 @@ fn run_with_reset(
                 let k = out.len();
                 out.push(Result {
                     stat: stat_of(&p),
-                    epoch: p.epoch.to_bool(),
+                    epoch: p.epoch.raw() as u16,
                     sent: sent_at[k],
                     got: t,
                 });
@@ -371,9 +388,7 @@ fn warm_reset_forgets_every_peer_even_when_the_clock_epoch_repeats() {
     // invalidation the old estimate can win over every fresh measurement.
     for i in 0..8 {
         for p in 0..4 {
-            let mut s = Smp::new(p, -1234, MS, 500, T0 + (100 + i) * SEC);
-            s.epoch = p == 3;
-            evs.push(Ev::S(s));
+            evs.push(Ev::S(Smp::new(p, -1234, MS, 500, T0 + (100 + i) * SEC)));
         }
     }
     let reset = evs.len();
@@ -651,6 +666,74 @@ fn rfc5905_s11_2_1_circular_sample_cannot_survive_a_refid_change() {
 }
 
 #[test]
+fn refid_cycle_purges_all_dependent_minima_even_if_only_the_parent_changes() {
+    let ids = [0xc000_0263, 0xb70a_6091, 0xc633_6404, 0xcb00_7107];
+    for sign in [-1, 1] {
+        let sample = |peer: u8, parent: usize, round: u64, old: bool| {
+            let delay = if old { MS } else { 80 * MS };
+            let offset = if old { sign * SEC as i64 } else { 0 };
+            let mut s = Smp::new(peer, offset, delay, 256, T0 + round * SEC);
+            s.ref_id = ids[parent];
+            s.leap = u8::from(old);
+            Ev::S(s)
+        };
+        // Initially a valid chain rooted at a primary. The previous
+        // best sample at every slot is faster than all recovery inputs.
+        let root = |round: u64| {
+            let mut s = Smp::new(0, 0, 80 * MS, 256, T0 + round * SEC);
+            s.ref_id = ids[1];
+            s.stratum = 1;
+            Ev::S(s)
+        };
+        let mut events = vec![root(0), sample(1, 0, 1, true), sample(2, 1, 2, true), sample(3, 2, 3, true)];
+        events.push(sample(0, 1, 4, true)); // 0 <-> 1, 2 -> 1, 3 -> 2
+        events.push(root(5));
+        events.extend([Ev::M(1), Ev::M(2), Ev::M(3)]);
+        for i in 1..4 {
+            events.push(sample(i, usize::from(i - 1), 8 + u64::from(i), false));
+        }
+        let got = run(&events, false, |t| t % 257 == 0);
+        for entry in &got[6..9] {
+            let p = &entry.stat;
+            assert!(!p.valid);
+            assert_eq!((p.reach, p.t4, p.offset, p.ref_id), (0, 0, 0, 0));
+        }
+        for i in [5, 9, 10, 11] {
+            let p = &got[i].stat;
+            assert!(p.valid);
+            assert_eq!((p.t4, p.offset, p.delay, p.leap, p.reach), (T0 + i as u64 * SEC, 0, 80 * MS, 0, 1));
+        }
+    }
+}
+
+#[test]
+fn refid_missing_parent_blocks_descendants_but_preserves_unrelated_windows() {
+    let mut parent = Smp::new(0, 0, MS, 256, T0);
+    let mut child = Smp::new(1, 100, MS, 256, T0 + SEC);
+    child.ref_id = 0xc000_0263;
+    let mut sibling = Smp::new(2, 42, MS, 256, T0);
+    let mut events = vec![Ev::S(parent.clone()), Ev::S(child.clone()), Ev::S(sibling.clone())];
+    events.extend((0..8).map(|_| Ev::M(0)));
+    child.t4 += 8 * SEC;
+    events.push(Ev::S(child.clone())); // An observation while its parent is absent.
+    parent.t4 += 10 * SEC;
+    events.push(Ev::S(parent));
+    child.t4 += 2 * SEC;
+    child.offset = 0;
+    child.delay = 80 * MS;
+    events.push(Ev::S(child.clone()));
+    sibling.t4 += 12 * SEC;
+    sibling.offset = 0;
+    sibling.delay = 80 * MS;
+    events.push(Ev::S(sibling));
+    let got = run(&events, false, |t| t % 41 == 0);
+    let fresh = &got[13].stat;
+    assert_eq!((fresh.reach, fresh.t4, fresh.delay, fresh.offset), (1, child.t4, child.delay, 0));
+    let stable = &got[14].stat;
+    assert_eq!((stable.reach, stable.t4, stable.delay, stable.offset), (3, T0, MS, 42));
+}
+
+#[test]
 fn rfc5905_s7_3_address_comparison_preserves_all_refid_bits_and_primary_codes() {
     for id in [0xc000_020au32, 0x7647_4715, 0x9e6f_8000, 0xc000_0263] {
         let mut sample = Smp::new(0, 0, MS, 256, T0);
@@ -726,6 +809,7 @@ fn rfc5905_s10_best_sample_expires_at_exact_dispersion_limit_across_the_era() {
                     Stat {
                         reach: 3,
                         disp: ((MAXDISP - 1) >> 1) + tail(2),
+                        jitter: 8 * MS,
                         ..actual[0].stat.clone()
                     }
                 );
@@ -771,7 +855,7 @@ fn cold_step_releases_the_old_filter_epoch() {
                 (after + 64 * (i - 8), 0)
             };
             let mut sample = Smp::new(0, offset, (80 - i) * MS, 0, seconds * SEC);
-            sample.epoch = i >= 8;
+            sample.epoch = u16::from(i >= 8);
             Ev::S(sample)
         })
         .collect();
@@ -782,6 +866,92 @@ fn cold_step_releases_the_old_filter_epoch() {
     let last = &reports[19].stat;
     assert_eq!(last.t4, (after + 64 * 11) * SEC);
     assert_eq!(last.offset, 0);
+}
+
+#[test]
+fn generation_misses_follow_the_latest_sample_and_cannot_revive_silent_peers() {
+    let mut evs = Vec::new();
+    // Peer 3 stops replying and peer 2 never replied. Neither may send
+    // the selection back to a generation predating the newest sample.
+    let mut previous = Smp::new(3, -1200, MS, 0, T0 + 100 * SEC);
+    previous.epoch = 1;
+    evs.push(Ev::S(previous));
+    let generations = [1, 3, 7, 0x4007, 0x7fff];
+    for (n, epoch) in generations.into_iter().enumerate() {
+        let mut sample = Smp::new(0, n as i64, (10 + n as u64) * MS, 0, T0 - n as u64 * SEC);
+        sample.epoch = epoch;
+        evs.extend([Ev::S(sample), Ev::M(2), Ev::M(3), Ev::M(0)]);
+    }
+    let got = run(&evs, false, |t| t % 61 == 0);
+    assert_eq!(got.len(), 1 + 4 * generations.len());
+    assert!(got[0].stat.valid);
+    for (n, group) in got[1..].chunks(4).enumerate() {
+        assert!(group.iter().all(|r| r.epoch == generations[n]));
+        assert_eq!((group[0].stat.reach, group[0].stat.offset), (1, n as u64));
+        assert!(!group[1].stat.valid && group[1].stat.reach == 0);
+        if n == 0 {
+            assert!(group[2].stat.valid && group[2].stat.reach == 2);
+        } else {
+            let silent = &group[2].stat;
+            assert!(!silent.valid);
+            assert_eq!((silent.reach, silent.t4, silent.ref_id, silent.offset), (0, 0, 0, 0));
+        }
+        assert!(group[3].stat.valid && group[3].stat.reach == 2);
+        assert_eq!(group[3].stat.t4, T0 - n as u64 * SEC);
+    }
+}
+
+#[test]
+fn generation_regressive_sample_is_drained_without_touching_the_window() {
+    let (tx, samples) = chan::<Sample, DefaultClock>();
+    let (_miss, misses) = chan::<PollMiss, DefaultClock>();
+    let (stats, rx) = chan::<PeerStat, DefaultClock>();
+    let mut dut = ClockFilter::default();
+    let inputs = (samples, misses, tie(U::<96>::new(0)), tie(U::<128>::new(0)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, inputs, stats));
+    let mut sent = 0;
+    let mut got = Vec::new();
+    // The delayed sample from generation 1 has a much better delay.
+    let epochs = [5, 1, 5];
+    for t in 0..4_000 {
+        if sent < epochs.len() && tx.ready().to_bool() {
+            let delay = if sent == 1 { MS } else { 20 * MS };
+            let mut sample = Smp::new(0, sent as i64, delay, 0, T0 + sent as u64 * SEC);
+            sample.epoch = epochs[sent];
+            tx.send(sample.to_sample());
+            sent += 1;
+        }
+        if t > 900 && t % 83 == 0 {
+            if let Some(p) = rx.recv() {
+                got.push((p.epoch.raw(), p.reach.raw(), p.offset.raw()));
+            }
+        }
+        sim.cycle();
+    }
+    assert_eq!(sent, epochs.len());
+    assert_eq!(got, [(5, 1, 0), (5, 3, 2)]);
+}
+
+#[test]
+fn generation_exhaustion_empties_filter_histories_until_reset() {
+    let mut sample = Smp::new(0, 11, MS, 0, T0);
+    sample.epoch = 0x7fff;
+    let mut events = vec![Ev::S(sample.clone())];
+    for epoch in [0x8000, 0x8000, 0xffff] {
+        sample.epoch = epoch;
+        events.push(Ev::S(sample.clone()));
+    }
+    let reset = events.len();
+    sample.epoch = 0;
+    events.push(Ev::S(sample));
+    let results = run_with_reset(&events, true, |_| true, Some(reset));
+    assert!(results[0].stat.valid);
+    for r in &results[1..reset] {
+        assert_ne!(r.epoch & 0x8000, 0);
+        assert!(!r.stat.valid && r.stat.reach == 0);
+    }
+    assert_eq!(results[reset].epoch, 0);
+    assert_eq!(results[reset].stat, results[0].stat);
 }
 
 #[test]
@@ -797,7 +967,7 @@ fn every_peer_discards_its_pre_step_window_under_backpressure() {
     for i in 0..3 {
         for peer in [3, 0, 2, 1] {
             let mut s = Smp::new(peer, 500 + i as i64, (30 - i) * MS, MS, T0 - (8 - i) * SEC);
-            s.epoch = true;
+            s.epoch = 1;
             s.stratum = peer + 1;
             s.ref_id = 0x1234_5670 + u32::from(peer);
             s.leap = peer % 3;
@@ -809,15 +979,38 @@ fn every_peer_discards_its_pre_step_window_under_backpressure() {
     let start = history.len();
     history.extend(fresh);
     let actual = run(&history, false, |t| t % 257 >= 241);
-    assert!(actual[..start].iter().all(|r| !r.epoch));
+    assert!(actual[..start].iter().all(|r| r.epoch == 0));
     for (i, (a, e)) in actual[start..].iter().zip(&expected).enumerate() {
-        assert!(a.epoch, "stale epoch on post-step event {i}");
+        assert_eq!(a.epoch, 1, "stale epoch on post-step event {i}");
         assert_eq!(a.stat, e.stat, "post-step event {i}");
         if i < 4 {
             assert_eq!(a.stat.reach, 1);
             assert_eq!(a.stat.delay, 30 * MS);
         }
     }
+}
+
+#[test]
+fn retained_best_refreshes_jitter_without_advancing_t4() {
+    // All four samples are in the live window. The oldest wins on delay.
+    // The three later offsets differ from it by precisely 1 second.
+    let events: Vec<_> = (0..4)
+        .map(|i| {
+            Ev::S(Smp::new(
+                0,
+                if i == 0 { 0 } else { SEC as i64 },
+                (i + 1) * MS,
+                256,
+                T0 + i * 16 * SEC,
+            ))
+        })
+        .collect();
+    let reports = run(&events, false, |_| true);
+    let s = &reports[3].stat;
+    assert_eq!((s.reach, s.t4, s.offset), (15, T0, 0));
+    assert!(s.disp < 3 * SEC / 2);
+    assert!(s.disp + SEC > 3 * SEC / 2);
+    assert_eq!(s.jitter, SEC, "RMS over all usable stages: {s:?}");
 }
 
 #[test]
@@ -903,4 +1096,158 @@ fn worst_case_cycles_are_within_the_bound() {
 fn lowers_to_verilog() {
     let v = crate::cosim::generated("clock_filter", ClockFilter::verilog("clock_filter"));
     assert!(v.contains("module clock_filter"));
+}
+
+#[test]
+fn retained_best_refresh_is_bounded_and_never_replaces_the_accepted_point() {
+    // All eight stages remain usable. The oldest wins while the window fills.
+    let first = Smp::new(0, 0, MS, 0, u64::MAX - SEC);
+    let mut events = vec![Ev::S(first.clone())];
+    for i in 1..8u64 {
+        events.push(Ev::S(Smp::new(0, i as i64 * MS as i64, (i + 1) * MS, 0,
+                                    first.t4.wrapping_add(i * SEC))));
+    }
+    // A lower delay at the very same T4 is a different observation.
+    // Reuse the accepted uncertainty, never the transient window result.
+    let mut collision = first.clone();
+    collision.delay -= 1;
+    events.push(Ev::S(collision));
+    for stalls in [false, true] {
+        let out = run(&events, true, |cycle| !stalls || cycle % 79 == 0);
+        for (i, event) in out.iter().enumerate().take(8).skip(1) {
+            let s = &event.stat;
+            assert_eq!((s.offset, s.delay, s.t4), (0, MS, first.t4));
+            let sum: u128 = (1..=i as u128).map(|k| (k * MS as u128).pow(2)).sum();
+            assert_eq!(s.jitter as u128, isqrt(sum / i as u128));
+            if !stalls {
+                assert!((event.got - event.sent) as u64 <= MAX_EVENT_CYCLES);
+            }
+        }
+        assert_eq!(out[8].stat, Stat { reach: 255, ..out[0].stat.clone() });
+    }
+}
+
+#[test]
+fn withdrawal_clears_the_entire_window_and_preserves_an_independent_peer() {
+    for peer in 0..4u8 {
+        let other = peer ^ 1;
+        let mut events = (0..8)
+            .map(|n| Ev::S(Smp::new(peer, -900, MS, 256, T0 + n * SEC)))
+            .collect::<Vec<_>>();
+        events.push(Ev::S(Smp::new(other, 50, 2 * MS, 0, T0 + 8 * SEC)));
+        events.extend([Ev::M(peer), Ev::M(peer), Ev::M(other)]);
+        // A slower sample with a numerically earlier timestamp is the first
+        // observation of a new association. Nothing from the old one may win.
+        let fresh = Smp::new(peer, 123, 80 * MS, 512, T0);
+        events.push(Ev::S(fresh.clone()));
+        let reports = run_events(&events, false, |t| t % 257 == 0, None, &[9]);
+        assert_eq!(reports[7].stat.reach, 255);
+        for report in &reports[9..=10] {
+            let s = &report.stat;
+            assert!(!s.valid);
+            assert_eq!((s.peer, s.reach, s.t4, s.offset, s.delay, s.disp, s.jitter),
+                       (peer, 0, 0, 0, 0, 0, 0));
+            assert_eq!((s.stratum, s.leap, s.ref_id, s.rd, s.rdisp), (0, 0, 0, 0, 0));
+        }
+        assert_eq!(reports[11].stat, Stat { reach: 2, ..reports[8].stat.clone() });
+        assert_eq!(reports[12].stat, run(&[Ev::S(fresh)], true, |_| true)[0].stat);
+    }
+}
+
+#[test]
+fn queued_withdrawal_respects_sample_priority_and_clock_generation() {
+    for epoch in [1u16, 0x4001, 0x7fff, 0x8000, 0xffff] {
+        let (send, samples) = chan::<Sample, DefaultClock>();
+        let (notify, misses) = chan::<PollMiss, DefaultClock>();
+        let (stats, rx) = chan::<PeerStat, DefaultClock>();
+        let mut dut = ClockFilter::default();
+        let inputs = (samples, misses, tie(U::<96>::new(0)), tie(U::<128>::new(0)));
+        let mut sim = Running::new(crate::cosim::replay_run!(dut, inputs, stats));
+        let mut fresh = Smp::new(1, 1200, MS, 0, T0);
+        fresh.epoch = epoch;
+        // The first stale withdrawal would be current before the sample
+        // advances epoch 0 to 1. Only the last withdrawal can take effect.
+        let losses = [
+            (epoch - 1, true),
+            (epoch.wrapping_add(1), true),
+            (epoch ^ 0x8000, true),
+            (epoch, false),
+            (epoch, true),
+        ];
+        let mut sent = 0;
+        let mut reports = Vec::new();
+        send.send(fresh.to_sample());
+        for t in 0..3_000 {
+            if sent < losses.len() && notify.ready().to_bool() {
+                let (tag, withdraw) = losses[sent];
+                notify.send(PollMiss {
+                    demobilize: Bit::from_bool(withdraw),
+                    epoch: U::from(tag),
+                    peer: U::from(1u8),
+                });
+                sent += 1;
+            }
+            if t % 127 == 0 {
+                if let Some(p) = rx.recv() {
+                    assert_eq!((p.epoch.raw(), p.peer.raw()), (epoch as u128, 1));
+                    reports.push((p.reach.raw(), p.valid.to_bool(), p.t4.raw()));
+                }
+            }
+            sim.cycle();
+        }
+        assert_eq!(sent, losses.len());
+        assert!(notify.ready().to_bool());
+        if epoch < 0x8000 {
+            assert_eq!(reports, [(1, true, T0 as u128), (2, true, T0 as u128), (0, false, 0)]);
+        } else {
+            assert_eq!(reports, [(0, false, 0)]);
+        }
+    }
+}
+
+#[test]
+fn queued_misses_cannot_age_a_different_generation() {
+    for epoch in [3u16, 0x4003, 0x7fff, 0x8000, 0xffff] {
+        let (send, samples) = chan::<Sample, DefaultClock>();
+        let (notify, misses) = chan::<PollMiss, DefaultClock>();
+        let (stats, rx) = chan::<PeerStat, DefaultClock>();
+        let mut dut = ClockFilter::default();
+        let inputs = (samples, misses, tie(U::<96>::new(0)), tie(U::<128>::new(0)));
+        let mut sim = Running::new(crate::cosim::replay_run!(dut, inputs, stats));
+        let mut sample = Smp::new(1, 1200, MS, 0, T0);
+        sample.epoch = epoch;
+        let mut tags = vec![epoch - 2, epoch.wrapping_add(2), epoch ^ 0x8000];
+        tags.extend([epoch; 8]);
+        let mut sent = 0;
+        let mut reports = Vec::new();
+        // Both channels become visible together. The first loss waits
+        // behind the new sample even though it predates the clock step.
+        send.send(sample.to_sample());
+        for t in 0..6_000 {
+            if sent < tags.len() && notify.ready().to_bool() {
+                notify.send(PollMiss {
+                    demobilize: Bit::Zero,
+                    epoch: U::from(tags[sent]),
+                    peer: U::from(1u8),
+                });
+                sent += 1;
+            }
+            if t % 43 == 0 {
+                if let Some(p) = rx.recv() {
+                    assert_eq!((p.epoch.raw(), p.peer.raw()), (epoch as u128, 1));
+                    reports.push((p.reach.raw(), p.valid.to_bool()));
+                }
+            }
+            sim.cycle();
+        }
+        assert_eq!(sent, tags.len());
+        assert!(notify.ready().to_bool());
+        if epoch < 0x8000 {
+            let mut expected = (0..8).map(|i| (1u128 << i, true)).collect::<Vec<_>>();
+            expected.push((0, false));
+            assert_eq!(reports, expected);
+        } else {
+            assert_eq!(reports, [(0, false)]);
+        }
+    }
 }

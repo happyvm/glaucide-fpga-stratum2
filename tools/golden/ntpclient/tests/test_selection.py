@@ -67,6 +67,63 @@ class IntersectTest(unittest.TestCase):
 
 
 class BehaviourTest(unittest.TestCase):
+    def test_loops_and_all_dependents_are_excluded_before_majority(self):
+        ids = (0xc0000263, 0xb70a6091, 0xc6336404, 0xcb007107)
+        for size in (2, 3, 4):
+            m = Selection(4, peer_ids=ids)
+            rows = [st(i, stratum=2, ref_id=ids[(i + 1) % size if i < size else i - 1])
+                    for i in range(4)]
+            for i in (3, 2, 1, 0):
+                self.assertFalse(m.process(rows[i], T0).valid)
+                self.assertFalse(any(m.info["el"]))
+            # A primary can use the same bytes. Only fresh dependents
+            # supplied in parent-first order can restore the majority.
+            self.assertFalse(m.process(st(0, stratum=1, ref_id=ids[1]), T0).valid)
+            self.assertEqual(m.info["el"], [True, False, False, False])
+            order = list(range(size - 1, 0, -1)) + list(range(size, 4))
+            for n, i in enumerate(order, 2):
+                fresh = st(i, stratum=2, ref_id=rows[i].ref_id, t4=T0 + 1)
+                self.assertEqual(m.process(fresh, T0 + 1).valid, n >= 3)
+            # The same cycle must also be rejected after lock.
+            self.assertFalse(m.process(rows[0], T0 + 2).valid)
+            self.assertFalse(any(m.info["el"]))
+            self.assertEqual(m.peers, [None] * 4)
+            self.assertTrue(m.process(st(0), T0 + 3).valid)
+            self.assertEqual(m.info["survivors"], [0])
+
+    def test_identity_zero_and_disabled_aliases_do_not_require_a_sentinel(self):
+        m = Selection(2, peer_ids=(0, 0xb70a6091, 0, 0))
+        m.process(st(1, stratum=2, ref_id=0), T0)
+        self.assertFalse(m.info["el"][1])
+        self.assertFalse(m.process(st(0, stratum=1), T0).valid)
+        self.assertTrue(m.process(st(1, stratum=2, ref_id=0, t4=T0 + 1), T0 + 1).valid)
+        m = Selection(2, peer_ids=(1, 2, 1, 1))
+        m.process(st(1, stratum=2, ref_id=0), T0)
+        self.assertTrue(m.process(st(0, stratum=2, ref_id=0), T0).valid)
+
+    def test_cycle_via_one_alias_blocks_every_dependent_despite_a_healthy_alias(self):
+        m = Selection(4, peer_ids=(0, 20, 0, 40))
+        m.process(st(0), T0)
+        m.process(st(1, stratum=2, ref_id=0), T0)
+        self.assertTrue(m.process(st(3, stratum=2, ref_id=20), T0).valid)
+        # An excessive distance prevents peer 2 from voting, yet it is
+        # still present when checking the two possible parents of 1.
+        out = m.process(st(2, stratum=2, ref_id=20, disp=2 * S), T0)
+        self.assertEqual((out.valid, out.peer), (1, 0))
+        self.assertEqual(m.info["el"], [True, False, False, False])
+        self.assertEqual(m.peers[1:], [None] * 3)
+
+    def test_missing_parent_flushes_the_whole_path(self):
+        for invalid in ({"leap": 3}, {"valid": 0}, {"reach": 0}, {"stratum": 16}):
+            m = Selection(4, peer_ids=(10, 20, 30, 40))
+            m.process(st(0, disp=2 * S), T0)
+            for i in (1, 2, 3):
+                m.process(st(i, stratum=2, ref_id=10 * i), T0)
+            self.assertEqual(m.info["survivors"], [1, 2, 3])
+            self.assertFalse(m.process(st(0, **invalid), T0).valid)
+            self.assertTrue(m.process(st(0), T0 + 1).valid)
+            self.assertEqual(m.info["survivors"], [0])
+
     def test_current_reference_is_not_a_second_independent_clock(self):
         sel = Selection(peer_ids=(0xc0000263, 0xb70a6091, 2, 3))
         sel.process(st(0), T0)

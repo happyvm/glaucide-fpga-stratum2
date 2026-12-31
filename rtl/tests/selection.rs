@@ -15,7 +15,7 @@ mod rfc_selection;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 struct Stat {
-    epoch: bool,
+    epoch: u16,
     peer: u64,
     valid: u64,
     offset: u64,
@@ -87,7 +87,7 @@ fn load() -> Vec<Scenario> {
             }),
             "stat" => {
                 let s = Stat {
-                    epoch: false,
+                    epoch: 0,
                     peer: v[1],
                     valid: v[2],
                     offset: v[3],
@@ -134,7 +134,7 @@ fn load() -> Vec<Scenario> {
 
 fn to_hw(s: &Stat) -> PeerStat {
     PeerStat {
-        epoch: Bit::from_bool(s.epoch),
+        epoch: U::from(s.epoch),
         peer: U::<2>::from(s.peer),
         valid: Bit::from_bool(s.valid != 0),
         offset: U::<64>::from(s.offset),
@@ -224,7 +224,7 @@ fn drive(
         if take(t) {
             if let Some(s) = sel_rx.recv() {
                 let i = out.len();
-                assert_eq!(s.epoch.to_bool(), events[i].1.epoch, "selection {i}");
+                assert_eq!(s.epoch.raw() as u16, events[i].1.epoch, "selection {i}");
                 out.push(Got {
                     sel: from_hw(&s),
                     sent: sent_at[i],
@@ -540,7 +540,8 @@ fn four_sources_isolate_a_transient_1739_ms_error_in_any_arrival_order() {
 fn each_clock_step_requires_a_fresh_majority_even_under_output_stalls() {
     const NOW: u64 = 200 << 32;
     let mut events = Vec::new();
-    for (era, epoch) in [false, true, false].into_iter().enumerate() {
+    // Include two and four missed steps and a change of bit 14 alone.
+    for (era, epoch) in [0, 1, 2, 4, 8, 0x4008, 0x7fff].into_iter().enumerate() {
         for peer in [3, 0, 2, 1] {
             events.push((NOW, Stat {
                 epoch,
@@ -564,6 +565,70 @@ fn each_clock_step_requires_a_fresh_majority_even_under_output_stalls() {
             assert_eq!(event.sel.ref_id, 0x1000 * (i as u64 / 4 + 1) + event.sel.peer);
         }
     }
+}
+
+#[test]
+fn generation_selection_ignores_regressions_and_recovers_from_exhaustion_on_reset() {
+    const NOW: u64 = 200 << 32;
+    let (tx, stats) = chan::<PeerStat, DefaultClock>();
+    let (selected, rx) = chan::<Selected, DefaultClock>();
+    let mut dut = Selection::default();
+    let inputs = (stats, tie(U::<64>::from(NOW)), tie(U::<3>::from(4u8)), peer_ids());
+    let mut sim = Running::new(cosim::replay_run!(dut, inputs, selected));
+    let good = |epoch, peer| Stat {
+        epoch,
+        peer,
+        valid: 1,
+        reach: 1,
+        stratum: 1,
+        delay: 1 << 25,
+        t4: NOW,
+        ..Stat::default()
+    };
+    let mut run = |events: &[Stat], reset: bool| {
+        if reset {
+            txhdl::comp::set_reset(true);
+            sim.cycle();
+            txhdl::comp::set_reset(false);
+        }
+        let mut sent = 0;
+        let mut got = Vec::new();
+        for t in 0..(events.len() + 1) * (MAX_EVENT_CYCLES as usize + 100) {
+            if sent < events.len() && tx.ready().to_bool() {
+                tx.send(to_hw(&events[sent]));
+                sent += 1;
+            }
+            if t % 83 == 0 {
+                if let Some(s) = rx.recv() {
+                    got.push((s.epoch.raw() as u16, s.valid.to_bool()));
+                }
+            }
+            sim.cycle();
+        }
+        assert_eq!(sent, events.len());
+        got
+    };
+    let before = [
+        good(5, 0), good(5, 1), good(5, 2),
+        // A delayed miss from generation 1 must neither remove peer 0
+        // nor restart the majority gate when peer 2 drops out.
+        Stat { epoch: 1, peer: 0, ..Stat::default() },
+        Stat { epoch: 5, peer: 2, ..Stat::default() },
+        // Even four agreeing peers cannot synchronize an exhausted clock.
+        good(0x8000, 0), good(0x8000, 1), good(0x8000, 2), good(0x8000, 3),
+        good(5, 2),
+    ];
+    assert_eq!(
+        run(&before, false),
+        [
+            (5, false), (5, false), (5, true), (5, true),
+            (0x8000, false), (0x8000, false), (0x8000, false), (0x8000, false),
+        ]
+    );
+    assert_eq!(
+        run(&[good(0, 0), good(0, 1), good(0, 2)], true),
+        [(0, false), (0, false), (0, true)]
+    );
 }
 
 #[test]
@@ -1013,6 +1078,45 @@ fn peer_ids() -> txhdl::comp::In<U<128>, DefaultClock> {
 }
 
 #[test]
+fn refid_cycles_and_their_followers_cannot_vote_even_without_an_incumbent() {
+    for size in 2..=4 {
+        for first in 0..4 {
+            let rows = [0, 1, 2, 3].map(|i| {
+                let parent = if i < size { (i + 1) % size } else { i - 1 };
+                Stat {
+                    peer: i as u64,
+                    valid: 1,
+                    reach: 255,
+                    stratum: 2,
+                    jitter: 1,
+                    ref_id: u64::from(PEER_IDS[parent]),
+                    ..Stat::default()
+                }
+            });
+            let mut events: Vec<_> = (0..4).map(|k| (0, rows[(first + k) % 4])).collect();
+            // Identical bytes have a different meaning in a primary. The
+            // old dependents must not vote until they report again, in
+            // parent-first order. The longest safe path has three edges.
+            events.push((0, Stat { stratum: 1, ..rows[0] }));
+            for i in (1..size).rev().chain(size..4) {
+                events.push((0, rows[i]));
+            }
+            // Re-close the loop with an incumbent, then after a failed vote.
+            events.push((0, rows[0]));
+            events.push((0, rows[0]));
+            let out = drive(4, &events, true, |_| 0, |tick| tick % 5 == 0);
+            for (event, got) in out.iter().enumerate() {
+                assert_eq!(
+                    got.sel.valid,
+                    u64::from(matches!(event, 6 | 7)),
+                    "cycle={size}, first={first}, event={event}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn rfc5905_s11_2_1_secondary_of_the_current_peer_cannot_bias_the_combination() {
     const NOW: u64 = 10 << 32;
     for (i, id) in PEER_IDS.into_iter().enumerate() {
@@ -1083,7 +1187,7 @@ fn rfc5905_s11_2_1_dependency_is_rechecked_when_the_system_peer_changes() {
         ..a
     };
     let c = Stat { peer: 2, delay: 1 << 26, ..a };
-    let ev = [a, b, c, c, Stat { epoch: true, ..b }].map(|s| (0, s));
+    let ev = [a, b, c, c, Stat { epoch: 1, ..b }].map(|s| (0, s));
     let out = drive(1, &ev, true, |_| 0, always);
     assert_eq!(out[1].sel.offset, 0);
     assert_eq!((out[2].sel.peer, out[2].sel.offset), (2, 0));

@@ -1,0 +1,7 @@
+withdrawal detected
+late_vote detected
+competing_servo detected
+consumption detected
+announcement detected
+generation detected
+sign detected

@@ -27,6 +27,7 @@ fn dg(k: usize, mode: u8, n: usize, late_err: bool) -> Dg {
     let mut bytes: Vec<u8> = (0..n).map(|i| (k * 11 + i * 5 + 3) as u8).collect();
     bytes[0] = (bytes[0] & !7) | (mode & 7);
     let meta = Meta {
+        rx_epoch: U::from(0u8),
         family: Bit::from_bool(k % 2 == 1),
         src: U::<128>::from(0x2001_0db8_0000_0000_0000_0000_0000_0000u128 | k as u128),
         dst: U::<128>::from(0x2001_0db8_ffff_0000_0000_0000_0000_0000u128 | (k as u128) << 4),

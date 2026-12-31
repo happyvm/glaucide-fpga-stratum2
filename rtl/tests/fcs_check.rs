@@ -8,9 +8,8 @@ mod word_io;
 use ntp_fpga::stream32::FrameWord32;
 use crate::cosim::Running;
 use ntp_fpga::fcs32::FcsCheck32 as FcsCheck;
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp};
 use txhdl::comp::{chan, DefaultClock, Unit};
-use txhdl::types::U;
 
 /// Independent bitwise CRC-32 (reflected, poly 0xEDB88320), complemented.
 fn crc32(data: &[u8]) -> u32 {
@@ -73,8 +72,8 @@ fn run_full(
     take: impl Fn(usize) -> bool,
 ) -> (Vec<Got>, Vec<u64>) {
     let n_frames = input.iter().filter(|b| b.last.to_bool()).count();
-    let (stx, srx) = chan::<Ts, DefaultClock>();
-    let (sotx, sorx) = chan::<Ts, DefaultClock>();
+    let (stx, srx) = chan::<RxStamp, DefaultClock>();
+    let (sotx, sorx) = chan::<RxStamp, DefaultClock>();
     let mut stamps_out = Vec::new();
     let mut next_stamp = 0;
     let (tx, rx) = chan::<FrameWord32, DefaultClock>();
@@ -85,7 +84,7 @@ fn run_full(
     let mut out = Vec::new();
     for t in 0..input.len() * 4 + 30 {
         if next_stamp < n_frames && stx.ready().to_bool() {
-            stx.send(Ts::from(stamp(next_stamp)));
+            stx.send(RxStamp::from(stamp(next_stamp)));
             next_stamp += 1;
         }
         if let Some(s) = sorx.recv() {

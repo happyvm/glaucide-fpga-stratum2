@@ -6,7 +6,8 @@ Serveur NTP **stratum 2**, **IPv4 + IPv6**, entièrement en logique FPGA, sur **
 épinglé au commit de `tools/setup.sh`.
 
 Le FPGA est client NTP de serveurs de stratum 1 (jusqu'à 4, configurés à la synthèse) et sert ses
-propres clients en UDP/123, avec des horodatages pris au niveau MAC (au SFD, sur le MII).
+propres clients en UDP/123. T2 est associé au SFD de réception. Le serveur classique
+estime T3 avant l’émission. Le mode entrelacé peut réutiliser le SFD TX confirmé de l’échange précédent.
 
 Sur l'Arty du banc, le profil [`--fr-upstream`](docs/bringup-debug.md#quatre-sources-françaises-de-stratum-1)
 câble quatre sources françaises de stratum 1 et fixe l'adresse de la carte à `192.168.0.250/24`.
@@ -16,20 +17,21 @@ Il nécessite trois sources concordantes au démarrage.
 
 | Élément | État |
 |---|---|
-| Deux cartes (top-levels) générées en Verilog : `ArtyBoard` (serveur seul, stratum 16 faute de synchronisation) et `ArtyBoardWithClient` (stratum 2 après synchronisation) | fait, vérifié par `top_gen` |
-| Simulation au cycle près, sur broches MII simulées à 25 MHz réels, avec les trames de référence | fait (`cargo test -p ntp_fpga`) |
-| Modèles de référence Python (protocole, filtre, sélection, servo, client) | faits |
-| Preuves formelles (SymbiYosys) | partielles : [docs/formal-report.md](docs/formal-report.md) |
-| Synthèse, placement-routage et timing Vivado | Le profil scindé fonctionne à 100/50/25 MHz avec un budget de hold de 50 ps sur les images validées. Voir [les mesures par image](docs/timing.md). |
-| Mise en service sur Arty A7-100T | Chargement JTAG volatil et essais sur le banc. Voir [la procédure et les mesures](docs/bringup-debug.md). |
+| Dernier routage local | [Lot 20, SFD](docs/reports/vivado-20261230/README.md). 34 379 LUT, 41 794 FF, 14 002 slices (88,34 %), 54 BRAM et 5 DSP. WNS +107 ps et WHS +4 ps avec 50 ps d’incertitude de hold. Bitstream de test non chargé. |
+| Référence sur carte | [Arty scindée](docs/status.md), réseau `a230cc8`, diagnostic SFD `73712ac`. Horodatage 100 MHz, réseau 50 MHz, discipline 25 MHz. |
+| Mesures sur carte | [2 048 réponses NTP sur 2 048 sondes](docs/reports/sfd-latency-20261219/README.md). Sous ICMP à 89,92 Mbit/s, le p95 signé atteint 253,605 µs en IPv4 et 255,195 µs en IPv6. |
+| Horloge et discipline | [Sauts entre T2 et T3](docs/reports/clock-step-20261230/README.md), [générations successives](docs/reports/four-step-20261230/README.md), [servo et mesures en transit](docs/reports/discipline-20261230/README.md), [seconde intercalaire](docs/reports/tx-guard-20261230/README.md). |
+| Émission en simulation | [Admission après saturation](docs/reports/tx-admission-20261230/README.md), [annulation après arrêt TX](docs/reports/tx-expiry-20261230/README.md) et [précision au départ MII](docs/reports/tx-accuracy-20261230/README.md). |
+| Réseau et client | [2 309 trames simulées](docs/reports/network-20261230/README.md), [retrait des associations](docs/reports/kod-20261230/README.md), [cadence après RATE et KoD sans action](docs/reports/kod-policy-20261230/README.md). |
+| Validation locale | [1 086 tests Rust et 226 tests Python](docs/reports/kod-policy-20261230/README.md#contrôles-locaux). [Preuves partielles](docs/formal-report.md) et [historique des lots](docs/status.md). |
+| Régressions RFC | [278 scénarios sur 33 RFC](docs/reports/rfc-20261230/matrix.md) et [résultats des 12 bancs](docs/reports/rfc-20261230/README.md). Les écarts de conformité restent à instruire. |
+| À qualifier | Précision aux SFD, sélection, [attente TX](docs/reports/tx-wait-20261222/README.md), associations et limiteur. Voir la [feuille de route](docs/feature-roadmap.md). |
 
-Le profil réseau natif 32 bits propose un serveur classique et xleave, avec coexistence des clients
-sans clé et AES-CMAC. Le client amont utilise le mode classique. Le profil français scindé alloue
-un port UDP dynamique par association. L’image de
-diagnostic propose des compteurs UART. La configuration réseau est statique. NTS, les modes
-symétrique, diffusion et contrôle, ainsi que l’annonce des secondes intercalaires restent
-hors du profil implémenté. Voir [l’état du projet](docs/status.md) et
-[les régressions par RFC](docs/ntp-rfc-tests.md).
+Le serveur mixte accepte les clients sans clé et AES-CMAC, en classique et en xleave.
+Le profil français utilise des amonts classiques et un port UDP dynamique par association.
+Le profil scindé implémente le vote et le passage des secondes intercalaires. Leur
+qualification physique reste ouverte. Le réseau est statique. NTS, les modes symétrique,
+diffusion et contrôle sont hors profil. Voir les [régressions par RFC](docs/ntp-rfc-tests.md).
 
 ## Architecture
 
@@ -70,25 +72,25 @@ flowchart LR
   phy_init -. MDIO / reset .-> PHY1
 ```
 
-Le chemin serveur (tout ce qui précède `tx_arb` sans `ntp_demux`, `ntp_client`, `clock_filter`,
-`selection`, `servo`, `sync_state` branchés) est la carte `ArtyBoard` ; la carte `ArtyBoardWithClient`
-ajoute le client, le démultiplexeur, le cache de voisins IPv6 (`nbr_cache`) et les arbitres UDP.
-Le détail des unités est dans [docs/architecture.md](docs/architecture.md) et dans l'en-tête de
-`rtl/src/top.rs` ; les horloges sont `clk_sys` 100 MHz (MMCM), et `clk_rx` / `clk_tx` 25 MHz fournies par le PHY.
+Ce schéma fonctionnel regroupe les étages de transport. Sur le
+[profil scindé](rtl/src/top_split32.rs), les horloges RX et TX du PHY
+à 25 MHz sont distinctes de celle de la discipline. Les confirmations du SFD TX
+reviennent au réseau par le [pont de transactions](rtl/src/split_clock.rs).
 
 ## Démarrage rapide
 
 Prérequis : `git`, une chaîne Rust (`cargo`), Python 3 ; voir [docs/user-guide.md](docs/user-guide.md).
 
 ```sh
-tools/setup.sh                                # clone TxHDL au commit épinglé (third_party/hdl-txhdl)
-cargo test -p ntp_fpga                        # suites Rust (longues en mode debug : plusieurs minutes)
-python3 -m unittest discover tools/golden     # modèle de référence du protocole
-cargo run -p ntp_fpga --bin top_gen           # écrit out/top/ (serveur seul, natif 32 bits)
-cargo run -p ntp_fpga --bin top_gen -- --with-client   # stratum 2, natif 32 bits
-cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 out/native32 # NTP RX/TX natif32
-cargo run -p ntp_fpga --bin top_gen -- --with-client --native32 --split-clocks out/top # horodatage100 / réseau50 / discipline25 MHz
-vivado -mode batch -source tools/vivado/build.tcl      # profil de base, voir docs/bringup.md
+bash tools/setup.sh
+cargo test --release --locked -p ntp_fpga
+python3 -m unittest discover tools/golden
+python3 -m unittest discover tools/golden/ntpclient
+python3 -m unittest discover tools/mixed
+cargo build --release --locked -p ntp_fpga --bin top_gen
+target/release/top_gen out/serveur
+target/release/top_gen out/mono --with-client
+target/release/top_gen out/scinde --with-client --native32 --split-clocks
 ```
 
 Les anciens profils intermédiaires `--transport32` et `--udp32` ont été retirés.
@@ -112,7 +114,7 @@ Les valeurs par défaut (`config::Board`) sont des adresses de documentation (`1
 | `tools/formal/` | `prove.sh` (SymbiYosys), `contracts.py` (garanties/hypothèses) |
 | `tools/setup.sh`, `tools/gen_verilog.sh`, `tools/estimate_resources.py` | clone de TxHDL, Verilog module par module, estimation de ressources |
 | `tools/cargo/` | manifestes Cargo pointant vers les sources de TxHDL |
-| `.github/workflows/` | CI : `ci.yml` (build, tests, Verilog), `formal.yml` (preuves) |
+| `.github/workflows/` | définitions historiques, voir [validation locale](#ci) |
 | `docs/` | documentation (ci-dessous) |
 
 Cargo sert à simuler et à générer le Verilog. TxHDL amont utilise Bazel ; cette chaîne n'a pas été testée ici
@@ -136,19 +138,21 @@ Cargo sert à simuler et à générer le Verilog. TxHDL amont utilise Bazel ; ce
 | [docs/resources.md](docs/resources.md) | estimation des ressources (Yosys, sans Vivado) |
 | [docs/top-client-hooks.md](docs/top-client-hooks.md) | câblage du client dans le top stratum 2 |
 | [docs/references.md](docs/references.md), [docs/questions.md](docs/questions.md) | projets de référence ; questions ouvertes |
-| `docs/security.md` | revue de sécurité : à venir (T5.5) |
-| [docs/timing.md](docs/timing.md) | analyses temporelles et placements-routages expérimentaux ; validation Vivado à compléter |
+| [docs/security.md](docs/security.md) | périmètre de confiance, risques ouverts et revue historique |
+| [docs/timing.md](docs/timing.md) | marges de placement-routage par version et instrumentation |
 
 ## Sécurité
 
-N'exposez pas la carte à Internet avant la revue de sécurité (`docs/security.md`, à venir). Le serveur répond à
-la source indiquée dans la requête (risque de réflexion) ; il borne l'effet (réponse de 48 octets au plus,
-égale à la taille minimale d'une requête, limiteur de débit par source) mais cette borne n'a pas été revue.
-Voir [docs/bringup.md](docs/bringup.md), section sécurité.
+Réserver les images de banc au réseau de laboratoire autorisé. Le [serveur mixte](docs/server-cmac.md)
+répond sur 48 octets en clair et 68 avec AES-CMAC. Les clés serveur ne configurent
+pas les amonts. Le quota de huit admissions par compteur et par seconde NTP laisse
+passer des réponses supplémentaires et des KoD. Consulter [la revue](docs/security.md)
+avant toute qualification hors laboratoire.
 
 ## CI
 
-`ci.yml` (push, pull request) : `cargo build --workspace`, `cargo test -p ntp_fpga`, tests Python du modèle de
-référence, génération Verilog ; `rustfmt` et `clippy` dans des jobs séparés, non bloquants. `formal.yml` (push
-sur `main`, manuel, chaque nuit) : preuve non bornée de chaque unité de sa matrice ; tout résultat autre que PASS
-fait échouer le job.
+Le projet privilégie la validation locale. Les fichiers GitHub Actions historiques
+conservent leurs déclencheurs. Vérifier leur état côté dépôt avant toute publication.
+Les [commandes locales](docs/reports/audit-20261230/README.md) couvrent les tests et
+les preuves ciblées. Pour chaque candidat matériel, refaire le placement-routage
+Vivado à 100/50/25 MHz avec 50 ps d’incertitude de hold et la même instrumentation.

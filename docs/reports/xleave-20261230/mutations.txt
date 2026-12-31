@@ -1,0 +1,6 @@
+original PASS
+capture detected SFD timestamp 1
+client detected event 1
+slot detected event 1
+cookie detected event 1
+way detected historical SFD 2

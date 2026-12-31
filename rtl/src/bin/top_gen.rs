@@ -28,6 +28,8 @@ use ntp_fpga::top::{
     fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32Of,
 };
 use std::path::PathBuf;
+use std::process::ExitCode;
+use options::{Channels, Profile, Upstream};
 
 #[path = "top_gen/board_reset.rs"]
 mod board_reset;
@@ -35,6 +37,8 @@ mod board_reset;
 mod channel;
 #[path = "top_gen/metadata.rs"]
 mod metadata;
+#[path = "top_gen/options.rs"]
+mod options;
 
 fn client_keys(contents: &str) -> Result<[u128; CMAC_CLIENTS], String> {
     let mut keys = [0; CMAC_CLIENTS];
@@ -132,14 +136,6 @@ fn split_top<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>) -> String {
     fix_rst_clash(&v)
 }
 
-#[derive(Clone, Copy)]
-enum Channels {
-    Stock,
-    Full,
-    FullSelection,
-    Compact,
-}
-
 fn split_board<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>, mode: Channels) -> String {
     let mut rtl = board_reset::split_clock_resets(&split_top::<C>(keys));
     if !matches!(mode, Channels::Stock) {
@@ -155,79 +151,48 @@ fn split_board<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>, mode: Channels
     rtl
 }
 
-fn main() {
+fn validate_chrony() -> Result<(), &'static str> {
+    let mut signed = false;
+    for ((_, _, active), (id, key)) in BoardChrony::UPSTREAM.iter().zip(BoardChrony::UPSTREAM_CMAC) {
+        if *active {
+            if (id == 0) != (key == 0) {
+                return Err("each enabled upstream requires both CMAC ID and key, or neither");
+            }
+            signed |= id != 0;
+        }
+    }
+    if !signed {
+        return Err("configure at least one signed upstream for the CMAC build");
+    }
+    Ok(())
+}
+
+fn generate() -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let with_client = args.iter().any(|a| a == "--with-client");
-    assert!(
-        !args.iter().any(|a| a == "--transport32" || a == "--udp32"),
-        "legacy intermediate architectures were removed; use --with-client --native32"
-    );
-    let split = args.iter().any(|a| a == "--split-clocks");
-    let channels = if args.iter().any(|a| a == "--stock-channels") {
-        Channels::Stock
-    } else if args.iter().any(|a| a == "--full-metadata") {
-        Channels::Full
-    } else if args.iter().any(|a| a == "--full-selection-queues") {
-        Channels::FullSelection
-    } else {
-        Channels::Compact
-    };
-    let native32 = args.iter().any(|a| a == "--native32");
-    let france = args.iter().any(|a| a == "--fr-upstream");
-    let aconet = args.iter().any(|a| a == "--aconet-upstream");
-    let cmac = args.iter().any(|a| a == "--cmac-upstream");
-    let key_file = args.iter().find_map(|arg| arg.strip_prefix("--cmac-server-keys="));
-    assert!(key_file.is_none() || split, "--cmac-server-keys requires --split-clocks");
-    let upstream_count = [france, aconet, cmac].into_iter().filter(|&on| on).count();
-    assert!(upstream_count <= 1, "select only one split-clock upstream profile");
-    assert!(upstream_count == 0 || split, "upstream profiles require --split-clocks");
-    if cmac {
-        let enabled = BoardChrony::UPSTREAM.iter().zip(BoardChrony::UPSTREAM_CMAC);
-        let mut signed = false;
-        for ((_, _, active), (id, key)) in enabled {
-            if *active {
-                assert_eq!(id == 0, key == 0, "each enabled upstream requires both CMAC ID and key, or neither");
-                signed |= id != 0;
+    let options = options::parse(std::env::args_os().skip(1))?;
+    let out = options.out.unwrap_or_else(|| root.join("out").join("top"));
+    let split = matches!(options.profile, Profile::Split { .. });
+    let v = match options.profile {
+        Profile::Server => fix_rst_clash(&ArtyBoard::verilog("arty_top")),
+        Profile::NativeClient => fix_rst_clash(&ArtyBoardNative32::verilog("arty_top")),
+        Profile::Split { upstream, channels, key_file } => {
+            if upstream == Upstream::Chrony {
+                validate_chrony()?;
+            }
+            let keys = key_file.map(|file| {
+                let contents = std::fs::read_to_string(file)
+                    .map_err(|e| format!("cannot read client key file ({})", e.kind()))?;
+                client_keys(&contents)
+            }).transpose()?;
+            match upstream {
+                Upstream::Board => split_board::<Board>(keys.as_ref(), channels),
+                Upstream::France => split_board::<BoardFrance>(keys.as_ref(), channels),
+                Upstream::Chrony => split_board::<BoardChrony>(keys.as_ref(), channels),
+                Upstream::Aconet => split_board::<BoardAconet>(keys.as_ref(), channels),
             }
         }
-        assert!(signed, "configure at least one signed upstream for the CMAC build");
-    }
-    assert!(
-        !split || (native32 && with_client),
-        "--split-clocks requires --with-client --native32"
-    );
-    assert!(
-        !native32 || with_client,
-        "--native32 requires --with-client"
-    );
-    let out = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("out").join("top"));
-    std::fs::create_dir_all(&out).expect("create the output directory");
-    let v = if split {
-        let keys = key_file.map(|file| {
-            let contents = std::fs::read_to_string(file).expect("read the client key file");
-            client_keys(&contents).unwrap_or_else(|err| panic!("{err}"))
-        });
-        if france {
-            split_board::<BoardFrance>(keys.as_ref(), channels)
-        } else if cmac {
-            split_board::<BoardChrony>(keys.as_ref(), channels)
-        } else if aconet {
-            split_board::<BoardAconet>(keys.as_ref(), channels)
-        } else {
-            split_board::<Board>(keys.as_ref(), channels)
-        }
-    } else if with_client {
-        fix_rst_clash(&ArtyBoardNative32::verilog("arty_top"))
-    } else {
-        fix_rst_clash(&ArtyBoard::verilog("arty_top"))
     };
     let v = if split { v } else { board_reset::split_clock_resets(&v) };
-    std::fs::write(out.join("arty_top.v"), &v).expect("write arty_top.v");
     let wrapper_name = if split {
         "rtl/hdl/arty_top_board_split32.v"
     } else {
@@ -235,6 +200,8 @@ fn main() {
     };
     let wrapper =
         std::fs::read_to_string(root.join(wrapper_name)).expect("read rtl/hdl/arty_top_board.v");
+    std::fs::create_dir_all(&out).expect("create the output directory");
+    std::fs::write(out.join("arty_top.v"), &v).expect("write arty_top.v");
     std::fs::write(out.join("arty_top_board.v"), wrapper).expect("write arty_top_board.v");
     std::fs::copy(root.join("rtl/hdl/arty_reset.v"), out.join("arty_reset.v"))
         .expect("copy arty_reset.v");
@@ -247,4 +214,15 @@ fn main() {
         modules,
         v.lines().count()
     );
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match generate() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("top_gen: {message}");
+            ExitCode::FAILURE
+        }
+    }
 }

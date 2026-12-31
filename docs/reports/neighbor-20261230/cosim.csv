@@ -1,0 +1,5 @@
+suite,test,result,traces
+arp,expiry_allows_a_new_resolution_without_learning_an_unsolicited_reply,PASS,1
+arp,stale_arp_ages_saturate_and_renewal_preserves_the_other_three_banks,PASS,1
+nd_client,neighbor_expiry_is_per_bank_and_never_wraps,PASS,1
+nd_client,neighbor_renewal_after_expiry_keeps_round_robin_and_lookup_order,PASS,1

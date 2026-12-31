@@ -36,8 +36,8 @@ use ntp_fpga::nbr_cache::NbrCache;
 use ntp_fpga::entropy::Entropy;
 use ntp_fpga::ntp_client32::NtpClient32 as NtpClient;
 use ntp_fpga::top_client::ENTROPY_SEED;
-use ntp_fpga::ntp_types::Sample;
-use ntp_fpga::stream::{FrameByte, Meta, Ts};
+use ntp_fpga::ntp_types::{PollMiss, Sample};
+use ntp_fpga::stream::{FrameByte, Meta, RxStamp};
 use ntp_fpga::udp4_tx::UdpTxReq;
 use ntp_fpga::udp6_tx::Udp6TxReq;
 use std::collections::VecDeque;
@@ -109,7 +109,7 @@ struct Bench<F: Future<Output = ()>> {
     req6: Rx<Udp6TxReq>,
     pay6: Rx<FrameByte>,
     samples: Rx<Sample>,
-    miss: Rx<U<2>>,
+    miss: Rx<PollMiss>,
     /// Driven `time` (96 bits); `tick` is added after every cycle.
     now: u128,
     tick: u128,
@@ -162,7 +162,7 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (q6_t, req6) = chan::<Udp6TxReq, DefaultClock>();
     let (p6_t, pay6) = chan::<FrameByte, DefaultClock>();
     let (s_t, samples) = chan::<Sample, DefaultClock>();
-    let (m_t, miss) = chan::<U<2>, DefaultClock>();
+    let (m_t, miss) = chan::<PollMiss, DefaultClock>();
     // The client with the entropy unit of the board build (F3): the seed of
     // `top_client.rs`, `time`, the client's `rx_stamp`.
     let c: &'static mut NtpClient = Box::leak(Box::default());
@@ -294,7 +294,7 @@ impl<F: Future<Output = ()>> Bench<F> {
             self.samples_got.push(s);
         }
         if let Some(m) = self.miss.recv() {
-            self.misses.push(m.raw() as u8);
+            self.misses.push(m.peer.raw() as u8);
         }
         if let Some(r) = self.rsp4.front() {
             if self.arp_rsp_t.ready().to_bool() {
@@ -312,6 +312,7 @@ impl<F: Future<Output = ()>> Bench<F> {
             if !*sent {
                 if self.meta_t.ready().to_bool() {
                     self.meta_t.send(Meta {
+                        rx_epoch: U::from(0u8),
                         family: Bit::from_bool(r.v6),
                         src: U::<128>::new(r.src),
                         dst: U::<128>::new(if r.v6 { GUA } else { LOCAL4 as u128 }),
@@ -467,6 +468,9 @@ fn forged_replies_never_make_a_sample() {
             let mut r = g.clone();
             r.pay[0] = (li << 6) | (4 << 3) | 4;
             r.pay[1] = st;
+            if st == 0 {
+                r.pay[12..16].copy_from_slice(if li == 3 { b"RATE" } else { b"DENY" });
+            }
             r.pay[24..32].copy_from_slice(&(t1 ^ 0x8000_0000).to_be_bytes());
             bad.push((format!("LI {li} stratum {st}, wrong origin"), r));
         }
@@ -507,14 +511,31 @@ fn replayed_reply_is_rejected() {
     assert_eq!(b.samples_got.len(), 2);
 }
 
-/// What a KoD can do once its Origin is right (on-path, or a guess of the
-/// 32-bit nonce, F3): one miss for that poll, no sample. A kiss code other
-/// than RATE / DENY / RSTR changes nothing else (the iburst continues).
-/// Since F9 a genuine RATE / DENY is honoured (see
-/// `kod_rate_and_deny_are_honoured`), so a forged one can slow down or
-/// silence one upstream slot: the price is the same Origin guess as for a
-/// forged reply, and with three or more upstreams the selection keeps a
-/// majority.
+/// Only RATE, DENY and RSTR can close an outstanding poll at stratum zero.
+/// Keep the valid reply's T2 and T3 in each ignored packet to catch any
+/// accidental update to duplicate history.
+#[test]
+fn informational_kisses_with_right_origin_leave_the_poll_open() {
+    for v6 in [false, true] {
+        let (mut b, q, peer) = one_request(v6);
+        let good = reply(&q, peer, 0);
+        for code in [b"INIT", b"STEP", b"XATE", b"RAT ", b"DEN\0", b"NOPE"] {
+            let mut kiss = good.clone();
+            kiss.pay[0] |= 3 << 6;
+            kiss.pay[1] = 0;
+            kiss.pay[12..16].copy_from_slice(code);
+            b.feed(kiss);
+            assert!(b.samples_got.is_empty() && b.misses.is_empty(), "{code:?}");
+        }
+        b.feed(good);
+        assert_eq!(b.reqs.len(), 1);
+        assert_eq!(b.samples_got.len(), 1);
+        assert_eq!(b.samples_got[0].offset.raw(), 0);
+        assert!(b.misses.is_empty());
+    }
+}
+
+/// When INIT is the only traffic, the deadline still costs one poll.
 #[test]
 fn kod_with_right_origin_costs_one_poll() {
     let (mut b, q1, peer) = one_request(false);
@@ -524,12 +545,17 @@ fn kod_with_right_origin_costs_one_poll() {
     kod.pay[12..16].copy_from_slice(b"INIT");
     b.feed(kod);
     assert!(b.samples_got.is_empty());
-    assert_eq!(b.misses, vec![0], "a KoD is one miss");
-    // The schedule continues: the next iburst request goes out 2 s later.
-    b.now += ((2 * SEC + SEC / 8) as u128) << 32;
+    assert!(b.misses.is_empty());
+    b.now += ((2 * SEC - 1) as u128) << 32;
+    b.run(300);
+    assert!(b.misses.is_empty());
+    assert_eq!(b.reqs.len(), 1);
+    b.now += 1u128 << 32;
     b.until_reqs(2, 600);
+    assert_eq!(b.misses, [0], "only the deadline may report a miss");
     b.feed(reply(&b.reqs[1].clone(), peer, 0));
     assert_eq!(b.samples_got.len(), 1, "polling resumed normally");
+    assert_eq!(b.misses, [0]);
 }
 
 /// F9 fixed: an authentic RATE ends the iburst and doubles the slot's
@@ -747,6 +773,7 @@ fn arp_run(resolve: Option<u32>, frames: &[(u64, u64, Vec<u8>)], look: &[u32]) -
             if bi == 0 {
                 if mt.ready().to_bool() {
                     mt.send(EthMeta {
+                        rx_epoch: U::from(0u8),
                         dst: U::<48>::from(*d),
                         src: U::<48>::from(*s),
                         ethertype: U::<16>::from(0x0806u16),
@@ -967,7 +994,7 @@ fn nd_run_t<T: ArpTiming>(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u12
     let (u_t, u) = chan::<FrameByte, DefaultClock>();
     let (rq_t, rq) = chan::<Ip6TxReq, DefaultClock>();
     let (op_t, op) = chan::<FrameByte, DefaultClock>();
-    let (st_t, st_r) = chan::<Ts, DefaultClock>();
+    let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (rs_t, rs_r) = chan::<U<128>, DefaultClock>();
     let (ln_t, ln_r) = chan::<NdLearn, DefaultClock>();
     let (lk_t, lk_r) = chan::<U<128>, DefaultClock>();
@@ -1000,7 +1027,7 @@ fn nd_run_t<T: ArpTiming>(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u12
         }
         if stamps < frames.len() as u64 && st_t.ready().to_bool() {
             stamps += 1;
-            st_t.send(Ts::from(stamps));
+            st_t.send(RxStamp::from(stamps));
         }
         if fi < frames.len() && frames[fi].is_empty() {
             gap += 1;

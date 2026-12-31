@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+bad
+
+[options]
+prove: mode prove
+prove: aigsmt z3
+cover: mode cover
+cover: depth 108
+bad: mode bmc
+bad: depth 86
+bad: aigsmt z3
+
+[engines]
+prove: abc pdr
+cover: smtbmc z3
+bad: abc bmc3
+
+[script]
+read_verilog -sv -noautowire clean.sv
+read_verilog -formal -sv -noautowire dut.sv compare.sv
+prove: prep -top compare -flatten
+bad: prep -top compare -flatten
+cover: read_verilog -formal -sv -noautowire witness.sv
+cover: prep -top witness -flatten
+
+[files]
+clean.sv
+dut.sv
+compare.sv
+cover: witness.sv

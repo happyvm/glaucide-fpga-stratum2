@@ -1,0 +1,7 @@
+prove PASS
+cover PASS
+three events at step 67
+head detected
+crossing detected
+slot detected
+role detected

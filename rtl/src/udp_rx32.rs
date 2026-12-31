@@ -34,6 +34,7 @@ pub struct UdpRx32Core<const NTP_EPHEMERAL: bool = false> {
     pub len: Reg<U<16>>,
     pub esrc: Reg<U<48>>,
     pub ts: Reg<U<64>>,
+    pub rx_epoch: Reg<U<16>>,
     pub sport: Reg<U<16>>,
     pub dport: Reg<U<16>>,
     pub pseudo: Reg<U<21>>,
@@ -133,6 +134,7 @@ impl<const NTP_EPHEMERAL: bool>
                     len: len - U::<16>::from(8u8),
                     eth_src: self.esrc.get(),
                     rx_ts: self.ts.get(),
+                    rx_epoch: self.rx_epoch.get(),
                 });
                 stx.send(self.seed.get());
             }
@@ -194,7 +196,7 @@ impl<const NTP_EPHEMERAL: bool>
             );
             with!(self <= {
                 take_m ? {family:incoming.family,src:incoming.src,dst:incoming.dst,len:incoming.len,
-                    esrc:incoming.eth_src,ts:incoming.rx_ts,st:U::<3>::from(PORTS)},
+                    esrc:incoming.eth_src,ts:incoming.rx_ts,rx_epoch:incoming.rx_epoch,st:U::<3>::from(PORTS)},
                 take&ports ? {sport:w.data.slice::<16,16>(),dport:w.data.slice::<0,16>(),
                     ports_sum:w.data.slice::<16,16>().zext::<17>()+w.data.slice::<0,16>().zext::<17>(),
                     pseudo:ps.slice::<0,21>(),

@@ -20,7 +20,7 @@ cat >> selection-probe.v <<'EOF'
         reg [287:0] shadow;
         always @(posedge clk) begin
             if (rst) seen <= 0;
-            else if (stats_valid && stats_ready && stats_data[436:435] == row) begin
+            else if (stats_valid && stats_ready && stats_data[452:437] >= epoch && stats_data[436:435] == row) begin
                 shadow <= {stats_data[159:64], stats_data[369:242], stats_data[63:0]};
                 seen <= 1;
             end

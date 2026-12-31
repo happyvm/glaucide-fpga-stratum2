@@ -19,8 +19,14 @@ cat >>server.v <<'EOF'
     (* keep *) wire ok = distinct_t3 == distinct_ref;
 endmodule
 EOF
-cat >server.ys <<'EOF'
-read_verilog -noautowire -unroll-limit 10000 server.v
+# Newer frontends cap loop unrolling. Older versions accept the same
+# initialization loop by default and do not recognize this option.
+limit=
+if yosys -Q -T -p 'help read_verilog' | grep -q -- '-unroll-limit'; then
+    limit='-unroll-limit 10000'
+fi
+cat >server.ys <<EOF
+read_verilog -noautowire $limit server.v
 hierarchy -top arty_top_core_server
 proc
 cutpoint w:t3p w:m_rxts

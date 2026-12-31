@@ -23,4 +23,6 @@ pub struct Ip6Meta {
     pub multicast: Bit,
     /// Receive timestamp of the frame (copied from `EthMeta.ts`).
     pub rx_ts: U<64>,
+    /// Clock generation captured with this timestamp at RX SFD.
+    pub rx_epoch: U<16>,
 }

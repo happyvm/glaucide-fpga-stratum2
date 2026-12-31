@@ -24,7 +24,7 @@ use crate::cosim::Running;
 use ntp_fpga::clocks::ClkRx;
 use ntp_fpga::mii_rx::MiiRx;
 use ntp_fpga::rx_path::{RX_STAMP_BIAS, STAMP_DEPTH};
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp};
 use std::cell::RefCell;
 use std::rc::Rc;
 use txhdl::comp::{chan, join2, now, signal, Clock, DefaultClock, Out, Rx, Tx, Unit};
@@ -174,8 +174,8 @@ struct Sink<F: Fn(u64) -> bool> {
     seen: Rc<RefCell<Seen>>,
 }
 
-impl<S: Clock, F: Fn(u64) -> bool> Unit<(Rx<FrameByte, S>, Rx<Ts, S>), ()> for Sink<F> {
-    async fn run(&mut self, (frames, stamps): (Rx<FrameByte, S>, Rx<Ts, S>), _o: ()) {
+impl<S: Clock, F: Fn(u64) -> bool> Unit<(Rx<FrameByte, S>, Rx<RxStamp, S>), ()> for Sink<F> {
+    async fn run(&mut self, (frames, stamps): (Rx<FrameByte, S>, Rx<RxStamp, S>), _o: ()) {
         let mut c = 0u64;
         loop {
             S::rising().await;
@@ -214,7 +214,7 @@ fn run_path<R: Clock, S: Clock>(
     let (sfd_o, sfd_i) = signal::<Bit, R>();
     let (time_o, time_i) = signal::<U<96>, S>();
     let (fr_tx, fr_rx) = chan::<FrameByte, S>();
-    let (st_tx, st_rx) = chan::<Ts, S>();
+    let (st_tx, st_rx) = chan::<RxStamp, S>();
     let mut model = MiiModel {
         acts,
         sfd_ticks: sfd_ticks.clone(),
@@ -234,7 +234,7 @@ fn run_path<R: Clock, S: Clock>(
                 ),
                 crate::cosim::replay_run!(path, (raw_rx, sfd_i, time_i), (fr_tx, st_tx)),
             ),
-            <Sink<_> as Unit<(Rx<FrameByte, S>, Rx<Ts, S>), ()>>::run(
+            <Sink<_> as Unit<(Rx<FrameByte, S>, Rx<RxStamp, S>), ()>>::run(
                 &mut sink,
                 (fr_rx, st_rx),
                 (),
@@ -617,7 +617,7 @@ fn with_mii_rx_at_ratio_1() {
     let (sfd_o, sfd_i) = signal::<Bit, ClkRx>();
     let (time_o, time_i) = signal::<U<96>, DefaultClock>();
     let (fr_tx, fr_rx) = chan::<FrameByte, DefaultClock>();
-    let (st_tx, st_rx) = chan::<Ts, DefaultClock>();
+    let (st_tx, st_rx) = chan::<RxStamp, DefaultClock>();
     let mut mii = MiiRx::default();
     let mut path = RxPath::<ClkRx, DefaultClock>::default();
     let mut sim = Running::new(join2(

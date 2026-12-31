@@ -27,6 +27,12 @@ cargo run --release -p ntp_fpga --bin top_gen -- out/cmac-server \
   --cmac-server-keys=/chemin/prive/client.keys
 ```
 
+**Contrôle de génération.** Passer une seule fois `--cmac-server-keys=FICHIER`.
+Le générateur refuse la forme séparée par une espace et les doublons avant toute
+écriture. Sur `73712ac`, ces erreurs pouvaient laisser une table inattendue.
+Contrôler le code de sortie et vérifier une réponse signée sur le candidat.
+Une réponse en clair ne valide pas le provisionnement. [Résultats locaux](reports/roadmap-20261230/README.md)
+
 Le fichier de clés, le Verilog généré, les checkpoints Vivado et le bitstream contiennent les clés. Les conserver dans un emplacement privé. Une rotation de clé demande de régénérer et de charger le bitstream. Distribuer à chaque client sa propre clé. Sur un client chrony, le fichier désigné par `keyfile` doit contenir sa clé et la directive `server <adresse-FPGA> key 42` la sélectionne.
 
 ## Latence
@@ -102,6 +108,12 @@ ne peut pas non plus alimenter le cache. Le premier échange synchronisé
 fournit le cookie utilisable dès l’échange suivant. Après une correction
 arrière, le serveur conserve le seuil atteint avant le saut pour empêcher
 la réutilisation d’anciens cookies.
+
+Le [contrôle de génération](reports/clock-step-20261230/README.md) s’applique aux réponses classiques et entrelacées, en clair et signées. Si le serveur observe un saut entre le prélèvement de T2 et le transfert du premier mot de T3 inclus, le client ne reçoit pas cette réponse. Une fois T3 figé, la réponse reste éligible à l’émission. Un saut ultérieur invalide les cookies précédents. Les essais avec [deux sauts](reports/double-step-20261230/two-bit-xleave.csv) et [quatre sauts](reports/four-step-20261230/guarded-xleave.csv) vérifient le rejet même si les corrections s’annulent avant la prise de la requête et qu’un cookie est confirmé.
+
+Au [32 768ᵉ saut cumulé](reports/four-step-20261230/README.md) depuis le reset commun, le serveur scindé cesse de produire de nouvelles réponses jusqu’au prochain reset commun. Cette limite s’applique aux demandes en clair et signées.
+
+Sur le profil discipliné, la perte de synchronisation empêche d’utiliser un cookie à la décision et interdit toute nouvelle sauvegarde pour cet échange, même après retour du verrou. Le serveur écrit le contexte au transfert du dernier mot NTP. La confirmation TX reste nécessaire pour pouvoir le réutiliser. Le mode de simulation sans amont conserve sa politique d’horloge libre.
 
 Le cache comporte deux partitions indépendantes. Chacune comporte 1 024
 ensembles de deux entrées. L’une utilise un hachage de l’adresse IP, l’autre

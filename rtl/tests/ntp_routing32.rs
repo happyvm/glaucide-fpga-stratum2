@@ -11,7 +11,7 @@ use ntp_fpga::ntp_server::NtpReplyMeta;
 use ntp_fpga::stream::Meta;
 use ntp_fpga::stream32::FrameWord32;
 use std::collections::VecDeque;
-use txhdl::comp::{chan, signal, DefaultClock, Rx, Tx, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 
 #[derive(Default)]
@@ -101,6 +101,7 @@ fn only_the_first_octet_selects_the_consumer_even_on_partial_or_corrupt_frames()
             0xc000_0000
         };
         let m = Meta {
+            rx_epoch: U::from(0u8),
             family: Bit::from_bool(v6),
             src: U::from(prefix | u128::from(id)),
             dst: U::from(prefix | 0x8000 | u128::from(id)),
@@ -150,8 +151,11 @@ fn reply_route_keeps_the_address_ports_and_latency_of_each_family_during_stalls(
     let (p4, words4) = chan();
     let (p6, words6) = chan();
     let (lat, latency) = signal::<U<64>, DefaultClock>();
+    let (signed, _s) = signal::<Bit, DefaultClock>();
+    let (reserve, _r) = signal::<Bit, DefaultClock>();
     let mut dut = NtpReplyRoute32::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mr, pr), (m4, p4, m6, p6, lat)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (mr, pr, txhdl::comp::tie(U::from(0u8)), txhdl::comp::tie(U::from(0u8)),
+            tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero)), (m4, p4, m6, p6, lat, signed, reserve)));
     let mut headers = VecDeque::new();
     let mut expected = [VecDeque::new(), VecDeque::new()];
     let mut words = Payloads::default();
@@ -223,4 +227,100 @@ fn reply_route_keeps_the_address_ports_and_latency_of_each_family_during_stalls(
     assert_eq!(checks, [32, 32]);
     assert!(headers.is_empty() && expected.iter().all(VecDeque::is_empty));
     words.check_drained();
+}
+
+#[test]
+fn reservation_expires_even_if_no_payload_follows() {
+    // Repeated indications model a blocked upstream. Only the budget at
+    // metadata acceptance may determine the end of this reservation.
+    for (len, v4, v6) in [(48u16, 0u8, 0u8), (68, 0, 0), (48, 64, 0), (68, 64, 192), (68, 192, 64)] {
+        let (meta, mr) = chan::<NtpReplyMeta, DefaultClock>();
+        let (_payload, pr) = chan::<FrameWord32, DefaultClock>();
+        let (m4, r4) = chan();
+        let (m6, _r6) = chan();
+        let (p4, _words4) = chan();
+        let (p6, _words6) = chan();
+        let (lat, _latency) = signal::<U<64>, DefaultClock>();
+        let (signed, auth) = signal::<Bit, DefaultClock>();
+        let (reserve, held) = signal::<Bit, DefaultClock>();
+        let mut dut = NtpReplyRoute32::default();
+        let mut sim = Running::new(crate::cosim::replay_run!(
+            dut,
+            (mr, pr, txhdl::comp::tie(U::from(v4)), txhdl::comp::tie(U::from(v6)),
+            tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero)),
+            (m4, p4, m6, p6, lat, signed, reserve)
+        ));
+        meta.send(NtpReplyMeta { len: U::from(len), ..Default::default() });
+        let mut grants = 0;
+        let mut window = Vec::new();
+        for t in 0..400 {
+            sim.cycle();
+            if r4.recv().is_some() {
+                grants += 1;
+            }
+            if held.get().to_bool() {
+                window.push(t);
+            }
+            if t > 5 {
+                assert_eq!(auth.get().to_bool(), len == 68);
+            }
+        }
+        assert_eq!(grants, 1);
+        assert_eq!(window.len(), usize::from(v4.max(v6)) + if len == 68 { 160 } else { 24 });
+        assert!(window.windows(2).all(|pair| pair[0] + 1 == pair[1]));
+    }
+}
+
+#[test]
+fn split_admission_counts_all_grants_and_reopens_after_the_terminal_word() {
+    let (meta, mr) = chan::<NtpReplyMeta, DefaultClock>();
+    let (_payload, pr) = chan::<FrameWord32, DefaultClock>();
+    let (m4, r4) = chan();
+    let (m6, _r6) = chan();
+    let (p4, _words4) = chan();
+    let (p6, _words6) = chan();
+    let (lat, _latency) = signal::<U<64>, DefaultClock>();
+    let (signed, _auth) = signal::<Bit, DefaultClock>();
+    let (reserve, mask) = signal::<Bit, DefaultClock>();
+    let (poll4, v4) = signal::<U<8>, DefaultClock>();
+    let (poll6, v6) = signal::<U<8>, DefaultClock>();
+    let (ctrl4, c4) = signal::<Bit, DefaultClock>();
+    let (ctrl6, c6) = signal::<Bit, DefaultClock>();
+    let (arp, ar) = signal::<Bit, DefaultClock>();
+    let (done, end) = signal::<Bit, DefaultClock>();
+    let mut dut = NtpReplyRoute32::default();
+    let pending = dut.pending;
+    let mut sim = Running::new(crate::cosim::replay_run!(
+        dut,
+        (mr, pr, v4, v6, c4, c6, ar, end, tie(Bit::One)),
+        (m4, p4, m6, p6, lat, signed, reserve)
+    ));
+    meta.send(NtpReplyMeta { len: U::from(48u16), ..Default::default() });
+    let mut grants = Vec::new();
+    let mut masks = Vec::new();
+    for t in 0..400 {
+        // Poll, control and ARP admissions can coincide on the first offer.
+        poll4.set(U::from(if t == 1 { 192u8 } else { 0 }));
+        poll6.set(U::from(if t == 1 { 64u8 } else { 0 }));
+        ctrl4.set(Bit::from_bool(t == 1));
+        ctrl6.set(Bit::from_bool(t == 1));
+        arp.set(Bit::from_bool(t == 1));
+        done.set(Bit::from_bool(matches!(t, 3 | 9 | 11 | 14 | 28 | 287)));
+        sim.cycle();
+        if mask.get().to_bool() {
+            masks.push(t);
+        }
+        if r4.recv().is_some() {
+            grants.push(t);
+        }
+        if t == 2 {
+            assert_eq!(pending.get().raw(), 5);
+        }
+        if t == 27 {
+            assert_eq!(pending.get().raw(), 1);
+        }
+    }
+    assert_eq!(pending.get().raw(), 0);
+    assert_eq!(grants, vec![29]);
+    assert_eq!(masks, (2..=287).collect::<Vec<_>>());
 }

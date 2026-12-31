@@ -787,7 +787,7 @@ fn rfc5905_s11_2_3_acquisition_restarts_duplicate_detection() {
         assert_eq!(b.samples_got.len(), 1, "old Origin survived acquisition");
         b.feed(rfc_time_reply(&next, T0));
         assert_eq!(b.samples_got.len(), 2);
-        assert_eq!(b.samples_got[1].0.epoch, Bit::One);
+        assert_eq!(b.samples_got[1].0.epoch, U::from(1u16));
         assert!(b.misses.is_empty());
     }
 }
@@ -816,7 +816,7 @@ fn rfc5905_s13_2_frozen_replies_produce_one_miss_only_at_expiry() {
         b.hold_miss = true;
         b.advance(1, 1, 300);
         // The channel buffers the miss while polling can already resume.
-        assert_eq!(b.miss.peek().unwrap().raw(), 0);
+        assert_eq!(b.miss.peek().unwrap().peer.raw(), 0);
         b.hold_miss = false;
         b.run(300);
         assert_eq!(b.misses.len(), 1);

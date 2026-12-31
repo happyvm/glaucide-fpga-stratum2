@@ -2,7 +2,7 @@
 //! Word-wide version; packet grants and control policy are unchanged.
 use super::arp::ArpEntry;
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit};
-use super::ntp_types::{reply_expired, unsigned_extension_word, valid_server_times, wire_timestamp, Sample, PEERS, PHI_Q32};
+use super::ntp_types::{reply_expired, unsigned_extension_word, valid_server_times, wire_timestamp, PollMiss, Sample, PEERS, PHI_Q32};
 use super::stream::Meta;
 use super::stream32::{word_bytes, FrameWord32};
 use super::udp4_tx::UdpTxReq;
@@ -16,6 +16,16 @@ use txhdl::{check, cover, lower, with, Trace};
 #[lower]
 fn peer_key(slot: U<2>, k0: U<128>, k1: U<128>, k2: U<128>, k3: U<128>) -> U<128> {
     mux(slot.bit(1), mux(slot.bit(0), k3, k2), mux(slot.bit(0), k1, k0))
+}
+
+/// One rotation per server. Choose the first live slot above the last
+/// one served, wrapping to the lowest member if needed.
+#[lower]
+fn rate_turn(group: U<4>, prior: U<4>, slot: U<4>) -> Bit {
+    let last = group & prior;
+    let above = group & !(last | (last - 1u8));
+    let choices = mux(Bit::from(above != 0u8), above, group);
+    Bit::from((choices & slot) != 0u8) & Bit::from((choices & (slot - 1u8)) == 0u8)
 }
 
 /// UDP port of NTP (our source port and the server's).
@@ -136,9 +146,16 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     /// First acquisition step already handled for each slot. Later clock
     /// corrections must not repeatedly trigger short polling intervals.
     pub rebased: Reg<U<4>>,
+    /// Retire the timers and any interleaved history in every association,
+    /// even if the scanner was busy throughout several clock adjustments.
+    pub last_epoch: Reg<U<16>>,
+    /// Capture on entry to S_MISS, including paths without a request.
+    pub miss_epoch: Reg<U<16>>,
+    pub rebase_pending: Reg<U<4>>,
     // Reply.
     pub hit: Reg<Bit>,
     pub rxts: Reg<U<64>>,
+    pub rx_epoch: Reg<U<16>>,
     /// Per-peer T1 read while receiving the payload, before CHK arithmetic.
     pub rx_t1: Reg<U<64>>,
     pub rx_confirmed: Reg<Bit>,
@@ -204,15 +221,29 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub k: Reg<U<7>>,
     /// `(time >> 32) + latency` of the previous cycle.
     pub t1p: Reg<U<64>>,
-    pub t1_epoch: Reg<Bit>,
+    /// Starts at the metadata grant that fixes the xleave offer, before
+    /// byte 40 and any subsequent signing, queuing and TX confirmation.
     #[distributed]
-    pub request_epoch: Mem<U<1>, 4, DefaultClock>,
+    pub request_epoch: Mem<U<16>, 4, DefaultClock>,
     // Per-slot KoD state (security finding F9), slot i.
     /// RATE back-off exponent (0: none, else 5..=KOD_POLL_MAX).
     pub kx0: Reg<U<4>>,
     pub kx1: Reg<U<4>>,
     pub kx2: Reg<U<4>>,
     pub kx3: Reg<U<4>>,
+    /// A shared RATE interval is additional to the per-poll timers.
+    /// Each member holds its server mask and last activity tick. Single
+    /// associations continue to use their confirmed SFD directly.
+    pub rate_set0: Reg<U<4>>,
+    pub rate_set1: Reg<U<4>>,
+    pub rate_set2: Reg<U<4>>,
+    pub rate_set3: Reg<U<4>>,
+    pub rate_at0: Reg<U<32>>,
+    pub rate_at1: Reg<U<32>>,
+    pub rate_at2: Reg<U<32>>,
+    pub rate_at3: Reg<U<32>>,
+    /// One bit per group marks the last association served.
+    pub rate_prior: Reg<U<4>>,
     /// Register the four effective poll exponents, then decode only the
     /// scanned one. This preserves the one-cycle delay after a KoD.
     pub pt0: Reg<U<5>>,
@@ -223,6 +254,9 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     /// (registered; its effect is applied in `MISS`, which follows).
     pub kr: Reg<Bit>,
     pub kd: Reg<Bit>,
+    /// Active slots with the source IP of this reply, independent of the
+    /// local UDP port. Drained only on an accepted DENY or RSTR.
+    pub server_slots: Reg<U<4>>,
     /// DENY / RSTR received: no more requests (`dead`).
     pub dd0: Reg<Bit>,
     pub dd1: Reg<Bit>,
@@ -261,8 +295,12 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             scan_ready: Default::default(),
             scan_action: Default::default(),
             rebased: Default::default(),
+            last_epoch: Default::default(),
+            miss_epoch: Default::default(),
+            rebase_pending: Default::default(),
             hit: Default::default(),
             rxts: Default::default(),
+            rx_epoch: Default::default(),
             rx_t1: Default::default(),
             rx_confirmed: Default::default(),
             sample_t4: Default::default(),
@@ -314,18 +352,27 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             mac: Default::default(),
             k: Default::default(),
             t1p: Default::default(),
-            t1_epoch: Default::default(),
             request_epoch: Default::default(),
             kx0: Default::default(),
             kx1: Default::default(),
             kx2: Default::default(),
             kx3: Default::default(),
+            rate_set0: Default::default(),
+            rate_set1: Default::default(),
+            rate_set2: Default::default(),
+            rate_set3: Default::default(),
+            rate_at0: Default::default(),
+            rate_at1: Default::default(),
+            rate_at2: Default::default(),
+            rate_at3: Default::default(),
+            rate_prior: Default::default(),
             pt0: Default::default(),
             pt1: Default::default(),
             pt2: Default::default(),
             pt3: Default::default(),
             kr: Default::default(),
             kd: Default::default(),
+            server_slots: Default::default(),
             dd0: Default::default(),
             dd1: Default::default(),
             dd2: Default::default(),
@@ -402,7 +449,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             Tx<Udp6TxReq>,
             Tx<FrameWord32>,
             Tx<Sample>,
-            Tx<U<2>>,
+            Tx<PollMiss>,
             Out<U<64>>,
         ),
     > for NtpClient32Of<TAGGED, C>
@@ -498,7 +545,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             Tx<Udp6TxReq>,
             Tx<FrameWord32>,
             Tx<Sample>,
-            Tx<U<2>>,
+            Tx<PollMiss>,
             Out<U<64>>,
         ),
     ) {
@@ -519,7 +566,9 @@ impl<const TAGGED: bool, C: ConfigSet>
             let hdr = self.hdr.get();
             let k = self.k.get();
             let now = time.get();
-            let epoch = Bit::from(TAGGED) & now.bit(0);
+            let tagged = Bit::from(TAGGED);
+            let epoch = mux(tagged, now.slice::<0, 16>(), U::<16>::from(0u8));
+            let changed = Bit::from(epoch != self.last_epoch.get());
             let now_s = now.slice::<64, 32>();
             let now_t = now.slice::<58, 32>();
             let is_scan = Bit::from(st == S_SCAN);
@@ -581,11 +630,12 @@ impl<const TAGGED: bool, C: ConfigSet>
             let fl = self.m_fl.read(ix);
             let tm = self.m_tm.read(ix);
             let t1s = self.m_t1.read(ix);
-            let request_epoch = self.request_epoch.read(ix).bit(0);
+            let request_epoch = self.request_epoch.read(ix);
+            let request_current = !epoch.bit(15) & Bit::from(request_epoch == epoch);
+            let reply_current = request_current & (!tagged | Bit::from(self.rx_epoch.get() == epoch));
             let orgs = self.m_org.read(ix);
             // The two IP arbiters can reorder polls. Correlate by the full
             // nonce of an outstanding transmission, never FIFO position.
-            let tagged = Bit::from(TAGGED);
             let pending = self.awaiting_tx.get();
             let completion = tx_stamp.get();
             let sent_nonce = completion.slice::<64, 64>();
@@ -689,15 +739,34 @@ impl<const TAGGED: bool, C: ConfigSet>
             );
             let rt_ok = Bit::from(f_tries == U::<4>::from(0u8))
                 | Bit::from((now_t - m_rt) >= U::<32>::from(RETRY_TICKS));
-            let sc_dis_n = !s_en & Bit::from(fl != U::<11>::from(0u8));
+            // RATE does not close other outstanding polls. Keep timeouts
+            // and RX independent. Gate both a new poll and a pending retry
+            // (including the first resolution after arming). A pending TX
+            // confirmation blocks the group until it arrives or expires.
+            let group = mux(c1, mux(c0, self.rate_set3.get(), self.rate_set2.get()),
+                mux(c0, self.rate_set1.get(), self.rate_set0.get()));
+            let group_at = mux(c1, mux(c0, self.rate_at3.get(), self.rate_at2.get()),
+                mux(c0, self.rate_at1.get(), self.rate_at0.get()));
+            let group_elapsed = now_t - group_at;
+            // ptN follows kxN by one cycle. Never admit a pending retry
+            // against the pre-RATE exponent in the first SCAN stage.
+            let group_ready = Bit::from(exponent.zext::<8>() >= ecur)
+                & Bit::from(group_elapsed >= ticks)
+                & Bit::from((pending & group) == 0u8)
+                & rate_turn(group, self.rate_prior.get(), slot_bit);
+            let rate_open = Bit::from(group == 0u8) | group_ready;
+            // An unarmed alias can already have inherited a RATE.
+            let sc_dis_n = !s_en & (Bit::from(fl != 0u8) | Bit::from(kx_s != 0u8)
+                | Bit::from(group != 0u8));
             let sc_arm_n =
                 s_en & !f_out & !f_pend & Bit::from(f_burst == U::<3>::from(0u8)) & !f_arm;
             let sc_dl_n = s_en & f_out & dl_due & !updating;
-            let sc_fire_n = s_en & !f_out & !f_pend & due;
-            let sc_lkp_n = s_en & !f_out & f_pend & rt_ok;
-            // Epoch starts at zero. Rebase once, on the first step, using
-            // the new time rather than measuring an interval across epochs.
-            let rebase_n = s_en & epoch & Bit::from((self.rebased.get() & slot_bit) == 0u8);
+            let sc_fire_n = s_en & !f_out & !f_pend & due & rate_open;
+            let sc_lkp_n = s_en & !f_out & f_pend & rt_ok & rate_open;
+            // A rebase is due in all four slots on any observed change.
+            // Also override a verdict already in the second SCAN stage.
+            let rebases = mux(changed, U::<4>::from(15u8), self.rebase_pending.get());
+            let rebase_n = s_en & Bit::from((rebases & slot_bit) != 0u8);
             let action_n = sc_dis_n.zext::<6>()
                 | (sc_arm_n.zext::<6>() << 1u32)
                 | (sc_dl_n.zext::<6>() << 2u32)
@@ -705,8 +774,8 @@ impl<const TAGGED: bool, C: ConfigSet>
                 | (sc_lkp_n.zext::<6>() << 4u32)
                 | (rebase_n.zext::<6>() << 5u32);
             let action = self.scan_action.get();
-            let sc_rebase = action.bit(5);
             let sc_dis = action.bit(0);
+            let sc_rebase = !sc_dis & (action.bit(5) | (changed & s_en));
             let sc_arm = action.bit(1) | sc_rebase;
             let sc_dl = action.bit(2) & !sc_rebase & !updating;
             let sc_fire = action.bit(3) & !sc_rebase;
@@ -730,34 +799,47 @@ impl<const TAGGED: bool, C: ConfigSet>
             let port1 = self.m_port.read(U::<2>::from(1u8));
             let port2 = self.m_port.read(U::<2>::from(2u8));
             let port3 = self.m_port.read(U::<2>::from(3u8));
-            let mt0 = e0 & (!use_port | (Bit::from(port0 != 0u8) & Bit::from(mh.dport == port0)))
-                & Bit::from(v0 == fam)
+            let same0 = e0 & !self.dd0.get() & Bit::from(v0 == fam)
                 & mux(
                     v0,
                     Bit::from(a0 == src),
                     Bit::from(a0.slice::<0, 32>() == src.slice::<0, 32>()),
                 );
-            let mt1 = e1 & (!use_port | (Bit::from(port1 != 0u8) & Bit::from(mh.dport == port1)))
-                & Bit::from(v1 == fam)
+            let same1 = e1 & !self.dd1.get() & Bit::from(v1 == fam)
                 & mux(
                     v1,
                     Bit::from(a1 == src),
                     Bit::from(a1.slice::<0, 32>() == src.slice::<0, 32>()),
                 );
-            let mt2 = e2 & (!use_port | (Bit::from(port2 != 0u8) & Bit::from(mh.dport == port2)))
-                & Bit::from(v2 == fam)
+            let same2 = e2 & !self.dd2.get() & Bit::from(v2 == fam)
                 & mux(
                     v2,
                     Bit::from(a2 == src),
                     Bit::from(a2.slice::<0, 32>() == src.slice::<0, 32>()),
                 );
-            let mt3 = e3 & (!use_port | (Bit::from(port3 != 0u8) & Bit::from(mh.dport == port3)))
-                & Bit::from(v3 == fam)
+            let same3 = e3 & !self.dd3.get() & Bit::from(v3 == fam)
                 & mux(
                     v3,
                     Bit::from(a3 == src),
                     Bit::from(a3.slice::<0, 32>() == src.slice::<0, 32>()),
                 );
+            let server_slots = same0.zext::<4>() | (same1.zext::<4>() << 1u32)
+                | (same2.zext::<4>() << 2u32) | (same3.zext::<4>() << 3u32);
+            // A shared fixed port matches the first outstanding poll.
+            // A lower idle alias must not shadow the one serving its turn.
+            // The port, nonce and MAC still belong to one association only.
+            let mt0 = same0 & mux(use_port,
+                Bit::from(port0 != 0u8) & Bit::from(mh.dport == port0),
+                self.m_fl.read(U::<2>::from(0u8)).bit(0));
+            let mt1 = same1 & mux(use_port,
+                Bit::from(port1 != 0u8) & Bit::from(mh.dport == port1),
+                self.m_fl.read(U::<2>::from(1u8)).bit(0));
+            let mt2 = same2 & mux(use_port,
+                Bit::from(port2 != 0u8) & Bit::from(mh.dport == port2),
+                self.m_fl.read(U::<2>::from(2u8)).bit(0));
+            let mt3 = same3 & mux(use_port,
+                Bit::from(port3 != 0u8) & Bit::from(mh.dport == port3),
+                self.m_fl.read(U::<2>::from(3u8)).bit(0));
             let m_hit = p_ok & (mt0 | mt1 | mt2 | mt3);
             let m_idx = mux(
                 mt0,
@@ -839,7 +921,17 @@ impl<const TAGGED: bool, C: ConfigSet>
             let attempts = self.xleave_attempts.read(ix);
             let t2 = self.t2.get();
             let t3 = self.t3.get();
-            let unusable = Bit::from(r_st == U::<8>::from(0u8))
+            let kod = Bit::from(r_st == U::<8>::from(0u8));
+            let r_rid = hdr.slice::<0, 32>();
+            let k_rate = kod & Bit::from(r_rid == U::<32>::from(KOD_RATE));
+            let k_deny = kod
+                & (Bit::from(r_rid == U::<32>::from(KOD_DENY))
+                    | Bit::from(r_rid == U::<32>::from(KOD_RSTR)));
+            // RFC 5905 §7.4(c,d). No private kiss codes are implemented.
+            // Other than RATE/DENY/RSTR, discard a KoD without changing
+            // the outstanding request, its deadline or the filter reach.
+            let ignored_kod = kod & !(k_rate | k_deny);
+            let unusable = kod
                 | Bit::from(r_st >= U::<8>::from(16u8))
                 | Bit::from(r_li == 3);
             let interleaved = xleave_eq & !org_eq & Bit::from(r_vn == 4u8) & !unusable;
@@ -852,8 +944,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             let times_ok = valid_server_times(t2, t3, reference, U::<64>::from(0u8))
                 & !duplicate & (!interleaved | !(t3 - previous_t2).bit(63));
             let late = reply_expired(self.rxts.get(), sent_s, U::<32>::from(DEADLINE_S));
-            let candidate = f_out
-                & Bit::from(request_epoch == epoch)
+            let candidate = f_out & !ignored_kod
+                & reply_current
                 & Bit::from(r_mode == 4)
                 & (Bit::from(r_vn == 3) | Bit::from(r_vn == 4))
                 & response_mode_ok
@@ -861,23 +953,29 @@ impl<const TAGGED: bool, C: ConfigSet>
             // The confirmation may still be crossing the clock boundary.
             // Bound the wait so a failed TX cannot block the other peers.
             // On exhaustion leave the poll open for its normal deadline.
-            let ready_t1 = !tagged | self.rx_confirmed.get();
+            let ready_t1 = !tagged | (self.rx_confirmed.get() & anchored);
             let wait_tx = is_chk & candidate & !ready_t1 & Bit::from(self.stamp_wait.get() != 31u8);
             let auth = candidate & ready_t1 & !late;
-            // Kiss-o'-Death (F9): RATE backs off, DENY / RSTR kill the slot.
-            let r_rid = hdr.slice::<0, 32>();
-            let kod = Bit::from(r_st == U::<8>::from(0u8));
-            let k_rate = kod & Bit::from(r_rid == U::<32>::from(KOD_RATE));
-            let k_deny = kod
-                & (Bit::from(r_rid == U::<32>::from(KOD_DENY))
-                    | Bit::from(r_rid == U::<32>::from(KOD_RSTR)));
             // Commit the KoD with the miss so backpressure cannot repeat it.
             let send_x = is_miss & miss.ready();
             let w_rate = send_x & self.kr.get();
             let w_deny = send_x & self.kd.get();
             let w_kod = w_rate | w_deny;
-            let bo = w_rate & Bit::from(ecur < U::<8>::from(KOD_POLL_MAX));
-            let enew = (ecur + U::<8>::from(1u8)).slice::<0, 4>();
+            // RFC 5905 §7.4(a). Retire the targeted association first, then
+            // all other associations to the same server. Stay in MISS so
+            // neither new polls nor replies can race the single RAM port.
+            let remaining = self.server_slots.get() & !slot_bit;
+            let more_deny = w_deny & Bit::from(remaining != 0u8);
+            let next_denied = mux(remaining.bit(0), U::<2>::from(0u8),
+                mux(remaining.bit(1), U::<2>::from(1u8),
+                    mux(remaining.bit(2), U::<2>::from(2u8), U::<2>::from(3u8))));
+            // A second legitimate RATE on an older alias increments the
+            // shared exponent once more, up to the local cap. A larger
+            // configured Poll always wins at the point of use.
+            let rate_targets = self.server_slots.get();
+            let shared_set = mux(Bit::from(remaining != 0u8), rate_targets, U::<4>::from(0u8));
+            let enew = mux(Bit::from(ecur < U::<8>::from(KOD_POLL_MAX)),
+                (ecur + U::<8>::from(1u8)).slice::<0, 4>(), U::<4>::from(KOD_POLL_MAX));
             let rxts = self.rxts.get();
             let measure_t1 = mux(interleaved, previous_t1, reply_t1);
             let measure_t2 = mux(interleaved, previous_t2, t2);
@@ -909,7 +1007,11 @@ impl<const TAGGED: bool, C: ConfigSet>
             // RFC 5905 §8: the local precision bounds the apparent delay.
             let rho = prec_pow(precision.get());
             let disp = (prec_pow(r_prec) + rho) + phi;
-            let send_s = is_smp & samples.ready();
+            // The producer only asserts valid with ready. A step while
+            // waiting can discard a private result but cannot retract an
+            // accepted transfer. Queued samples keep their original epoch.
+            let stale_s = is_smp & !reply_current;
+            let send_s = is_smp & reply_current & samples.ready();
             if send_s.to_bool() {
                 samples.send(Sample {
                     epoch: request_epoch,
@@ -928,12 +1030,12 @@ impl<const TAGGED: bool, C: ConfigSet>
 
             // ------------------------------------------- MISS
             if send_x.to_bool() {
-                miss.send(cs);
+                miss.send(PollMiss { demobilize: self.kd.get(), epoch: self.miss_epoch.get(), peer: cs });
             }
 
             // ------------------------------------------- LKP / LWT
-            let send_l4 = is_lkp & !dd_s & !s_v6 & arp_lookup.ready();
-            let send_l6 = is_lkp & !dd_s & s_v6 & nd_lookup.ready();
+            let send_l4 = is_lkp & !rebase_n & !dd_s & !s_v6 & arp_lookup.ready();
+            let send_l6 = is_lkp & !rebase_n & !dd_s & s_v6 & nd_lookup.ready();
             if send_l4.to_bool() {
                 arp_lookup.send(nh4);
             }
@@ -948,7 +1050,11 @@ impl<const TAGGED: bool, C: ConfigSet>
             let _ = nd_rsp.recv_if(take_r6);
             let r4 = arp_rsp.head();
             let r6 = nd_rsp.head();
-            let got = take_r4 | take_r6;
+            // Drain the single outstanding lookup even if a step cancelled
+            // its poll. A late negative result cannot consume the last try.
+            let lookup_done = take_r4 | take_r6;
+            let got = lookup_done & !rebase_n;
+            let cancel_poll = rebase_n & (is_lkp | lookup_done | is_req);
             let found = mux(s_v6, r6.found, r4.found);
             let rmac = mux(s_v6, r6.mac, r4.mac);
             let fail = got & !found;
@@ -965,8 +1071,10 @@ impl<const TAGGED: bool, C: ConfigSet>
 
             // ------------------------------------------- REQ / PAY
             let mac = self.mac.get();
-            let send_q4 = is_req & !s_v6 & req4.ready();
-            let send_q6 = is_req & s_v6 & req6.ready();
+            // A lookup can finish after the timer's generation has changed.
+            // Return to SCAN before starting a new packet in that case.
+            let send_q4 = is_req & !rebase_n & !s_v6 & req4.ready();
+            let send_q6 = is_req & !rebase_n & s_v6 & req6.ready();
             let saved_port = self.m_port.read(ix);
             let allocate_port = Bit::from(saved_port == 0u8);
             // Assign disjoint quarters of the dynamic range to the four
@@ -1007,8 +1115,8 @@ impl<const TAGGED: bool, C: ConfigSet>
                 random_nonce);
             let nonce = mux(xleave, distinct_nonce, classic_nonce);
             let history_age = now.slice::<64, 32>() - previous_t4.slice::<32, 32>();
-            let offer_xleave = xleave & Bit::from(previous_t2 != 0u8)
-                & Bit::from(request_epoch == epoch) & Bit::from(attempts < 2u8)
+            let offer_xleave = xleave & f_sent & Bit::from(previous_t2 != 0u8)
+                & request_current & Bit::from(attempts < 2u8)
                 & Bit::from(history_age < 2048u16);
             let random_receive = wire_timestamp(rnd.get());
             let receive_token = mux(random_receive == token,
@@ -1102,30 +1210,37 @@ impl<const TAGGED: bool, C: ConfigSet>
 
             // ------------------------------------------- per-slot writes
             let burst_n = mux(in_burst, f_burst + U::<3>::from(1u8), f_burst);
-            // fire: pend 1, tries 0, burst + 1, arm 0
-            let fl_fire = (burst_n.zext::<11>() << 3u32)
-                | (fl & U::<11>::from(0b00000000101u16))
-                | U::<11>::from(0b10u8);
+            // Count a poll when it finishes (packet sent or resolution
+            // exhausted). While pending, the fourth iburst poll retains 3
+            // and the first regular poll retains 4, even across a step.
+            let fl_fire = (fl & U::<11>::from(0b00000111101u16)) | U::<11>::from(0b10u8);
             // dead slot in LKP: the poll is abandoned at once (pend 0) and
             // counted as a miss, no lookup (off the SCAN path)
-            let w_dead = is_lkp & dd_s;
+            let w_dead = is_lkp & !rebase_n & dd_s;
             let fl_dead = fl & U::<11>::from(0b11111111101u16);
             // deadline / authentic reply: out 0
             let fl_noout = fl & U::<11>::from(0b11111111110u16);
             // Once sent, burst=7 marks a KoD even for RATE at the poll cap.
             // Preserve regular backoff (or a dead peer) across acquisition.
-            let fl_kod = fl_noout | U::<11>::from(7u8 << 3);
+            // An alias may still be resolving, armed, or awaiting a reply.
+            // Retain only the regular cadence for local loss notifications.
+            let fl_kod = mux(w_deny, U::<11>::from(0b111100u8),
+                fl_noout | U::<11>::from(7u8 << 3));
             let suppressed = f_sent & Bit::from(f_burst == 7u8);
-            let fl_rebase = mux(suppressed, U::<11>::from(0b111100u8),
-                U::<11>::from(1u16 << 10) | (f_sent.zext::<11>() << 2u32));
+            // Only acquisition reopens iburst. A later correction preserves
+            // its remaining count or the regular (possibly backed-off) poll.
+            let acquired = Bit::from((self.rebased.get() & slot_bit) != 0u8);
+            let burst_after_step = mux(acquired | suppressed, f_burst, U::<3>::from(0u8));
+            let fl_rebase = (Bit::from(burst_after_step == 0u8).zext::<11>() << 10u32)
+                | (burst_after_step.zext::<11>() << 3u32) | (f_sent.zext::<11>() << 2u32);
             // lookup failed: tries + 1, or abandon (pend 0, tries 0)
             let fl_fail = mux(
                 give_up,
-                fl & U::<11>::from(0b00000111101u16),
+                (burst_n.zext::<11>() << 3u32) | (fl & U::<11>::from(0b101u8)),
                 (fl & U::<11>::from(0b00000111111u16)) | (tries_n.zext::<11>() << 6u32),
             );
             // request sent: out 1, pend 0, sent 1, tries 0
-            let sent_count = mux(tagged & !f_sent, U::<3>::from(1u8), f_burst);
+            let sent_count = mux(tagged & !f_sent, U::<3>::from(1u8), burst_n);
             let fl_sent = (sent_count.zext::<11>() << 3u32) | U::<11>::from(0b101u8);
             let w_rebase = do_sc & sc_rebase;
             let w_dis = do_sc & sc_dis;
@@ -1157,13 +1272,13 @@ impl<const TAGGED: bool, C: ConfigSet>
                 ),
             );
             let w_t40 = send_p & at40;
-            let tm_we = w_arm | w_fire | fail | w_t40;
+            let tm_we = w_arm | w_fire | fail | w_t40 | w_deny;
             // A new provisional timing record supersedes the prior SFD.
             // This also invalidates it when the new nonce is armed.
             let anchors = mux(confirmed, hits, U::<4>::from(0u8));
             let reset_anchor = mux(tm_we | w_dis, slot_bit, U::<4>::from(0u8));
             let retire = anchors
-                | mux(w_dis | w_dl | w_rebase, slot_bit, U::<4>::from(0u8));
+                | mux(w_dis | w_dl | w_rebase | w_deny, slot_bit, U::<4>::from(0u8));
             let armed = mux(w_t40, slot_bit, U::<4>::from(0u8));
             let write_t1 = mux(tagged, confirmed, w_t40);
             let t1_slot = mux(tagged, stamp_slot, ix);
@@ -1172,8 +1287,20 @@ impl<const TAGGED: bool, C: ConfigSet>
             let tm_fail = (tm.slice::<32, 64>().zext::<96>() << 32u32) | now_t.zext::<96>();
             let tm_t40 =
                 (now_t.zext::<96>() << 64u32) | (now_s.zext::<96>() << 32u32) | m_rt.zext::<96>();
-            let tm_wd = mux(w_arm | w_fire, tm_fire, mux(fail, tm_fail, tm_t40));
+            let tm_wd = mux(w_arm | w_fire | w_deny, tm_fire, mux(fail, tm_fail, tm_t40));
 
+            // The first shared interval starts at acceptance. Refresh the
+            // interval on a provisional TX and again when the confirmed
+            // SFD reaches this clock domain. Use the local receipt tick so
+            // an older in-flight confirmation cannot move the guard back.
+            // A failed resolution also yields the turn to the next alias.
+            let rotate = w_t40 | (fail & give_up);
+            let serving = mux(w_rate, rate_targets, group);
+            let advance_group = (rotate | w_rate) & Bit::from(serving != 0u8);
+            let forget = mux(w_dis | w_deny, slot_bit, U::<4>::from(0u8));
+            let prior = self.rate_prior.get();
+            let next_prior = mux(advance_group, (prior & !serving) | slot_bit, prior);
+            let refresh = anchors | mux(rotate, slot_bit, U::<4>::from(0u8));
             // ------------------------------------------- next state
             let sc_next = mux(
                 sc_dis | sc_fire,
@@ -1222,6 +1349,11 @@ impl<const TAGGED: bool, C: ConfigSet>
                 "a Sample is sent only in SMP, for an authentic reply"
             );
             check!(
+                !send_s | !tagged | (!now.bit(15) & Bit::from(request_epoch == now.slice::<0, 16>())
+                    & Bit::from(self.rx_epoch.get() == now.slice::<0, 16>())),
+                "T1 and T4 must belong to the current usable clock generation"
+            );
+            check!(
                 !(send_s & send_x),
                 "a Sample and a miss never share a cycle"
             );
@@ -1246,6 +1378,19 @@ impl<const TAGGED: bool, C: ConfigSet>
                 !(self.kr.get() & self.kd.get()),
                 "a reply is at most one kind of KoD"
             );
+            check!(!(is_chk & ignored_kod) | !(w_auth | wait_tx),
+                "a kiss without a protocol action leaves the poll open");
+            check!(!w_deny | Bit::from((self.server_slots.get() & slot_bit) != 0u8),
+                "retire only slots matching the rejecting server");
+            check!(!more_deny | Bit::from(next_denied != cs),
+                "each accepted retirement advances to a distinct slot");
+            check!(!((send_l4 | send_l6 | send_q4 | send_q6) & Bit::from(group != 0u8))
+                | (Bit::from(group_elapsed >= ticks) & Bit::from((pending & group) == 0u8)),
+                "a group under RATE cannot resolve or send before its shared interval");
+            check!(!w_rate | Bit::from((rate_targets & slot_bit) != 0u8),
+                "a RATE targets the matching server");
+            cover!(w_rate & Bit::from(remaining != 0u8), "one RATE paces multiple associations");
+            cover!(more_deny, "one server denies multiple associations");
             cover!(to_c2, "a reply is accepted");
             cover!(is_chk & !auth, "a reply is dropped as not authentic");
             cover!(send_s, "a Sample is sent");
@@ -1266,13 +1411,15 @@ impl<const TAGGED: bool, C: ConfigSet>
                     token_ok: self.token_hi.get() & Bit::from(data == token.slice::<0, 32>()),
                 },
                 to_c2 ? m_path: Bit::One,
-                send_s | send_x | take_m ? m_path: Bit::Zero,
+                send_s | stale_s | send_x | take_m ? m_path: Bit::Zero,
                 pt0: pe0.slice::<0, 5>(),
                 pt1: pe1.slice::<0, 5>(),
                 pt2: pe2.slice::<0, 5>(),
                 pt3: pe3.slice::<0, 5>(),
                 t1p: now.slice::<32, 64>() + (mux(s_v6, tx_latency6.get(), tx_latency4.get()) + mux(cmac, U::<64>::from(Self::TX_ADJ), U::<64>::from(0u8))),
-                t1_epoch: epoch,
+                last_epoch: epoch,
+                !is_miss ? miss_epoch: epoch,
+                rebase_pending: rebases & !mux(w_rebase, slot_bit, U::<4>::from(0u8)),
                 scan_action: action_n,
                 w_rebase ? rebased: self.rebased.get() | slot_bit,
                 scan_ready: is_scan & !self.scan_ready.get(),
@@ -1280,8 +1427,10 @@ impl<const TAGGED: bool, C: ConfigSet>
                 take_m ? {
                     st: U::<4>::from(S_RX),
                     cs: m_idx,
+                    server_slots: server_slots,
                     hit: m_hit,
                     rxts: mh.rx_ts,
+                    rx_epoch: mh.rx_epoch,
                     pos: U::<7>::from(0u8),
                     ext_left: U::<14>::from(0u8), ext_short: Bit::Zero, ext_bad: Bit::Zero,
                     cmac_partial: Bit::Zero,
@@ -1302,7 +1451,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     ext_left: ext_left, ext_bad: ext_bad | complement,
                 },
                 use_port & (send_q4 | send_q6) & allocate_port ? m_port.at(ix): new_port,
-                use_port & w_dis ? m_port.at(ix): U::<16>::from(0u8),
+                use_port & (w_dis | w_deny) ? m_port.at(ix): U::<16>::from(0u8),
                 auth_take ? cmac_rx_pos: auth_next,
                 auth_take & (Bit::from(b.keep != 15u8) | b.err) ? cmac_partial: Bit::One,
                 covered_take ? cmac_rx_shift: packed.slice::<0, 96>(),
@@ -1341,7 +1490,9 @@ impl<const TAGGED: bool, C: ConfigSet>
                     plo: p_lo,
                     phi: p_hi,
                 },
-                send_s | send_x ? st: U::<4>::from(S_SCAN),
+                w_deny ? server_slots: remaining,
+                more_deny ? cs: next_denied,
+                send_s | stale_s | (send_x & !more_deny) | cancel_poll ? st: U::<4>::from(S_SCAN),
                 send_l4 | send_l6 ? st: U::<4>::from(S_LWT),
                 w_dead ? st: U::<4>::from(S_MISS),
                 got ? {
@@ -1377,7 +1528,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                 fl_we ? m_fl.at(ix): fl_wd,
                 tm_we ? m_tm.at(ix): tm_wd,
                 write_t1 ? m_t1.at(t1_slot): t1_value,
-                w_t40 ? request_epoch.at(ix): self.t1_epoch.get().zext::<1>(),
+                send_q4 | send_q6 ? request_epoch.at(ix): epoch,
                 w_t40 ? m_org.at(ix): nonce,
                 xleave & w_t40 ? xleave_token.at(ix): x_receive,
                 xleave & w_t40 & Bit::from(x_receive != 0u8) ?
@@ -1390,16 +1541,33 @@ impl<const TAGGED: bool, C: ConfigSet>
                     xleave_t1.at(ix): reply_t1,
                     xleave_t4.at(ix): rxts,
                 },
-                send_s | w_dis | w_rebase ? m_last_t3.at(ix): mux(send_s, t3, U::<64>::from(0u8)),
+                send_s | w_dis | w_rebase | w_deny ? m_last_t3.at(ix): mux(send_s, t3, U::<64>::from(0u8)),
                 // Per-slot KoD state: cleared when the slot is disabled.
                 w_dis & ix0 ? { kx0: U::<4>::from(0u8), dd0: Bit::Zero },
                 w_dis & ix1 ? { kx1: U::<4>::from(0u8), dd1: Bit::Zero },
                 w_dis & ix2 ? { kx2: U::<4>::from(0u8), dd2: Bit::Zero },
                 w_dis & ix3 ? { kx3: U::<4>::from(0u8), dd3: Bit::Zero },
-                bo & ix0 ? kx0: enew,
-                bo & ix1 ? kx1: enew,
-                bo & ix2 ? kx2: enew,
-                bo & ix3 ? kx3: enew,
+                rate_prior: next_prior & !forget,
+                rate_set0: mux(w_rate & rate_targets.bit(0), shared_set,
+                    mux(forget.bit(0), U::<4>::from(0u8), self.rate_set0.get() & !forget)),
+                rate_set1: mux(w_rate & rate_targets.bit(1), shared_set,
+                    mux(forget.bit(1), U::<4>::from(0u8), self.rate_set1.get() & !forget)),
+                rate_set2: mux(w_rate & rate_targets.bit(2), shared_set,
+                    mux(forget.bit(2), U::<4>::from(0u8), self.rate_set2.get() & !forget)),
+                rate_set3: mux(w_rate & rate_targets.bit(3), shared_set,
+                    mux(forget.bit(3), U::<4>::from(0u8), self.rate_set3.get() & !forget)),
+                w_rate & rate_targets.bit(0) ? kx0: enew,
+                w_rate & rate_targets.bit(1) ? kx1: enew,
+                w_rate & rate_targets.bit(2) ? kx2: enew,
+                w_rate & rate_targets.bit(3) ? kx3: enew,
+                changed | (w_rate & rate_targets.bit(0)) | Bit::from((self.rate_set0.get() & refresh) != 0u8)
+                    ? rate_at0: now_t,
+                changed | (w_rate & rate_targets.bit(1)) | Bit::from((self.rate_set1.get() & refresh) != 0u8)
+                    ? rate_at1: now_t,
+                changed | (w_rate & rate_targets.bit(2)) | Bit::from((self.rate_set2.get() & refresh) != 0u8)
+                    ? rate_at2: now_t,
+                changed | (w_rate & rate_targets.bit(3)) | Bit::from((self.rate_set3.get() & refresh) != 0u8)
+                    ? rate_at3: now_t,
                 w_deny & ix0 ? dd0: Bit::One,
                 w_deny & ix1 ? dd1: Bit::One,
                 w_deny & ix2 ? dd2: Bit::One,

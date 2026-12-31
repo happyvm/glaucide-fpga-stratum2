@@ -5,10 +5,9 @@ Rust qui implémente le trait `ConfigSet` (`rtl/src/config.rs`). Changer une adr
 régénérer le Verilog et de refaire le bitstream. Il n'y a pas de DHCP, BOOTP ni DHCPv6, et pas de SLAAC
 (décision du propriétaire, [architecture.md](architecture.md)).
 
-Les exemples de ce guide ont été compilés : un jeu `LabNet` (section 6) a été ajouté dans une copie du dépôt,
-sélectionné dans `top.rs` comme décrit en section 3, et `top_gen` (avec et sans `--with-client`) a produit le
-Verilog attendu (adresses du jeu dans les fils `local_mac`, `local_ip4`, `local_gua`). Une violation du
-contrôle des 24 bits (section 4) a produit l'erreur de compilation citée. Rien n'a été essayé sur une carte.
+Le [générateur](../rtl/src/bin/top_gen.rs#L170) sélectionne un profil à la génération.
+Les clés amont du profil Chrony sont lues à la compilation de Rust. Le fichier des
+clés serveur est lu lors de l’exécution de `top_gen`. Ces étapes sont distinctes.
 
 ## 1. Les constantes de `ConfigSet`
 
@@ -24,10 +23,13 @@ contrôle des 24 bits (section 4) a produit l'erreur de compilation citée. Rien
 | `UPSTREAM` | `[(bool, u128, bool); 4]` | quatre emplacements d'amont : (est IPv6, adresse, activé). Une adresse IPv4 occupe les 32 bits de poids faible | pas de nom DNS ; un emplacement désactivé (`(false, 0, false)`) est ignoré |
 | `POLL_LOG2` | `u8` | intervalle d'interrogation en puissance de deux secondes (6 = 64 s) | 4 à 10 : vérifié à la compilation |
 | `PRECISION_LOG2` | `i8` | champ *precision* des réponses (-24 = environ 60 ns) | non vérifié |
-| `RATE_LIMIT_PER_S` | `u16` | réponses autorisées par seconde et par source | 0 = illimité |
-| `KOD_ENABLE` | `bool` | répondre par un Kiss-o'-Death `RATE` (48 octets) à une source limitée au lieu de se taire : chrony et ntpd ralentissent alors (RFC 8633) ; `Board` : `true`, `Test` : `false`. `Board::RATE_LIMIT_PER_S` doit valoir 0 ou au moins 4 (l'`iburst` de chrony interroge 4 fois par seconde : `docs/chrony-interop.md` C3) |
-| `RATE_SECRET` | `u64` | clé secrète du hachage du limiteur de débit (qui décide de la case de chaque source) | **choisir une valeur aléatoire par déploiement** (`python3 -c 'import secrets; print(hex(secrets.randbits(64)))'`), ne pas la publier ; 0 déconseillé ; les valeurs de `Board` et `Test` sont publiques |
-| `ENTROPY_SEED` | `u64` | graine par carte du générateur de nonce du client (`entropy.rs`) : à personnaliser à chaque déploiement ; pas de générateur matériel vrai, voir `docs/security.md` F3 |
+| `RATE_LIMIT_PER_S` | `u16` | quota par compteur et par seconde NTP, avant admission probabiliste et KoD | 0 désactive la limite. Pour `Board`, choisir 0 ou au moins 4 |
+| `KOD_ENABLE` | `bool` | envoyer un KoD `RATE` pour une requête valide au-delà du quota qui ne bénéficie pas de l’admission probabiliste | concerne le serveur uniquement. Le client traite les KoD reçus dans les deux réglages |
+| `RATE_SECRET` | `u64` | paramètre de répartition du limiteur | valeur propre à chaque déploiement, vérifier avec `Checks`. Le [générateur local](../tools/gen_rate_secret.py) applique les critères de répartition |
+| `ENTROPY_SEED` | `u64` | graine par carte du générateur du client | remplacer la valeur publique de développement avant tout déploiement privé |
+| `RANDOMIZE_UPSTREAM_PORT` | `bool` | port dynamique par association | activé sur `BoardFrance` scindé |
+| `UPSTREAM_XLEAVE` | `bool` | mode entrelacé du client | option du profil Chrony |
+| `UPSTREAM_CMAC` | `[(u32, u128); 4]` | identifiant et clé par amont | par défaut, reprend `CMAC_KEY_ID` et `CMAC_KEY`. Zéro pour les deux désactive la signature |
 
 ### Ce que `config.rs` en déduit
 
@@ -48,7 +50,7 @@ l'EUI-64 complet. Exemple : MAC `02:4e:54:50:00:01` impose une adresse globale s
 (`...:50:1` = `0x500001`), comme `2001:db8:0:1::50:1` du jeu `Board`. Avec une MAC se terminant par `:00:02`, c'est
 `...:50:2`.
 
-### Règles de routage des amonts (`ntp_client.rs`)
+### Règles de routage des amonts (`ntp_client32.rs`)
 
 - **IPv4** : l'amont est joint directement si `(adresse & NETMASK4) == (LOCAL_IP4 & NETMASK4)`, sinon via
   `GATEWAY_IP4`. La carte résout ce saut par ARP (en l'attendant jusqu'à 8 essais environ).
@@ -60,9 +62,47 @@ l'EUI-64 complet. Exemple : MAC `02:4e:54:50:00:01` impose une adresse globale s
 - **Réponses** : un amont n'est reconnu que si l'adresse source de la réponse est exactement son adresse
   configurée et le port source 123.
 
+### Choix des amonts
+
+Prévoir un seul emplacement actif par couple famille IP et adresse. Vérifier les doublons dans
+`UPSTREAM` avant la génération. Le [générateur Chrony](../rtl/src/bin/top_gen.rs) vérifie la cohérence
+de l’identifiant et de la clé pour chaque emplacement actif et exige au moins un amont signé.
+Il laisse passer deux entrées de même adresse, y compris si une seule est signée. Un refus
+`DENY` ou `RSTR` validé sur l’une retire alors les deux. Un `RATE` accepté ralentit les deux.
+Les autres codes de strate zéro, dont `INIT` et `STEP`, laissent le sondage en cours ouvert.
+Voir les [risques associés](security.md#refus-des-amonts-r02).
+
+Avec `RANDOMIZE_UPSTREAM_PORT = true`, chaque association reçoit un port distinct de la plage
+49 152 à 65 535, conservé entre sondages. Avec la valeur par défaut `false`, utilisée par
+`BoardChrony`, les associations utilisent toutes UDP/123. Si plusieurs ciblent la même adresse,
+le [premier emplacement en attente](../rtl/src/ntp_client32.rs#L828) par ordre d’indice a priorité.
+En cas d’erreur d’origine ou de CMAC, les autres sondes ouvertes ne sont pas examinées.
+
+Après `RATE`, plusieurs associations vers le même serveur se partagent une seule cadence.
+Par exemple, avec `POLL_LOG2 = 4`, le premier recul donne une admission toutes les 32 s
+au plus pour le groupe. Deux associations servies à tour de rôle attendent donc au moins
+deux intervalles pour retrouver leur tour. Le délai de confirmation du SFD peut encore
+espacer ces admissions. Le [banc du lot 20](reports/kod-policy-20261230/README.md)
+observe la décision du client. Une trame déjà remise à UDP peut encore être émise.
+
+**Garder la configuration du groupe stable pendant la limitation.** Le client mémorise
+les membres à la réception du KoD. Il sait retirer un membre désactivé. L’ajout, la
+réactivation ou le changement d’adresse d’un emplacement pendant le recul ne garantit
+pas son rattachement au groupe existant. Les clés et les ports locaux ne séparent pas
+les cadences. Pour remplacer un groupe entier, repartir d’une configuration cohérente
+après reset commun.
+
+Sur la carte à configuration statique, l’interdiction persiste après un saut d’horloge et
+jusqu’au reset commun. Sur un banc qui pilote les entrées d’activation, laisser le client
+terminer les retraits du groupe, faire constater la désactivation de l’emplacement par son
+balayage et vider les files de mesures et de pertes avant de le réactiver. La génération de
+[PollMiss](architecture.md#mesures-amont) identifie les sauts d’horloge. Elle ne change pas
+lorsqu’un emplacement est réutilisé. Un ancien retrait encore en file pourrait donc effacer
+les nouvelles mesures du même emplacement.
+
 ## 2. Valeurs par défaut
 
-Deux jeux existent dans `config.rs` :
+Les deux jeux de base de [config.rs](../rtl/src/config.rs) sont comparés ci-dessous. Les variantes de banc figurent en section 3.
 
 | Constante | `Board` (cartes `ArtyBoard` et `ArtyBoardWithClient`) | `Test` (tests, modèle Python) |
 |---|---|---|
@@ -75,46 +115,50 @@ Deux jeux existent dans `config.rs` :
 | `POLL_LOG2` | 6 | 6 |
 | `PRECISION_LOG2` | -24 | -24 |
 | `RATE_LIMIT_PER_S` | 8 | 8 |
-| `KOD_ENABLE` | `bool` | répondre par un Kiss-o'-Death `RATE` (48 octets) à une source limitée au lieu de se taire : chrony et ntpd ralentissent alors (RFC 8633) ; `Board` : `true`, `Test` : `false`. `Board::RATE_LIMIT_PER_S` doit valoir 0 ou au moins 4 (l'`iburst` de chrony interroge 4 fois par seconde : `docs/chrony-interop.md` C3) |
+| `KOD_ENABLE` | `true` | `false` |
 
 Les amonts de `Board` sont des **adresses de documentation fictives** : ils doivent être remplacés avant tout
 usage réel. Ne modifiez pas `Test` : les tests et les vecteurs de référence en dépendent.
 
 ## 3. Choisir le jeu utilisé par la carte
 
-Il n'y a pas d'option de ligne de commande : le jeu est un paramètre de type des deux alias de carte de
-`rtl/src/top.rs`, et `top_gen` (`rtl/src/bin/top_gen.rs`) construit ces alias.
+Pour le chemin scindé, exécuter depuis la racine du dépôt après installation des dépendances.
 
-1. Ajoutez votre jeu à la suite de `rtl/src/config.rs` (copie de `Board` : section 5) et son contrôle :
-   `const _: () = Checks::<MonReseau>::OK;`.
-2. Dans `rtl/src/top.rs`, remplacez `crate::config::Board` par votre type à **deux endroits** :
-
-```rust
-// carte stratum 2 (aux environs de la ligne 634)
-pub type ArtyBoardWithClient = ArtyTopOf<
-    crate::phy_init::Board,                 // temporisations du PHY : NE PAS toucher
-    crate::top_client::ArtyCoreClient<
-        ClkRx,
-        ClkTx,
-        crate::config::MonReseau,           // était crate::config::Board
-        crate::clock::DisciplinedClock,
-    >,
->;
-
-// carte serveur seul (aux environs de la ligne 1137)
-pub type ArtyBoard = ArtyTop<crate::config::MonReseau, Standalone, crate::phy_init::Board>;
+```sh
+cargo run --offline --locked --release -p ntp_fpga --bin top_gen -- \
+  out/fr --with-client --native32 --split-clocks --fr-upstream
 ```
 
-3. Régénérez : `cargo run -p ntp_fpga --bin top_gen` (et `-- --with-client`), puis refaites le bitstream.
-   `top_gen.rs` n'est pas modifié. Vérifiez que `out/top/arty_top.v` contient vos adresses (les fils
-   `local_mac`, `local_ip4`, `local_ll`, `local_gua` du module de configuration sont des constantes binaires).
+| Option de profil scindé | Jeu | Amonts |
+|---|---|---|
+| Aucune | `Board` | Adresses de documentation |
+| `--fr-upstream` | `BoardFrance` | Quatre amonts IPv4, NTP classique |
+| `--aconet-upstream` | `BoardAconet` | Un amont IPv4 |
+| `--cmac-upstream` | `BoardChrony` | [Configuration de banc](bringup-debug.md#chrony-local-comme-amont-aes-cmac), au moins un amont actif signé |
 
-**Ne confondez pas** `crate::phy_init::Board` (temporisations du PHY : reset, attente, MDC) avec
-`crate::config::Board` (adresses). Seul le second se remplace.
+Ces options sont mutuellement exclusives. Le [serveur mixte](server-cmac.md) demande
+en plus `--cmac-server-keys=FICHIER` avec le signe égal. Pour les canaux, choisir
+au plus une option parmi `--stock-channels`, `--full-metadata` et
+`--full-selection-queues`. Par défaut, les canaux sont compacts en mode scindé.
+
+Le [parseur](../rtl/src/bin/top_gen/options.rs) rejette les options inconnues ou
+répétées, les conflits, les options propres au mode scindé en dehors de ce mode
+et tout second répertoire de sortie. Une syntaxe incorrecte, un fichier absent
+ou une table invalide provoquent un échec avant création des sorties. Un ancien
+dossier peut donc contenir une image antérieure. Toujours contrôler le code
+de sortie avant d’utiliser les fichiers.
+
+Pour ajouter un jeu privé, déclarer un type comme en section 5 dans `rtl/src/config.rs`,
+puis sélectionner ce type dans la branche scindée de
+[`top_gen`](../rtl/src/bin/top_gen.rs#L188) en remplaçant le paramètre de type de
+`split_board::<Board>` pour le profil sans option. Recompiler et générer sans les
+trois options de profil. Vérifier les adresses et les ports sur le Verilog produit.
+Modifier seulement les alias mono-horloge de `top.rs` ne change pas le profil scindé.
+Conserver `phy_init::Board` pour les temporisations du PHY.
 
 N'éditez pas `Board` en place : `rtl/tests/config.rs` (`board_wires_carry_the_board_constants`, etc.) compare
 ses constantes à des valeurs attendues et échouerait. Un jeu séparé laisse la suite de tests intacte. Les
-tests du top (`top.rs`, `top_client.rs`) utilisent leurs propres jeux (`Test`, `CliCfg`) et ne sont pas
+tests des cartes (`top.rs`, `top_split32.rs`) utilisent leurs propres jeux (`Test`, `CliCfg`) et ne sont pas
 touchés par ce changement.
 
 ## 4. Contrôles à la compilation
@@ -127,6 +171,7 @@ Ils s'exécutent quand le jeu est utilisé (`Checks::<C>::OK`, forcé par `Confi
 | `GATEWAY_IP6` multicast ou `::` | `GATEWAY_IP6 must not be multicast (ff00::/8) nor unspecified (::)` |
 | `LOCAL_MAC` non unicast, ou qui dépasse 48 bits | `LOCAL_MAC must be a 48-bit unicast address` |
 | 24 bits de poids faible de `LOCAL_GUA` différents de ceux de l'adresse lien-local | `LOCAL_GUA and the link-local address must share their low 24 bits (one sn_low)` |
+| `RATE_SECRET` mal réparti sur les suites contrôlées | `RATE_SECRET spreads consecutive addresses badly (rate-limiter hash): pick another value with tools/gen_rate_secret.py` |
 | `POLL_LOG2` hors de 4..=10 | `POLL_LOG2 must be in 4..=10` |
 
 Le compilateur les affiche sous la forme `error[E0080]: evaluation panicked: <message>` (le troisième a
@@ -141,7 +186,7 @@ son propre amont), doublons dans `UPSTREAM`, valeur de `PRECISION_LOG2`, adresse
 
 ## 5. Écrire son propre jeu
 
-Copiez `Board` (toutes les constantes sont obligatoires, le trait n'a pas de valeur par défaut) :
+Le jeu suivant utilise les valeurs par défaut du trait pour les options du client. Ses constantes sont publiques et réservées aux essais.
 
 ```rust
 /// Mon réseau.
@@ -164,8 +209,9 @@ impl ConfigSet for MonReseau {
     const POLL_LOG2: u8 = 6;
     const PRECISION_LOG2: i8 = -24;
     const RATE_LIMIT_PER_S: u16 = 8;
-    const RATE_SECRET: u64 = 0x0123_4567_89AB_CDEF; // à remplacer par une valeur aléatoire
-    const ENTROPY_SEED: u64 = 0x7C1A_92E4_5B0D_38F6; // per-device random value
+    const KOD_ENABLE: bool = true;
+    const RATE_SECRET: u64 = Board::RATE_SECRET; // exemple public à remplacer
+    const ENTROPY_SEED: u64 = 0x7C1A_92E4_5B0D_38F6; // exemple public à remplacer
 }
 const _: () = Checks::<MonReseau>::OK;
 ```
@@ -176,7 +222,7 @@ IPv6 s'écrit en huit groupes de 16 bits (`2001:db8::50:2` = `0x2001_0DB8_0000_0
 
 ## 6. Exemple complet : réseau de laboratoire 192.0.2.0/24 et 2001:db8::/64, deux amonts
 
-C'est le jeu `MonReseau` ci-dessus (nom d'essai : `LabNet`). Réseau :
+Le jeu `MonReseau` ci-dessus utilise les adresses suivantes.
 
 | Élément | Valeur |
 |---|---|
@@ -195,14 +241,13 @@ alors 3). Pour la mise en service, voir [bringup.md](bringup.md).
 |---|---|
 | DHCP, BOOTP, DHCPv6, SLAAC | absents par décision (trames DHCP abandonnées) ; tout est statique |
 | Décalage de stratum | fixe : annoncé = stratum de l'amont + 1 (`STRATUM_OFFSET` a été supprimé) ; pas de stratum forcé |
-| KoD (`RATE`) | non configurable par `ConfigSet` : l'entrée `kod_enable` du serveur est reliée à 0 (`tie(Bit::Zero)` dans `top.rs` et `top_client.rs`, après `rate_limit`). Une requête limitée reste **sans réponse** |
 | Nom DNS d'amont | non (adresses seulement) |
 | Nombre d'amonts | 4 emplacements, fixe |
 | Adresse MDIO du PHY | fixée à 1 (strap de l'Arty) dans le top |
 | Temporisations du PHY | `phy_init::Board` (reset 10 ms, attente 200 ms, sondage 100 ms), pas dans `ConfigSet` |
 | Longueur du préfixe IPv6 | /64 supposé pour décider « sur le lien » |
-| Authentification, NTS, mode symétrique, broadcast, mode 6/7 | non implémentés |
-| Adaptation du poll | non : `POLL_LOG2` est appliqué tel quel (le servo borne 4..10) |
+| NTS, mode symétrique, broadcast, modes 6/7 | hors profil |
+| Adaptation du poll | `POLL_LOG2` fixe la période nominale. Le [recul partagé](architecture.md#cadence-après-rate) atteint Poll 10. À 1 024 s, il ne reste [aucune marge de fraîcheur](reports/rust-review-20261222/third-pass.md). Avec plusieurs membres, chacun peut attendre plusieurs intervalles. |
 
 ## 8. Pièges
 
@@ -213,14 +258,15 @@ alors 3). Pour la mise en service, voir [bringup.md](bringup.md).
    bits de poids faible de `LOCAL_GUA` (erreur de compilation sinon).
 4. **Deux cartes sur le même réseau** : deux MAC distinctes, deux adresses distinctes. Aucune détection
    d'adresse en double (pas de sonde ARP).
-5. **Limite de débit** : `RATE_LIMIT_PER_S = 8` par source. Fenêtres d'une seconde calées sur les secondes NTP :
-   un client en `minpoll 0` (1 requête par seconde) passe, un test de charge depuis une seule adresse non.
-   La limite est par adresse IPv4, par /64 en IPv6, avec une table de 4 096 mots indexée par un hachage à clé
-   secrète (`RATE_SECRET`) : des sources différentes peuvent encore partager un compteur, mais pas par choix d'un
-   attaquant. Au-delà de la limite, une requête sur 16 reçoit quand même une réponse (fuite, `RL_LEAK_LOG2`). 0 désactive la limite (à ne pas faire sur un réseau exposé).
-6. **Résolution ARP/NS en panne** : un amont IPv4 hors du masque passe par la passerelle ; si la passerelle ne
-   répond pas à l'ARP, la résolution est abandonnée après environ 0,2 s et la carte réessaie au poll suivant.
-   Une seule résolution ARP à la fois : un voisin muet retarde les autres adresses (délai 0,67 s).
+5. **Limite de débit**. Le profil français réserve huit admissions par compteur et par seconde NTP.
+   L’adresse IPv4 ou le préfixe IPv6 /64 sélectionne l’un des 4 096 compteurs partagés.
+   Plusieurs sources peuvent donc partager le quota. Au-delà, la probabilité nominale
+   d’une réponse horaire est de 1/16. Les autres requêtes valides reçoivent un KoD `RATE`
+   si `KOD_ENABLE` vaut vrai, sinon elles sont abandonnées. Le quota ne borne donc
+   pas le nombre total de réponses. Voir [la revue de sécurité](security.md).
+6. **Résolution ARP/NS en panne**. La temporisation de 2²⁶ cycles représente
+   environ 1,342 s à 50 MHz et 0,671 s à 100 MHz. Une résolution en cours peut
+   retarder les autres adresses. [Mesure et périmètre](reports/rust-review-20261222/README.md)
 7. **Mauvaise précision annoncée** : `PRECISION_LOG2 = -24` suppose l'erreur d'horodatage à 40 ns de
    granularité du MII (à mesurer sur la carte, [bringup.md](bringup.md)) ; ne l'abaissez pas sans mesure.
 8. **Resynthèse nécessaire** : toute modification de configuration oblige à régénérer le Verilog et à

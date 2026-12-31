@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+[options]
+prove: mode prove
+prove: aigsmt none
+cover: mode cover
+cover: depth 13
+[engines]
+prove: abc pdr
+cover: smtbmc z3
+[script]
+read_verilog -formal -sv sync_engine_state.v sync_status_send.v sync_status_receive.v epoch_status.sv
+prep -top epoch_status -flatten
+[files]
+sync_engine_state.v
+sync_status_send.v
+sync_status_receive.v
+epoch_status.sv

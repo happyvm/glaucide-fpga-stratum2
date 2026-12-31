@@ -1,4 +1,59 @@
-# Revue de sécurité (T5.5)
+# Sécurité du serveur NTP
+
+## Audit défensif du profil scindé au 30 décembre 2026
+
+**Décision proposée — maintenir le périmètre laboratoire.** Le [bilan local](reports/audit-20261230/README.md)
+porte sur `73712ac`. La section historique T5.5 décrit une architecture antérieure.
+En particulier, les indications de réponse limitée à 48 octets, de silence après quota
+ou de table à 64 entrées ne s’appliquent pas au profil français actuel.
+
+La [politique d’admission IPv4 et IPv6](reports/network-20261230/ip/README.md) du profil scindé v9 accepte les options IPv4 valides hors routage par source et les fragments atomiques IPv6 suivis directement d’UDP. Les lignes T5.5 consacrées aux en-têtes IP décrivent le chemin historique. Les [essais N01](reports/network-20261230/README.md) vérifient les décisions du profil actuel sur des corpus finis en simulation.
+
+Le [modèle de menaces du service mixte](reports/audit-20261230/glaucide-fpga-stratum2-threat-model.md)
+analyse séparément le LAN et une éventuelle ouverture Internet. La voie en clair est intentionnelle.
+La [grille de maturité](reports/audit-20261230/maturity.md) couvre aussi les outils et la livraison.
+
+| Scénarios | LAN | Internet | Condition de réévaluation |
+|---|---|---|---|
+| TM-001 à TM-003 · profil, amonts et temps publié | Élevé | Élevé | Profil confirmé indépendamment, reprise des amonts et cohérence des réponses démontrées |
+| TM-004 et TM-005 · volume de sortie et contention | Moyen | Élevé | Vérifier le budget global, les pertes, la progression et T3 − SFD sous concurrence |
+| TM-006 et TM-007 · voisinage et diagnostic | Moyen | Moyen | Revoir en cas de changement du périmètre local ou d’exposition de la supervision |
+| TM-008 et TM-009 · secrets et livraison | Moyen | Moyen | Relever la priorité si les artefacts sensibles sortent du périmètre contrôlé |
+
+Ce classement suppose que seul UDP/123 serait rendu public. Le niveau de risque et la priorité de qualification répondent à deux questions différentes. La précision de T3 reste un objectif P0 sur le LAN.
+
+| Actif et frontière de confiance | Contrôle vérifié | Risque résiduel et décision |
+|---|---|---|
+| Temps publié aux clients | Le profil français utilise quatre amonts IPv4 et des ports dynamiques. La majorité de démarrage exige trois sources. | Les [amonts français](../rtl/src/config.rs#L239) ne sont pas signés par la table serveur. Qualifier les sources indépendamment et rejouer les cas de [perte de majorité](reports/rust-review-20261222/README.md) et les [transitions de vote corrigées](reports/roadmap-20261230/README.md). |
+| Clients UDP/123 | Le [profil mixte](server-cmac.md) garde la voie en clair. Les réponses NTP classiques font 48 octets, les signées 68 avec le tag et son identifiant, y compris pour un KoD signé. | Une réponse peut être réfléchie vers l’adresse source. Une borne sur la charge NTP ne démontre ni une borne globale sur les réponses ni le coût de l’ensemble du trafic Ethernet. Restreindre le trafic admissible en amont et vérifier la politique de sortie. |
+| Capacité et disponibilité | Le [limiteur](../rtl/src/ntp_server32.rs#L594) utilise [4 096 entrées](../rtl/src/ntp_server32.rs#L125), seconde NTP sur 32 bits et compteur sur 16 bits. L’adresse IPv4 ou le /64 IPv6 détermine le compteur. | Collisions possibles. Huit admissions par compteur et par seconde, puis admission probabiliste nominale de 1/16. Le [câblage](../rtl/src/top_split32.rs#L556) active aussi les KoD `RATE`. Définir un budget total incluant réponses horaires et KoD, puis vérifier l’équité entre familles et associations. |
+| Réseau local | [Expiration ARP et NDP](reports/neighbor-20261230/README.md) après 128 tops réseau, renouvellement à la demande et refus des annonces spontanées vérifiés en simulation. | Une réponse sollicitée ne prouve pas l’identité du voisin. Qualifier le comportement sur carte et conserver le contrôle du lien local. [Cas IPv6](reports/rust-review-20261222/second-pass.md). |
+| Génération et clés | Le [lecteur](../rtl/src/bin/top_gen.rs#L43) vérifie les identifiants, les formats, les valeurs nulles et les doublons du fichier. La [validation des options](../rtl/src/bin/top_gen/options.rs) rejette les arguments ambigus avant écriture. | Une génération refusée laisse intactes les anciennes sorties. Vérifier le code de retour. Vérifier la configuration effective. Remplacer les constantes publiques `RATE_SECRET` et `ENTROPY_SEED`. Protéger les entrées, le Verilog, les répertoires de compilation, les checkpoints et le bitstream. Tester la rotation avant livraison. |
+| Observabilité | L’[exporteur](../tools/ntpperf/uart_exporter.py#L75) écoute par défaut sur `127.0.0.1:9812`. Le serveur HTTP intégré ne contrôle pas les lecteurs. | Pour une écoute distante, limiter l’accès au collecteur autorisé. Séparer les sessions de mesure par démarrage et contrôler la complétude des trames. Le diagnostic peut présenter un [état historique comme courant](reports/rust-review-20261222/third-pass.md). |
+| Construction locale | TxHDL est épinglé par [setup.sh](../tools/setup.sh), Cargo utilise le verrou du dépôt. | Les définitions GitHub Actions historiques contiennent des déclencheurs. Vérifier leur désactivation avant publication. Le statut distant et les avis de sécurité des dépendances restent à examiner séparément. |
+
+Le [lot T2/T3](reports/clock-step-20261230/README.md) réduit le risque TM-003 en écartant les réponses dont les horodatages changent de génération. Cette annulation peut coûter une réponse au client. La qualification de la reprise des amonts et la précision au SFD restent ouvertes.
+
+Les tests locaux de sécurité couvrent des comportements fonctionnels. La revue indépendante,
+la mesure d’un plafond global et la qualification de l’image finale restent ouvertes
+dans [SEC01 à SEC03](COMPLETION.md). Aucune clé privée ni donnée de terrain nouvelle
+n’a été utilisée pour cet audit.
+
+Le [correctif local F02](reports/refid-20261230/README.md) exclut les cycles détectables dans les références déclarées par les pairs configurés, ainsi que les pairs qui en dépendent. Les essais confirment qu’une majorité partageant la même référence externe peut encore imposer son décalage. Le RefID ne prouve ni l’origine des mesures ni l’indépendance des chemins. Ce risque reste à prendre en compte pour le choix des amonts sur le LAN et en cas d’exposition Internet.
+
+### Refus des amonts (R02)
+
+Le [client scindé](../rtl/src/ntp_client32.rs#L924) ne donne effet qu’aux codes exacts `RATE`, `DENY` et `RSTR` en strate zéro. Il ignore les autres codes, y compris `INIT`, `STEP` et les codes privés, même signés. La sonde reste ouverte jusqu’à une réponse valide ou à son échéance. Le [traitement actuel des KoD](architecture.md#traitement-des-kod) remplace la description historique F9.
+
+**Éviter de partager une adresse entre des amonts de confiance différente.** La vérification du port, de l’origine et du CMAC éventuel porte sur une seule association. Les effets s’étendent à tous les emplacements actifs de même famille et de même adresse IP, indépendamment du port local et de la clé. Un `DENY` ou `RSTR` accepté sur l’association en clair retire aussi l’association signée. Un `RATE` accepté ralentit les nouvelles admissions de tout le groupe. Aucune seconde signature n’est demandée aux autres membres. Deux adresses différentes restent distinctes, même si elles desservent la même machine.
+
+Les ports dynamiques servent à retrouver la sonde. Avec un port local fixe, le [plus petit indice en attente](../rtl/src/ntp_client32.rs#L828) a priorité. Si son nonce ou son CMAC ne correspond pas, le client ne réessaie pas sur les suivants. Une réponse valide visant un autre indice peut ainsi être perdue lorsque plusieurs sondes attendent simultanément.
+
+Le [lot 20](reports/kod-policy-20261230/README.md) étudie une configuration stable. Un `RATE` ne révoque aucune autre sonde en vol. Deux sondes distinctes peuvent donc chacune faire progresser le recul partagé, jusqu’à Poll 10. Les confirmations TX en attente retardent la prochaine admission et une trame déjà transférée peut encore partir. La réactivation d’un emplacement ou le remplacement d’une adresse pendant le recul peut laisser un membre hors du groupe. Le [guide de configuration](config-guide.md#choix-des-amonts) détaille les précautions de reprise.
+
+Sur le LAN comme pour une future exposition Internet, choisir des [amonts distincts](config-guide.md#choix-des-amonts) et vérifier leur politique d’authentification indépendamment des clés du serveur NTP local. Plusieurs emplacements visant la même adresse comptent dans le nombre d’amonts configurés au démarrage et peuvent disparaître ensemble. Le retrait ne réduit pas le seuil de majorité initial.
+
+## Revue historique T5.5
 
 Serveur NTP stratum 2 sur Arty A7-100T (`ArtyBoard` : serveur seul ; `ArtyBoardWithClient` : serveur + client NTP). Revue faite sur le RTL et les tests de la branche à la date de T5.5, **sans modifier `rtl/src/`** : chaque problème qui demande un changement de code est un **constat** (F1 à F11) avec une correction proposée précise, à appliquer par l'orchestrateur. Les propriétés qui tiennent sont **démontrées par des tests** (section « Tests de démonstration »), pas seulement affirmées.
 
@@ -198,7 +253,7 @@ Recommandations sans changement de code : **R1** configurer 4 amonts (opérateur
 
 ### F1 et F2 — limiteur
 
-État actuel (`ntp_server.rs`, « Rate limiter ») : `rl: Mem<U<32>, 64>` distribuée, index `src_hash(key)` = pli XOR de 6 bits, mis à jour au cycle L pour les requêtes valides.
+État à la date de T5.5 (`ntp_server.rs`, « Rate limiter ») : `rl: Mem<U<32>, 64>` distribuée, index `src_hash(key)` = pli XOR de 6 bits, mis à jour au cycle L pour les requêtes valides.
 
 Changement proposé :
 1. `pub const RL_ENTRIES: usize = 4096;` et `#[ram_style("block")] pub rl: Mem<U<32>, 4096, DefaultClock>` (4 096 × 32 = 128 Kib, 4 RAMB36 sur 135 ; ou 4 096 × 18 avec `sec` sur 8 bits et `cnt` sur 10 bits, 2 RAMB36).

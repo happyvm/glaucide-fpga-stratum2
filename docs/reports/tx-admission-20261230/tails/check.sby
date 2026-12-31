@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+bmc
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 20
+bmc: mode bmc
+bmc: depth 12
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal -sv checked.sv
+@WIDTH@
+prep -top @UNIT@ -flatten
+select -assert-none t:$assume r:FLAVOR=assume
+
+[files]
+checked.sv

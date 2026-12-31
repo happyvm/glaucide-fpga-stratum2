@@ -17,7 +17,7 @@ module filter_check(input [63:0] raw, input [79:0] acc, output ok);
     wire [36:0] packed_in, effective;
     wire usable;
     arty_top_core_sync_engine_filter dut(
-        .samples_data({131'd0,raw,170'd0}),
+        .samples_data({146'd0,raw,170'd0}),
         .macc(acc), .packed_disp(packed_in), .dsp_j(packed_in),
         .eff_stored(effective), .eff_ok(usable)
     );

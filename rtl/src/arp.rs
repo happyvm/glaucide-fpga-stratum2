@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Common ARP address-cache result and resolution timing.
+use txhdl::comp::mux;
 use txhdl::types::{Bit, U};
 use txhdl::{Transaction as TransactionDerive, Value as ValueDerive};
 
@@ -26,6 +27,8 @@ pub trait ArpTiming: Default {
     /// Cycles a resolution waits for its reply before being abandoned
     /// (at least 2, at most 2^31).
     const TIMEOUT: u64;
+    /// Cycles between age increments. Independent of the NTP clock.
+    const AGE_CYCLES: u64 = 1_000_000_000_000 / super::CLOCK_PERIOD_PS;
 }
 
 /// The real board: [`ARP_TIMEOUT_CYCLES`].
@@ -47,4 +50,12 @@ impl ArpTiming for Sim {
 pub struct Formal;
 impl ArpTiming for Formal {
     const TIMEOUT: u64 = 4;
+}
+
+/// One tick per second on the network clock. The high bit marks expiry
+/// after 128 ticks. Only a fresh write or a flush may clear that bit.
+#[txhdl::lower]
+pub(crate) fn cache_age(age: U<8>, tick: Bit, clear: Bit) -> U<8> {
+    let next = mux(tick & !age.bit(7), age + U::<8>::from(1u8), age);
+    mux(clear, U::<8>::from(0u8), next)
 }

@@ -3,6 +3,12 @@
 Cette variante du cœur 100/50/25 MHz ajoute une sortie de diagnostic sur le
 pont USB-série de la carte. Le lien du PHY intégré se teste à 100 Mbit/s.
 
+Le [diagnostic SFD](reports/sfd-latency-20261219/README.md) utilise des rapports de 77 mots.
+Les ports de sonde 20000 à 20255 sélectionnent les réponses classiques mesurées.
+Séparer les sessions à chaque reset et écarter toute ligne incomplète. Les
+[limites de l’exporteur et du décodage](reports/rust-review-20261222/third-pass.md)
+peuvent fausser les indications de synchronisation et de perte.
+
 ## Construire et charger
 
 Depuis la racine du dépôt, avec Vivado dans le PATH.
@@ -65,7 +71,7 @@ Les bits suivants mémorisent les événements depuis le reset.
 | Bit | Observation |
 |---|---|
 | 12–15 | Publication du filtre, pair valide, changement de son horodatage après la première publication valide, dispersion publiée sous 1,5 s |
-| 16–18 | Sélection valide, sélection valide livrée au servo, commande de saut émise par le servo |
+| 16–18 | Sélection valide, sélection valide livrée au servo, commande de saut en sortie de `LeapApply` (servo ou seconde intercalaire) |
 | 19–20 | État courant de synchronisation du servo et du serveur à 25 MHz |
 | 21–23 | État courant du servo |
 | 31 | Saut appliqué par l'horloge à 100 MHz |
@@ -135,9 +141,13 @@ Le premier saut d’horloge invalide les demandes en vol et remet les
 temporisateurs à l’heure. Les sources déjà interrogées attendent deux
 secondes plus leur décalage de départ avant la seconde salve de quatre
 requêtes. Celle-ci remplit la nouvelle fenêtre du filtre. Les sauts
-suivants ne relancent plus de salve. Un KoD `RATE` conserve le délai
-majoré, y compris au plafond. `DENY` et `RSTR` maintiennent la source
-désactivée. En régime normal, l’intervalle est de 64 secondes par source.
+suivants ne relancent plus de salve. Un KoD `RATE` fait passer la période
+nominale de ce profil de 64 à 128 secondes au premier recul, puis au plus
+à 1 024 secondes. Les associations de même famille et de même adresse
+se partagent cette cadence, même sur des ports locaux distincts.
+`DENY` et `RSTR` retirent ces associations. Les autres codes de strate zéro,
+dont `INIT` et `STEP`, laissent le sondage ouvert jusqu’à une réponse valide
+ou à son échéance.
 
 Les échanges amont utilisent NTP sans authentification. L'option de clés
 ci-dessous active le service mixte pour les clients du FPGA.
@@ -296,6 +306,8 @@ Le limiteur utilise 4 096 cases de hachage. Plusieurs IP peuvent partager
 une case et recevoir des `RATE` même si chacune émet à un rythme modéré.
 Le profil conserve ce comportement pour le mesurer sur le banc.
 
+Sur le [candidat avec expiration TX](reports/tx-expiry-20261230/telemetry/README.md), le compteur 18 suit le lancement effectif du quartet `0xD` aux broches. Une coupure avant ce front laisse le compteur inchangé. Une coupure juste après peut produire un SFD sans trame complète. Le compteur 19 reste réservé aux sous-alimentations. Les champs 20 à 22 comptent les réponses au serveur, avant le magasin TX. Seuls les succès contribuent aux mesures de latence SFD des ports de sonde. Le format UART est inchangé.
+
 Le bitstream de charge ajoute dix compteurs après les seize compteurs
 historiques. Les six premiers sont communs avec la version antérieure.
 
@@ -417,7 +429,9 @@ historiques `GLAUCIDE_CMAC_ID` et `GLAUCIDE_CMAC_KEY` s’ils sont
 omis. Les slots supplémentaires démarrent en mode classique.
 
 Pour tester le client entrelacé, définir `GLAUCIDE_UPSTREAM_XLEAVE=1`
-avant la génération de ce même profil. Le client démarre en classique,
+avant la compilation de ce profil. Pour le désactiver, supprimer la variable de
+l’environnement et recompiler. Même `0` ou une valeur vide l’activent sur
+`73712ac`. Le client démarre en classique,
 puis propose l’entrelacement avec le cookie de la dernière réponse valide.
 Il accepte une réponse classique si l’amont a perdu ce cookie. Après deux
 tentatives entrelacées sans réponse exploitable, il repart en classique.
@@ -458,10 +472,19 @@ sont insérés après les compteurs xleave.
 |---|---|
 | `upstream_rx_reject` | Réponse rejetée au décodage (format, source, longueur ou intégrité du datagramme). |
 | `upstream_cmac_reject` | Échec de la comparaison du tag AES-CMAC après calcul. |
-| `upstream_candidate_reject` | Réponse incompatible avec le sondage ou les règles NTP (origine, mode, version, époque, horodatages). |
+| `upstream_candidate_reject` | Réponse écartée au contrôle du sondage (origine, mode, version, époque, horodatages) ou KoD passif, dont `INIT`, `STEP` et les codes inconnus. |
 | `upstream_stamp_reject` | Confirmation du SFD TX manquante après le délai d’attente. |
 | `upstream_late_reject` | Réponse reçue après la limite temporelle du sondage. |
-| `upstream_unusable` | Réponse corrélée avec une strate ou un LI inutilisable, dont les KoD. |
+| `upstream_unusable` | Réponse corrélée à temps avec une strate ou un LI inutilisable, dont les KoD `RATE`, `DENY` et `RSTR` acceptés. |
+
+Cette lecture des [signaux UART](../tools/vivado/bringup_debug.tcl#L206) concerne les
+images générées avec la [politique du lot 20](reports/kod-policy-20261230/README.md).
+Au lot 19, seuls les KoD commençant par `X` étaient ignorés par principe.
+Un KoD passif qui atteint le contrôle de candidature incrémente
+`upstream_candidate_reject` sans compter une perte. Un CMAC incorrect
+arrête le traitement avant ce contrôle. Un seul `DENY` accepté peut
+retirer plusieurs associations et produire plusieurs notifications de perte.
+Les compteurs de réponses ne donnent donc pas le nombre de sondages perdus.
 
 Les neuf mots d’état supplémentaires sont placés après les trois
 enregistrements de mesure et avant les drapeaux de discipline.

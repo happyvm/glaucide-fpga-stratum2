@@ -25,7 +25,12 @@ its peer and recomputes everything below over the 4 stored peers.
    RHO_Q32 is our own precision (2^-24 s, docs/references.md) as a constant.
 2. Eligibility (A.5.5.3 `fit`): stored, valid, reach != 0, 1 <= stratum <= 15
    (stratum 0 reads as MAXSTRAT, RFC 5905 section 7.3), leap != 3,
-   rd < MAXDIST_Q32 (1.5 s).  m = number of eligible peers; m = 0: no selection.
+   rd < MAXDIST_Q32 (1.5 s). If configured IDs are provided, exclude secondary
+   chains reaching a loop or (in a multisource profile) a missing configured
+   parent. Remove those rows until fresh statistics arrive. This check also
+   covers present peers whose distance is too high for voting. Exclusion of
+   direct followers of the previous system peer lasts only for this decision.
+   m = number of eligible peers; m = 0: no selection.
 3. Intersection (11.2.1, A.5.5.1, Marzullo): three tuples per eligible peer
    (theta - rd, lowpoint), (theta, midpoint), (theta + rd, highpoint), sorted by
    (edge, type with lowpoint < midpoint < highpoint, peer index): the intervals
@@ -159,6 +164,20 @@ def eligible(p, rd):
     )
 
 
+def unsafe_chain(peers, peer_ids, multiple, i, seen=frozenset()):
+    """Follow current declared dependencies independently of the RTL iteration."""
+    if i in seen:
+        return True
+    p = peers[i]
+    if not eligible(p, 0) or p.stratum == 1:
+        return False
+    matches = [j for j, identity in enumerate(peer_ids) if identity == p.ref_id]
+    parents = [j for j in matches if eligible(peers[j], 0)]
+    if not parents:
+        return multiple and bool(matches)
+    return any(unsafe_chain(peers, peer_ids, multiple, j, seen | {i}) for j in parents)
+
+
 def intersect(cands):
     """cands: list of (peer, theta, rd) (ints).  Returns (low, high) or None.
 
@@ -230,6 +249,14 @@ class Selection:
         self.peers[stat.peer] = stat
         rd = [root_dist(p, now) if p is not None else M64 for p in self.peers]
         el = [eligible(p, rd[i]) for i, p in enumerate(self.peers)]
+        if self.peer_ids is not None:
+            # Evaluate all paths on the same snapshot. Removing an alias
+            # early could hide a cycle reachable through that alias.
+            blocked = [i for i in range(PEERS)
+                       if unsafe_chain(self.peers, self.peer_ids, self.n_en >= 2, i)]
+            for i in blocked:
+                self.peers[i] = None
+                el[i] = False
         if self.sys is not None and self.peer_ids is not None:
             for i, p in enumerate(self.peers):
                 if p is not None and p.stratum >= 2 and p.ref_id == self.peer_ids[self.sys]:

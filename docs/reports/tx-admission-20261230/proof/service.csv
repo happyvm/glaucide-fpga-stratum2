@@ -1,0 +1,6 @@
+case,edges,other_grants,replies,terminal_beats,pending,max_mask
+continuous,923980,1280,496,1776,0,4103
+longest,16791,2,2,4,0,16735
+served_after_timeout,16438,1,1,2,0,16437
+no_progress,524289,1,0,0,1,524288
+reset,53,0,1,1,0,52

@@ -20,4 +20,6 @@ pub struct IpMeta {
     pub ttl: U<8>,
     /// Receive timestamp of the frame (copied from `EthMeta.ts`).
     pub rx_ts: U<64>,
+    /// Clock generation captured with this timestamp at RX SFD.
+    pub rx_epoch: U<16>,
 }

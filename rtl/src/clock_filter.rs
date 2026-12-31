@@ -9,10 +9,10 @@
 //! # Ports
 //!
 //! * `samples: Rx<Sample>`: one reply of a peer (`peer` = index 0..=3).
-//! * `miss: Rx<U<2>>`: the poll of that peer got no answer.
+//! * `miss: Rx<PollMiss>`: an unanswered poll or an association withdrawal.
 //! * `local_ids`, `peer_ids`: static 32-bit RefIDs, low word first
 //!   (IPv4, link-local, global IPv6 and upstream slots 0..3 respectively).
-//! * `stats: Tx<PeerStat>`: exactly one transaction per event taken, for the
+//! * `stats: Tx<PeerStat>`: exactly one transaction per admitted event, for the
 //!   peer of that event, in the order the events were taken.
 //!
 //! The ageing reference is the t4 of the samples.
@@ -22,8 +22,11 @@
 //! The unit is a sequencer (`st`, 14 states). In `S_IDLE` it takes an event
 //! (`recv_if`) in the first cycle the event is visible at the head of its
 //! channel: `samples` first when both channels hold one (a miss waits), else
-//! `miss`. The storage updates of the event (below, "Intake") land at the
-//! end of that cycle. The event is processed without interruption; events
+//! `miss`. The generation of the sample must be at least that of the last
+//! admitted sample. Only a sample advances the generation. A miss belongs
+//! to the current usable generation or is discarded. Discarded events
+//! drain in IDLE without changing any peer or producing a statistic.
+//! The unit stores an admitted event at the end of that cycle. The event is processed without interruption; events
 //! arriving meanwhile wait on their channels (the unit never takes one outside
 //! `S_IDLE`). At the end the unit stays in `S_OUT` until `stats.ready()`, sends
 //! the `PeerStat` in that cycle and returns to `S_IDLE` (a stalled consumer
@@ -32,16 +35,16 @@
 //!
 //! # Cycles per event
 //!
-//! From the cycle the event is visible in its channel to the cycle `stats`
+//! From the cycle an event is admitted to the cycle `stats`
 //! carries the `PeerStat` (consumer always ready), at most
 //! [`MAX_EVENT_CYCLES`] = 640 (the worst case measured through the channels is
-//! 611, the vectors give a mean of 356 and a maximum of 600). Counting in
+//! 611). Counting in
 //! states: 1 (intake) + ageing pass (1 per age without a sample, 18 per age
 //! with one: 1 + 16 multiplier steps + 1; plus 1 to finish: at most 146) +
 //! ranks (rank 0: 1 + at most 8 scan + 1; each further rank with a candidate:
 //! 1 + at most 8 + 1 + at most 37 multiplier steps + 1; each rank without
 //! candidate: 1; plus 1 to finish: at most 10 + 7 x 48 + 1) + finish 1 +
-//! (only when accepted with m >= 2) division 75 + 1 + square root 38, + accept
+//! (when accepted or refreshed with m >= 2) division 75 + 1 + square root 38, + accept
 //! 1 + send 1 = 610, plus 2 for the channels. A `miss` on a peer without
 //! samples takes about 22 cycles. At 100 MHz: below 6.4 us for events at most
 //! every 16 s.
@@ -69,9 +72,21 @@
 //!
 //! # Behaviour (what `PeerStat` is, bit exact)
 //!
-//! **Intake.** A secondary identifying this machine or itself as its
+//! **Intake.** Each new sample generation invalidates all four histories.
+//! A miss carries the generation of the poll decision and a peer index.
+//! A withdrawal in this generation immediately invalidates all eight stages
+//! and the stored estimate of that peer. The resulting invalid statistic
+//! removes its vote from selection. Only a new sample can restore the peer.
+//! A peer still silent in the current generation starts empty. Tags
+//! with bit 15 set are exhausted and never insert a sample.
+//! A secondary identifying this machine or itself as its
 //! source invalidates that peer's estimate and eight stages immediately.
 //! This prevents a short-delay loop sample from winning after recovery.
+//! A transition to or from a different configured parent starts a
+//! new window. At the output handshake the filter invalidates all
+//! histories leading to a cycle or a missing configured parent. Selection
+//! sees the same event in order and removes those votes in DIST. Both
+//! blocks do this locally so neither needs a feedback path or a wider link.
 //! Otherwise `sample`: `reach = (reach << 1 | 1) & 0xFF`, `head -= 1`, the
 //! fields offset/delay/disp/t4 are stored at age 0, `tnow = sample.t4`, the
 //! metadata replaces the old one. `miss`: `reach = (reach << 1) & 0xFF`,
@@ -120,19 +135,22 @@
 //!    t4_0`, `hv = 1`. If not (no usable stage, or the best stage is the one
 //!    already used or an older one): the stored result, `tlast` and `hv` are
 //!    unchanged, all four fields together. A stage is thus used by at most one
-//!    update and the reported `t4` never goes back (in the era-modular
-//!    sense); a newer sample with a worse delay does not replace an older
+//!    update and the reported `t4` never goes back within a generation (in
+//!    the era-modular sense); a sample with a worse delay does not replace an older
 //!    better one until the older one leaves the 8 stages or its aged
 //!    dispersion reaches MAXDISP.
 //!
-//! **Output** (`PeerStat`, one per event, `peer` = peer of the event):
+//! **Output** (`PeerStat`, one per admitted event, `peer` = peer of the event):
 //! `offset, delay, disp, jitter, t4` = stored result and `tlast` (all 0 while
 //! `hv = 0`). While the retained sample is still the best, report the
-//! window's recomputed dispersion without advancing its timestamp. A new
-//! clock epoch clears that peer's reach history and estimate.
+//! window's recomputed dispersion and jitter without advancing its timestamp.
+//! A refresh requires identical t4, offset and delay. A different best with
+//! a reused t4 cannot replace the accepted estimate or its uncertainty. A new
+//! clock epoch clears every peer's reach history and estimate.
 //! `reach` = the new `reach`; `stratum, leap, ref_id, root_delay,
-//! root_disp` = metadata of the last sample *inserted* (all 0 before the first
-//! one; a `miss` does not change them); `valid = hv and reach != 0 and
+//! root_disp` = metadata of the last admitted sample for this peer (all 0
+//! before its first sample in this generation or after withdrawal).
+//! `valid = hv and reach != 0 and
 //! 1 <= stratum <= 15 and leap != 3`. A peer whose only samples were never
 //! usable (e.g. `disp >= MAXDISP`) reports `valid = 0` and the zeros above,
 //! with `reach` and the metadata set.
@@ -148,7 +166,7 @@
 //!   (about +-2^31 s); the comparison `offset_r >= offset_0` is signed (bias
 //!   trick `x ^ 2^63`).
 //! * `peer` is 2 bits: every index is a peer, there is no out-of-range case.
-//! * On reset a four-bit mask invalidates all peer histories. Distributed
+//! * On reset or a new generation a four-bit mask invalidates all histories. Distributed
 //!   RAM may retain its data, but the first event starts with reach and
 //!   result validity cleared, including when that event is a miss.
 //!
@@ -157,11 +175,12 @@
 //! * `st` is in 0..=13; `S_IDLE` iff no event is being processed; an event is
 //!   taken only in `S_IDLE`, never `samples` and `miss` in the same cycle, a
 //!   pending `samples` event is taken before a pending `miss` one;
-//! * exactly one `stats` per event taken, with `peer` = the peer taken, and
+//! * exactly one `stats` per admitted event, with `peer` = the peer taken, and
 //!   `stats` only in `S_OUT`; no memory of a peer other than `cp` changes
 //!   after the intake cycle;
-//! * `reach` shifts by one bit and its low bit is 1 iff the event was a
-//!   sample; `valid = 1` implies `reach != 0`, `hv`, stratum 1..=15, leap != 3;
+//! * `reach` shifts by one bit from zero on a restart or withdrawal and from
+//!   its previous value otherwise. The low bit records insertion of a sample.
+//!   `valid = 1` implies nonzero reach, `hv`, stratum 1..=15 and leap != 3.
 //! * counters stay in range: `jj <= 8`, `r <= 8`, `mcnt <= 8` and `mcnt` = the
 //!   popcount of `pm` (ranked stages), `pm` is a subset of `um`; `it <= 74`;
 //! * `jitter` of the stored result `<= MAXDISP`; `disp < 2^37`; `jitter = 0`
@@ -170,7 +189,7 @@
 //!   (`delay_0 <= delay_r` for every usable stage r; equality only if the
 //!   chosen one is the newer), and `t4` of an accepted result is strictly
 //!   newer than the previous one (era-modular);
-//! * a `miss` never changes offset/delay/disp/jitter/t4 unless the run
+//! * an ordinary miss preserves the stored offset/delay/disp/jitter/t4 unless the run
 //!   accepts a result, which needs a stage newer than `tlast` (a miss adds no
 //!   stage: it can only expire stages, so after a miss the result is
 //!   unchanged except when ageing made the previous best leave the usable set
@@ -186,18 +205,18 @@
 //!   from `PeerStat.t4` (RFC: the root distance adds PHI x (clock - t)).
 //! * The jitter is over the usable stages only (m of them), dividing by m - 1;
 //!   no precision floor; the popcorn spike suppressor (RFC SGATE) is not
-//!   implemented; `disp`, `jitter`, `offset`, `delay` are updated together or
-//!   not at all (ntpd refreshes dispersion and jitter on every update).
-//! * `miss` shifts an empty stage and `reach` but does not touch the
-//!   metadata; `reach == 0` or an old `t4` is how the consumers detect an
-//!   unreachable peer (the RFC's `poll()` demobilisation is not here).
+//!   implemented. The accepted tuple stays intact until a fresh best wins.
+//!   The outgoing uncertainty follows the live window while that best remains.
+//! * An ordinary loss shifts an empty stage into the window and preserves
+//!   current metadata. An explicit withdrawal clears reach, metadata and
+//!   result validity in one operation. Outstanding RAM contents are masked.
 //!
 //! # Formal
 //!
 //! The `check!`/`cover!` are written by the orchestrator (row "Filtre/sélection"
 //! of `docs/formal.md`) from the invariants above.
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
-use super::ntp_types::{peer_id, PeerStat, Sample, PHI_Q32};
+use super::ntp_types::{blocked_refs, parents, peer_id, PeerStat, PollMiss, Sample, PHI_Q32};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -407,6 +426,8 @@ pub struct ClockFilter {
     pub off0: Reg<U<64>>,
     pub dly0: Reg<U<64>>,
     pub t40: Reg<U<64>>,
+    /// Report the current window without writing a new accepted estimate.
+    pub refresh: Reg<Bit>,
     /// Divider (dividend in `dv`, quotient in `q`, remainder, divisor) and
     /// square root (radicand in `dv`, root in `q`, remainder) state.
     pub dv: Reg<U<80>>,
@@ -487,8 +508,15 @@ pub struct ClockFilter {
     #[distributed]
     pub m_eff: Mem<U<37>, 8, DefaultClock>,
     // Per peer state.
-    /// One bit per peer, cleared by synchronous reset independently of RAM.
+    /// One bit per peer for this generation, invalidated independently of RAM.
     pub initialized: Reg<U<4>>,
+    /// Declared parents. Only rows in present participate in the graph.
+    pub refs0: Reg<U<4>>,
+    pub refs1: Reg<U<4>>,
+    pub refs2: Reg<U<4>>,
+    pub refs3: Reg<U<4>>,
+    pub present: Reg<U<4>>,
+    pub pending_refs: Reg<U<4>>,
     #[distributed]
     pub p_head: Mem<U<3>, 4, DefaultClock>,
     #[distributed]
@@ -499,8 +527,8 @@ pub struct ClockFilter {
     pub p_tlast: Mem<U<64>, 4, DefaultClock>,
     #[distributed]
     pub p_hv: Mem<U<1>, 4, DefaultClock>,
-    #[distributed]
-    pub p_epoch: Mem<U<1>, 4, DefaultClock>,
+    /// Latest generation admitted from the ordered sample channel.
+    pub epoch: Reg<U<16>>,
     /// `{stratum[105:98], leap[97:96], ref_id[95:64], root_delay[63:32], root_disp[31:0]}`.
     #[distributed]
     pub p_meta: Mem<U<106>, 4, DefaultClock>,
@@ -515,10 +543,10 @@ pub struct ClockFilter {
 }
 
 #[lower]
-impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for ClockFilter {
+impl Unit<(Rx<Sample>, Rx<PollMiss>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for ClockFilter {
     async fn run(
         &mut self,
-        (samples, miss, local_ids, peer_ids): (Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>),
+        (samples, miss, local_ids, peer_ids): (Rx<Sample>, Rx<PollMiss>, In<U<96>>, In<U<128>>),
         stats: Tx<PeerStat>,
     ) {
         loop {
@@ -565,7 +593,9 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let s_div = Bit::from(st == S_DIV);
             let s_sq0 = Bit::from(st == S_SQ0);
             let s_sq = Bit::from(st == S_SQ);
-            let s_acc = Bit::from(st == S_ACC);
+            let finish = Bit::from(st == S_ACC);
+            let refresh = self.refresh.get();
+            let s_acc = finish & !refresh;
             let s_out = Bit::from(st == S_OUT);
 
             let sign64 = U::<64>::from(1u64 << 63);
@@ -573,13 +603,19 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             // ------------------------------------------------ event intake
             let hs = Bit::from(samples.peek().is_some());
             let hm = Bit::from(miss.peek().is_some());
-            let take_s = s_idle & hs;
-            let take_m = s_idle & !hs & hm;
-            let take = take_s | take_m;
-            let _ = samples.recv_if(take_s);
-            let _ = miss.recv_if(take_m);
             let sh = samples.head();
-            let mh = miss.head();
+            let epoch = self.epoch.get();
+            let take_s = s_idle & hs & Bit::from(sh.epoch >= epoch);
+            // The two event channels can arrive out of order. An older
+            // miss must not age a fresh sample. A newer miss has no
+            // history yet and must not advance the filter on its own.
+            let drain_m = s_idle & !hs & hm;
+            let loss = miss.head();
+            let take_m = drain_m & !epoch.bit(15) & Bit::from(loss.epoch == epoch);
+            let take = take_s | take_m;
+            let _ = samples.recv_if(s_idle & hs);
+            let _ = miss.recv_if(drain_m);
+            let mh = loss.peer;
             let ep = mux(take_s, sh.peer, mh);
             // Stratum 1 carries a clock code, never an address. The
             // upstream can reach us through a different address family.
@@ -589,15 +625,23 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     | Bit::from(sh.ref_id == local.slice::<32, 32>())
                     | Bit::from(sh.ref_id == local.slice::<64, 32>())
                     | Bit::from(sh.ref_id == peer_id(peer_ids.get(), sh.peer)));
-            let insert = take_s & !circular;
-            // A warm reset need not change the epoch bit. Forget stale reach
-            // and the retained winner before the first event for each peer.
-            // The ring head may start anywhere once old slots are unreachable.
+            let insert = take_s & !circular & !sh.epoch.bit(15);
+            // Invalidate all four rows at once without clearing distributed
+            // RAM. A first miss after a step cannot reintroduce a silent
+            // peer's old generation, reach or retained winner.
             let peer_bit = onehot8(ep.zext::<4>()).slice::<0, 4>();
-            let initialized = self.initialized.get();
+            let advance = take_s & Bit::from(sh.epoch != epoch);
+            let initialized = mux(advance, U::<4>::from(0u8), self.initialized.get());
             let first = take & Bit::from((initialized & peer_bit) == 0u8);
-            let reset_peer = first
-                | (take_s & (circular | Bit::from(sh.epoch != self.p_epoch.read(ep).bit(0))));
+            // Only a miss admitted for the current generation can withdraw
+            // a peer. Ignore the miss channel while a sample has priority.
+            let demobilize = take_m & loss.demobilize;
+            let refs = parents(peer_ids.get(), sh.ref_id, sh.stratum);
+            let old_refs = mux(ep.bit(1),
+                mux(ep.bit(0), self.refs3.get(), self.refs2.get()),
+                mux(ep.bit(0), self.refs1.get(), self.refs0.get()),
+            );
+            let reset_peer = first | demobilize | (take_s & (circular | Bit::from(refs != old_refs)));
             let hd_n = self.p_head.read(ep) - U::<3>::from(1u8);
             let previous_reach = mux(reset_peer, U::<8>::from(0u8), self.p_reach.read(ep));
             let rc_n = (previous_reach << 1u32) | insert.zext::<8>();
@@ -686,8 +730,14 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let e_new = t40 - tlast;
             let newer = !Bit::from(e_new == 0) & !e_new.bit(63);
             let accept = !Bit::from(mcnt == 0) & (!hv | newer);
-            let fin_jit = s_fin & accept & Bit::from(mcnt != 1);
-            let fin_one = s_fin & accept & Bit::from(mcnt == 1);
+            // Compute both uncertainty fields against the same minimum.
+            // A repeated T4 alone does not identify a retained observation.
+            let retained = hv & Bit::from(mcnt != 0) & Bit::from(t40 == tlast)
+                & Bit::from(off0 == self.p_roff.read(cp))
+                & Bit::from(dly0 == self.p_rdly.read(cp));
+            let evaluate = s_fin & (accept | retained);
+            let fin_jit = evaluate & Bit::from(mcnt != 1);
+            let fin_one = evaluate & Bit::from(mcnt == 1);
 
             // ------------------------------------------------ S_DIV
             let rem_s = (rem << 1u32) | dv.bit(74).zext::<5>();
@@ -709,24 +759,46 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let stratum = meta.slice::<98, 8>();
             let leap = meta.slice::<96, 2>();
             let reach = self.p_reach.read(cp);
-            let valid = hv
-                & !Bit::from(reach == 0)
+            let usable_peer = !Bit::from(reach == 0)
                 & Bit::from(stratum >= 1)
                 & Bit::from(stratum <= 15)
                 & !Bit::from(leap == 3);
+            let valid = hv & usable_peer;
+
+            // At the end of ageing, any usable stage guarantees a result:
+            // the first minimum is accepted unconditionally if !hv. The
+            // eight ranks leave at least four clocks for the graph. Single
+            // source profiles have no internal parent other than self,
+            // already rejected at intake (disabled slots alias that ID).
+            let cp_bit = onehot8(cp.zext::<4>()).slice::<0, 4>();
+            let will_have = usable_peer & (hv | Bit::from(um != 0u8));
+            let present = self.present.get();
+            let pending = self.pending_refs.get();
+            let next_pending = blocked_refs(
+                self.refs0.get(), self.refs1.get(), self.refs2.get(), self.refs3.get(),
+                present, pending, Bit::One,
+            );
+            check!(
+                !s_out | !(Bit::from((present & cp_bit) != 0u8) ^ valid),
+                "presence predicted after ageing agrees with the emitted statistic"
+            );
+            check!(
+                !s_out | Bit::from(pending == next_pending),
+                "the dependency mask is stable before the statistic leaves the filter"
+            );
             let send_o = s_out & stats.ready();
             if send_o.to_bool() {
                 // Refresh the distance of the retained best sample while
                 // the window fills, without advancing its timestamp.
-                let same_best = hv & Bit::from(mcnt != 0) & Bit::from(t40 == tlast);
                 stats.send(PeerStat {
-                    epoch: self.p_epoch.read(cp).bit(0),
+                    epoch,
                     peer: cp,
                     valid,
                     offset: mux(hv, self.p_roff.read(cp), U::<64>::from(0u8)),
                     delay: mux(hv, self.p_rdly.read(cp), U::<64>::from(0u8)),
-                    disp: mux(same_best, dsum, mux(hv, self.p_rdsp.read(cp).zext::<64>(), U::<64>::from(0u8))),
-                    jitter: mux(hv, self.p_rjit.read(cp), U::<64>::from(0u8)),
+                    disp: mux(refresh, dsum, mux(hv, self.p_rdsp.read(cp).zext::<64>(), U::<64>::from(0u8))),
+                    jitter: mux(refresh, q.slice::<0, 64>(),
+                                mux(hv, self.p_rjit.read(cp), U::<64>::from(0u8))),
                     reach,
                     stratum,
                     leap,
@@ -784,6 +856,10 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             check!(
                 !send_o | m_busy,
                 "a PeerStat is sent only for an event in progress (one per event)"
+            );
+            check!(
+                !send_o | !epoch.bit(15) | (!valid & Bit::from(reach == 0)),
+                "an exhausted generation cannot yield a usable history"
             );
             check!(
                 !run | Bit::from(cp == self.m_peer.get()),
@@ -948,22 +1024,26 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             // Acceptance.
             let jit = s_div | s_sq0 | s_sq;
             check!(
-                !(jit | s_acc) | (!Bit::from(mcnt == 0) & !m_acc),
+                !(jit | finish) | (!Bit::from(mcnt == 0) & !m_acc),
                 "a result is computed only with a usable stage, once per event"
             );
-            check!(!(jit | s_acc) | !self.m_hv.get() | (!Bit::from(t40 == self.m_tl.get()) & Bit::from((t40 - self.m_tl.get()) < sign64)), "an accepted t4 is strictly newer than the previous one (era-modular, RFC 5905 A.5.2)");
+            check!(
+                !((jit | finish | s_out) & refresh) | (retained & !m_acc),
+                "a refresh keeps the accepted timestamp, offset and delay"
+            );
+            check!(!s_acc | !self.m_hv.get() | (!Bit::from(t40 == self.m_tl.get()) & Bit::from((t40 - self.m_tl.get()) < sign64)), "an accepted t4 is strictly newer than the previous one (era-modular, RFC 5905 A.5.2)");
             check!(
                 !jit | Bit::from(mcnt >= 2),
                 "the jitter is computed only with two usable stages or more"
             );
             check!(
-                !(s_acc & Bit::from(mcnt == 1)) | Bit::from(q == 0),
+                !(finish & Bit::from(mcnt == 1)) | Bit::from(q == 0),
                 "one usable stage: the jitter stored is 0"
             );
             check!(!s_div | Bit::from(it <= 74), "division: at most 75 steps");
             check!(!s_sq | Bit::from(it <= 37), "square root: at most 38 steps");
             check!(
-                !s_acc | Bit::from(dsum < maxd),
+                !finish | Bit::from(dsum < maxd),
                 "the filter dispersion stored is below MAXDISP"
             );
             check!(
@@ -1010,8 +1090,9 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             let wa_n = mux(s_idle, wa + U::<5>::from(1u8), wa);
             let wp_n = wa_n.slice::<3, 2>();
             // The event of this cycle, from the raw channel heads.
-            let e_s = Bit::from(st == 0) & hs;
-            let e_m = Bit::from(st == 0) & !hs & hm;
+            let e_s = Bit::from(st == 0) & hs & Bit::from(sh.epoch >= epoch);
+            let e_m = Bit::from(st == 0) & !hs & hm
+                & !loss.epoch.bit(15) & Bit::from(loss.epoch == epoch);
             let e_p = mux(hs, sh.peer, mh);
             let e_slot =
                 (e_p.zext::<5>() << 3u32) | (self.p_head.read(e_p) - U::<3>::from(1u8)).zext::<5>();
@@ -1022,7 +1103,11 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                         & Bit::from(self.p_reach.read(wp) == self.q_reach.get())),
                 "head and reach of a peer change only when an event of that peer is taken"
             );
-            check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "only a sample or the first event after reset can change peer metadata");
+            check!(!q_v | self.q_tks.get() | (Bit::from(self.p_tnow.read(wp) == self.q_tnow.get()) & Bit::from(self.p_meta.read(wp) == self.q_meta.get())), "peer metadata changes only on a sample, first event or withdrawal");
+            check!(
+                !(e_m & loss.demobilize) | (Bit::from(rc_n == 0u8) & reset_peer),
+                "withdrawal clears all stages and invalidates the stored result at intake"
+            );
             check!(
                 !q_v | self.q_acc.get()
                     | ((!(self.p_hv.read(wp).bit(0) ^ self.q_hv.get())
@@ -1041,12 +1126,14 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             // Within the reach of the solver (the four below need 22 to 300 cycles: simulation only).
             cover!(take_s, "a sample is taken");
             cover!(take_m, "a miss is taken");
+            cover!(demobilize & self.p_hv.read(ep).bit(0), "an association with a retained estimate is withdrawn");
             cover!(s_agef, "the dispersion of a stage is aged");
             cover!(s_rank, "the ageing pass ends");
             cover!(
                 send_o & m_s & valid & m_acc,
                 "a sample is accepted and reported valid"
             );
+            cover!(send_o & refresh & Bit::from(q != 0), "retained sample with nonzero window jitter");
             cover!(send_o & !m_s & !valid, "a miss is reported with valid = 0");
             cover!(
                 send_o & m_s & !m_acc,
@@ -1060,6 +1147,20 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
             with!(self <= {
                 // Intake: shift the stage ring, reach, store the sample.
                 take ? initialized: initialized | peer_bit,
+                take_s & peer_bit.bit(0) ? refs0: refs,
+                take_s & peer_bit.bit(1) ? refs1: refs,
+                take_s & peer_bit.bit(2) ? refs2: refs,
+                take_s & peer_bit.bit(3) ? refs3: refs,
+                advance ? present: U::<4>::from(0u8),
+                s_age & age_done ? {
+                    present: mux(will_have, present | cp_bit, present & !cp_bit),
+                    pending_refs: U::<4>::from(15u8),
+                },
+                post & !s_out ? pending_refs: next_pending,
+                send_o ? {
+                    initialized: self.initialized.get() & !pending,
+                    present: present & !pending,
+                },
                 take ? p_head.at(ep): hd_n,
                 take ? p_reach.at(ep): rc_n,
                 insert ? m_off.at(widx): sh.offset,
@@ -1067,8 +1168,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 insert ? m_dsp.at(widx): packed_disp,
                 insert ? m_t4.at(widx): sh.t4,
                 take_s ? p_tnow.at(ep): sh.t4,
-                (take_s | first) ? p_meta.at(ep): mux(take_s, meta_n, U::<106>::from(0u8)),
-                (take_s | first) ? p_epoch.at(ep): (take_s & sh.epoch).zext::<1>(),
+                (take_s | first | demobilize) ? p_meta.at(ep): mux(take_s, meta_n, U::<106>::from(0u8)),
+                take_s ? epoch: sh.epoch,
                 take ? {
                     st: U::<4>::from(S_AGE),
                     cp: ep,
@@ -1158,8 +1259,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     jsum: jsum + macc,
                     st: U::<4>::from(S_RANK),
                 },
-                // Finish: accept or not.
-                s_fin ? st: U::<4>::from(S_OUT),
+                // Keep the decision stable through the divider and output stalls.
+                s_fin ? { refresh: retained, st: U::<4>::from(S_OUT) },
                 fin_one ? {
                     q: U::<80>::from(0u8),
                     st: U::<4>::from(S_ACC),
@@ -1195,8 +1296,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                     it: it + U::<7>::from(1u8),
                 },
                 s_sq & sq_last ? st: U::<4>::from(S_ACC),
-                // Store the accepted result.
-                s_acc ? {
+                // A refresh shares the arithmetic but skips all result writes.
+                finish ? {
                     st: U::<4>::from(S_OUT),
                 },
                 s_acc ? p_roff.at(cp): off0,
@@ -1252,8 +1353,8 @@ impl Unit<(Rx<Sample>, Rx<U<2>>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for Clock
                 q_rjit: self.p_rjit.read(wp_n),
                 q_ws: e_s & Bit::from(e_slot == wa_n),
                 q_tk: (e_s | e_m) & Bit::from(e_p == wp_n),
-                q_tks: (e_s | first) & Bit::from(e_p == wp_n),
-                q_acc: Bit::from(st == S_ACC) & Bit::from(cp == wp_n),
+                q_tks: (e_s | first | (e_m & loss.demobilize)) & Bit::from(e_p == wp_n),
+                q_acc: s_acc & Bit::from(cp == wp_n),
                 s_acc ? m_acc: Bit::One,
                 send_o ? {
                     m_busy: Bit::Zero,

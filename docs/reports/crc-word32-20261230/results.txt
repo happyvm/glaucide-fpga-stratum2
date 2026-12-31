@@ -1,0 +1,9 @@
+crc_word32.v sha256 153d301b00422adc91635c2f6b7c121a428a9edee24fe2e66bf220286ce58814
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+PASS reset from arbitrary state, 100 register bits, one clocked assertion
+PASS n=1 keep=1000 done_edge=2 parallel=serial=reference (32 bits), returns idle
+PASS n=2 keep=1100 done_edge=3 parallel=serial=reference (32 bits), returns idle
+PASS n=3 keep=1110 done_edge=4 parallel=serial=reference (32 bits), returns idle
+PASS n=4 keep=1111 done_edge=5 parallel=serial=reference (32 bits), returns idle
+PASS negative control, symbolic check rejected mutant in n=4 at edge 1
+PASS negative control, SAT n=4 initial=2 word=0 done_edge=5 parallel=aa09c88a serial=aa09c88b

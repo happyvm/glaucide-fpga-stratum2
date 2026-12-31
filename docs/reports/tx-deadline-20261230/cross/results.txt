@@ -1,0 +1,31 @@
+58644945d0ba51d99688e6ef7edc785fcdf3f4b489a9d79966d94c7f117b89f3  rtl/arty_top.v
+8e70a2308655278b5d41a146262274b1f178f3796a99df71d854f86413a802ee  full/arty_top.v
+29898eda8a889f20991e215c9d5f39466176d0065b67aeaf7710478918d6540d  plain/arty_top.v
+heartbeat, 5 assertions, 3 témoins
+pas 4, cover(difference == 1 && tick);
+pas 6, cover(difference == 2 && tick);
+pas 8, cover(difference == 3 && tick);
+cross, 13 assertions, 7 témoins
+pas 177, cover(gap && launched && !expire);
+pas 25, cover(sfd_e && late && reply && !pending && !prior_cut && !expire);
+pas 44, cover(age == 3 && alive_at_launch && mute && deadline_only);
+pas 44, cover(age == 3 && !mute && timely);
+pas 44, cover(age == 3 && !mute && non_reply);
+pas 44, cover(age == 3 && mute && prior_cut && !deadline_only);
+pas 148, cover(resolved && deadline_only && isolated && clean && bad && !ok);
+capture, 30 assertions, 5 témoins
+pas 67, cover(ok_e && sfd_e && now != cap);
+pas 69, cover(send && stamps_data[139] && |stamps_data[127:64]);
+pas 69, cover(send && !stamps_data[139] && |stamps_data[127:64]);
+pas 71, cover(send && saw_error && stalled && |stamps_data[127:64]);
+pas 67, always @(posedge clk_tx) cover(bad && resolved && mute && !underrun);
+gaps induction k=2, 99 assertions
+continuous induction k=2, 103 assertions
+tail.csv identique
+expiry.csv identique
+overlap ok=220 next_word=221 end=228 next_internal_sfd=268
+contre-exemple drop_late, assert(expire == (announced ? decision : prior_cut));
+contre-exemple level, assert(expire == (announced ? decision : prior_cut));
+contre-exemple extra_tx, if (age == 3) assert(mute == decision);
+contre-exemple bias, assert(now == corrected);
+contre-exemple early, assert(sfd_e == (seen_sfd[1] ^ consumed_sfd));

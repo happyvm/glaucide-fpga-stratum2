@@ -155,7 +155,7 @@ const A_PINS: u64 = 10_000;
 /// retries, 15.6 ms = 15 625 cycles).
 const A_CLK: u64 = 1_000;
 
-type TopW<C, K> = ArtyTopOf<phy_init::Sim, CoreW<ClkRx, ClkTx, C, K>>;
+type TopW<C, K> = ArtyTopOf<phy_init::Sim, CoreW<ClkRx, ClkTx, C, K>, true>;
 
 // ------------------------------------------------------------ bytes
 
@@ -552,7 +552,7 @@ struct TimeLog(Vec<(u64, u128, u128)>);
 impl TimeLog {
     fn confirmed_t1(&self, t1: u64) -> u64 {
         // The TX store subtracts its capture bias in physical units.
-        self.unwarp(t1, 0u64.wrapping_sub(ntp_fpga::tx_words32::TX_STAMP_BIAS))
+        self.unwarp(t1, 0u64.wrapping_sub(ntp_fpga::tx_words32::TX_LAUNCH_BIAS))
     }
 
     /// The real-time equivalent of a transmit timestamp `ts = (time >> 32) +
@@ -604,6 +604,9 @@ struct Probes {
     servo_st: Reg<U<3>, ntp_fpga::clocks::ClkSync25>,
     ua_st: Reg<U<1>, ntp_fpga::clocks::ClkNet50>,
     ua_gr: Reg<Bit, ntp_fpga::clocks::ClkNet50>,
+    fcs_state: Reg<U<3>, ntp_fpga::clocks::ClkNet50>,
+    route_drain: Reg<U<14>, ntp_fpga::clocks::ClkNet50>,
+    route_pending: Reg<U<7>, ntp_fpga::clocks::ClkNet50>,
 }
 
 /// A clock source the tests can start and probe.
@@ -654,6 +657,9 @@ fn probes<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(c: &CoreW<R, T, C, K>)
         servo_st: c.sync.engine.servo.st.clone(),
         ua_st: c.uarb4.st.clone(),
         ua_gr: c.uarb4.gr.clone(),
+        fcs_state: c.eth_tx.fcs.st,
+        route_drain: c.route.drain,
+        route_pending: c.route.pending,
     }
 }
 
@@ -689,6 +695,9 @@ struct Pins<F: Future<Output = ()>> {
     log: Vec<TxFrame>,
     /// `uarb4` (IDLE/PAY, granted source) at each change: (cycle, state).
     ua: Vec<(u64, (u128, bool))>,
+    fcs_ends: Vec<u64>,
+    drain_starts: Vec<u64>,
+    route_empty: Vec<u64>,
 }
 
 fn pins<C: ConfigSet + 'static, K: TestClock + 'static>() -> Pins<impl Future<Output = ()>> {
@@ -743,6 +752,9 @@ fn pins_configured<C: ConfigSet + 'static, K: TestClock + 'static>(
         times: TimeLog::default(),
         log: vec![],
         ua: vec![],
+        fcs_ends: vec![],
+        drain_starts: vec![],
+        route_empty: vec![],
     }
 }
 
@@ -768,8 +780,20 @@ impl<F: Future<Output = ()>> Pins<F> {
         self.dv_o.set(Bit::from_bool(v));
         let (acc, w) = self.p.time();
         self.times.0.push((2 * self.n, acc, w));
+        let fcs = self.p.fcs_state.get().raw();
+        let draining = self.p.route_drain.get().raw() != 0;
+        let pending = self.p.route_pending.get().raw() != 0;
         self.sim.cycle();
         self.n += 1;
+        if matches!(fcs, 3 | 4) && self.p.fcs_state.get().raw() == 0 {
+            self.fcs_ends.push(self.n);
+        }
+        if pending && self.p.route_pending.get().raw() == 0 {
+            self.route_empty.push(self.n);
+        }
+        if !draining && self.p.route_drain.get().raw() != 0 {
+            self.drain_starts.push(self.n);
+        }
         let ua = (self.p.ua_st.get().raw(), self.p.ua_gr.get().to_bool());
         if self.ua.last().map(|x| x.1) != Some(ua) {
             self.ua.push((self.n, ua));
@@ -1046,7 +1070,7 @@ fn reply_reaches_the_filter_and_spoof_does_not() {
     println!("sample: offset {off_s:.6} s (upstream 5 s ahead, warped time), T4 {t4:#x}");
     assert!((off_s - 5.0).abs() < 0.05, "offset near the upstream's 5 s");
     // Nothing else came out (no reply to a mode-4 packet, no extra request).
-    for f in b.run(100) {
+    if let Some(f) = b.run(100).first() {
         panic!("unexpected frame {:?}", kind(&f.bytes));
     }
 }
@@ -1086,11 +1110,9 @@ fn grants(ua: &[(u64, (u128, bool))], src: bool) -> Vec<(u64, u64)> {
     v
 }
 
-/// (c): a server request is placed so that its reply reaches `uarb4` while
-/// the arbiter forwards the client's IPv4 request (aimed from a first,
-/// identical run): the arbiter grants the server's reply the cycle after the
-/// client's packet (whole packets, no interleaving), and both frames come
-/// out byte-exact.
+/// (c): the server asks for admission during a client IPv4 packet. Its
+/// metadata must follow the accepted client FCS on the first eligible NET
+/// edge. Both frames must come out byte-exact without moving the poll.
 #[test]
 fn server_answers_while_client_polls() {
     // Use the second poll, with the neighbor cache warm. At 50MHz the
@@ -1156,7 +1178,15 @@ fn server_answers_while_client_polls() {
     let server = grants(&b.ua, false);
     assert_eq!(*client.last().unwrap(), (cg, cend));
     assert_eq!(server.len(), 1);
-    assert!(server[0].0==cend||server[0].0==cend+2,"server was ready during client grant and must follow it immediately: client{cg}..{cend},server{server:?}");
+    assert!(b.drain_starts.iter().any(|n| (cg..=cend).contains(n)),
+        "reply must compete during the client UDP grant");
+    let client_fcs = *b.fcs_ends.iter().find(|&&n| n > cend).expect("client FCS");
+    // In this Rust join the route runs before eth_tx, so it can observe
+    // finished one NET edge later than the combinational wire in Verilog.
+    let empty = *b.route_empty.iter().find(|&&n| n > cend).expect("credit return");
+    assert!(empty == client_fcs || empty == client_fcs + 2, "late or early FCS credit");
+    // Each NET edge spans two SYS cycles. One for route.take, one for uarb4.
+    assert_eq!(server[0].0, empty + 4, "first eligible server grant");
     assert!(reply.unwrap().sfd_tick > query.unwrap().sfd_tick);
 }
 
@@ -1551,15 +1581,15 @@ struct MiiTxModel {
 
 impl<T: Clock> Unit<Rx<FrameByte, T>, (Out<Bit, T>, Out<Bit, T>)> for MiiTxModel {
     async fn run(&mut self, frames: Rx<FrameByte, T>, (sfd, underrun): (Out<Bit, T>, Out<Bit, T>)) {
-        let (mut st, mut cnt, mut o_sfd) = (0u8, 23u32, false);
+        let (mut st, mut cnt) = (0u8, 23u32);
         let mut last = false;
         let mut cur: Vec<u8> = vec![];
         let mut sfd_tick = 0u64;
         loop {
             T::rising().await;
-            sfd.set(Bit::from_bool(o_sfd));
+            // The split store takes the SFD on the 0xD launch edge.
+            sfd.set(Bit::from_bool(st == 1 && cnt == 15));
             underrun.set(Bit::Zero);
-            o_sfd = false;
             match st {
                 0 => {
                     if cnt > 0 {
@@ -1573,7 +1603,6 @@ impl<T: Clock> Unit<Rx<FrameByte, T>, (Out<Bit, T>, Out<Bit, T>)> for MiiTxModel
                 }
                 1 => {
                     if cnt == 15 {
-                        o_sfd = true;
                         sfd_tick = now();
                     }
                     if cnt == 16 {
@@ -1643,6 +1672,7 @@ fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
     let (raw_tx, raw_rx) = chan::<FrameByte, R>();
     let (rsfd_o, rsfd) = signal::<Bit, R>();
     let (txf_tx, txf_rx) = chan::<FrameByte, T>();
+    let (mute_out, mute) = signal::<Bit, T>();
     let (tsfd_o, tsfd) = signal::<Bit, T>();
     let (und_o, und) = signal::<Bit, T>();
     let mut rxm = MiiRxModel {
@@ -1676,7 +1706,7 @@ fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
                     (tsfd_o, und_o),
                 ),
             ),
-            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), txf_tx),
+            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), (txf_tx, mute_out)),
         ));
         let mut seen = 0;
         while now() - t0 < max_ticks {
@@ -1685,6 +1715,7 @@ fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
                 times.0.push((now() - t0, acc, w));
             }
             sim.step();
+            assert!(!mute.get().to_bool(), "continuous MII TX clock");
             let n = log.borrow().len();
             if n > seen {
                 let (f, t) = log.borrow()[seen].clone();
@@ -1925,8 +1956,9 @@ fn udp_arb_alternates_whole_packets() {
     let (p1_tx, p1_rx) = chan::<ntp_fpga::stream32::FrameWord32, DefaultClock>();
     let (q_tx, q_rx) = chan::<UdpTxReq, DefaultClock>();
     let (y_tx, y_rx) = chan::<ntp_fpga::stream32::FrameWord32, DefaultClock>();
+    let (poll, _budget) = txhdl::comp::signal::<U<8>, txhdl::comp::DefaultClock>();
     let mut arb = UdpArb4::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx, txhdl::comp::tie(Bit::Zero)), (q_tx, y_tx, poll)));
     // Source s, packet k: sport = s, len = 3 + k, payload bytes 16 s + i.
     let todo: Vec<Vec<(UdpTxReq, Vec<u8>)>> = (0..2u16)
         .map(|s| {

@@ -24,6 +24,8 @@ pub const PEERS: usize = 4;
 pub const PHI_Q32: u64 = 64_425;
 /// Stratum above which a source is unusable (RFC 5905 MAXSTRAT).
 pub const MAXSTRAT: u8 = 16;
+/// Internal split status only. Bits 7:6 carry LI and bits 4:0 the stratum.
+pub(crate) const TX_GUARD: u8 = 0x20;
 
 /// RFC 5905 §6 reserves zero for unknown time. Encode a locally generated
 /// timestamp at the exact era boundary one 32.32 tick later. Never apply
@@ -83,12 +85,57 @@ pub(crate) fn peer_id(ids: U<128>, peer: U<2>) -> U<32> {
     mux(peer.bit(0), pair.slice::<32, 32>(), pair.slice::<0, 32>())
 }
 
+/// A secondary can name several slots if two RefIDs collide. A primary
+/// carries a clock code even if the bytes spell a configured identity.
+#[txhdl::lower]
+pub(crate) fn parents(ids: U<128>, rid: U<32>, stratum: U<8>) -> U<4> {
+    let found = Bit::from(rid == ids.slice::<0, 32>()).zext::<4>()
+        | (Bit::from(rid == ids.slice::<32, 32>()).zext::<4>() << 1u32)
+        | (Bit::from(rid == ids.slice::<64, 32>()).zext::<4>() << 2u32)
+        | (Bit::from(rid == ids.slice::<96, 32>()).zext::<4>() << 3u32);
+    mux(Bit::from(stratum >= 2u8) & Bit::from(stratum < 16u8), found, U::<4>::from(0u8))
+}
+
+/// One round of pruning. Start with all present nodes pending. A path
+/// surviving four rounds on four nodes reaches a cycle or an unobserved
+/// configured parent. At least one present alias suffices for presence,
+/// but every matching path through a present parent must be safe.
+#[txhdl::lower]
+fn unresolved(refs: U<4>, present: U<4>, pending: U<4>, multiple: Bit) -> Bit {
+    Bit::from((refs & pending) != 0u8)
+        | (multiple & Bit::from(refs != 0u8) & Bit::from((refs & present) == 0u8))
+}
+
+#[txhdl::lower]
+pub(crate) fn blocked_refs(
+    a: U<4>, b: U<4>, c: U<4>, d: U<4>, present: U<4>, pending: U<4>, multiple: Bit,
+) -> U<4> {
+    let live = pending & present;
+    let blocked = unresolved(a, present, live, multiple).zext::<4>()
+        | (unresolved(b, present, live, multiple).zext::<4>() << 1u32)
+        | (unresolved(c, present, live, multiple).zext::<4>() << 2u32)
+        | (unresolved(d, present, live, multiple).zext::<4>() << 3u32);
+    blocked & present
+}
+
+/// The client can finish a poll without a reply, including when address
+/// resolution fails. Carry the generation of that decision across both
+/// queues even if the transfer is delayed by backpressure.
+#[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
+pub struct PollMiss {
+    /// DENY or RSTR withdraws this association and its entire filter window.
+    /// Keep the flag above the existing epoch and peer bits on the wire.
+    pub demobilize: Bit,
+    pub epoch: U<16>,
+    pub peer: U<2>,
+}
+
 /// One measurement against one peer: the result of one request/reply
 /// exchange (RFC 5905 §8: T1 origin, T2 receive, T3 transmit, T4 arrival).
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct Sample {
     /// Clock generation of the request used for the measurement.
-    pub epoch: Bit,
+    pub epoch: U<16>,
     pub peer: U<2>,
     /// theta = ((T2 - T1) + (T3 - T4)) / 2, signed 32.32.
     pub offset: U<64>,
@@ -112,7 +159,7 @@ pub struct Sample {
 /// The filtered state of one peer, after the clock filter (RFC 5905 §10).
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct PeerStat {
-    pub epoch: Bit,
+    pub epoch: U<16>,
     pub peer: U<2>,
     /// At least one sample is in the filter and the peer is usable
     /// (reach != 0, stratum 1..15, not leap 3).
@@ -139,7 +186,7 @@ pub struct PeerStat {
 /// with the combined offset the servo must remove.
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct Selected {
-    pub epoch: Bit,
+    pub epoch: U<16>,
     /// A system peer exists (at least one survivor, majority intersection).
     pub valid: Bit,
     pub peer: U<2>,

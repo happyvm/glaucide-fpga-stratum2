@@ -138,6 +138,7 @@ impl<const EPHEMERAL: bool>
                     len: incoming.len,
                     eth_src: incoming.eth_src,
                     rx_ts: incoming.rx_ts,
+                    rx_epoch: incoming.rx_epoch,
                     sport: U::<16>::from(0u8),
                     dport: U::<16>::from(0u8),
                 });

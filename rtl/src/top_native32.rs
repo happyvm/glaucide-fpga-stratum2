@@ -24,11 +24,11 @@ use crate::ntp_client32::NtpClient32 as NtpClient;
 use crate::ntp_demux32::NtpDemux32 as NtpDemux;
 use crate::ntp_reply_route32::{NtpReplyRoute32 as NtpReplyRoute, TX_LATENCY_V4, TX_LATENCY_V6};
 use crate::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
-use crate::ntp_server32::NtpServer32 as NtpServer;
-use crate::ntp_types::Sample;
+use crate::ntp_server32::NtpServer32Of;
+use crate::ntp_types::{PollMiss, Sample};
 use crate::rx_layers32::{Ipv4Rx32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, Udp4Native32};
-use crate::split_clock::{ClockCommand, CommandReceive, FastCommandSend};
-use crate::stream::{FrameByte, Meta, Ts};
+use crate::split_clock::{ClockCommand, CommandReceive, EpochTime, FastCommandSend};
+use crate::stream::{FrameByte, Meta, RxStamp};
 use crate::stream32::FrameWord32;
 use crate::top::{ClientSync, Idle, TopCore};
 use crate::top_client::{ClockSource, LatAdj};
@@ -37,7 +37,7 @@ use crate::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
 use crate::udp6_tx32::{Udp6Tx32 as Udp6Tx, Udp6TxReq};
 use crate::udp_arb32::{MetaArb32 as MetaArb, UdpArb432 as UdpArb4, UdpArb632 as UdpArb6};
 use crate::udp_rx32::UdpRx32Of;
-use txhdl::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 pub const CLIENT_TX_LATENCY_V4: u64 = TX_LATENCY_V4;
@@ -63,7 +63,8 @@ pub struct ArtyCoreClientNative32<R: Clock, T: Clock, C: ConfigSet, K: ClockSour
     pub entropy_receive: EntropyEventReceive,
     pub entropy_send: EntropyEventSend,
     pub nbr: NbrCache,
-    pub server: NtpServer,
+    pub server: NtpServer32Of<crate::config::Board, false, true>,
+    pub epoch_time: EpochTime,
     pub route: NtpReplyRoute,
     pub lat: LatAdj,
     pub uarb4: UdpArb4,
@@ -112,6 +113,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default
             entropy_send: Default::default(),
             nbr: Default::default(),
             server: Default::default(),
+            epoch_time: Default::default(),
             route: Default::default(),
             lat: Default::default(),
             uarb4: Default::default(),
@@ -144,13 +146,13 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> TopCore<R, T>
 
 #[lower]
 impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), Tx<FrameByte, T>>
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), (Tx<FrameByte, T>, Out<Bit, T>)>
     for ArtyCoreClientNative32<R, T, C, K>
 {
     async fn run(
         &mut self,
         (raw, rx_sfd, tx_sfd, tx_underrun): (Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>),
-        tx_frames: Tx<FrameByte, T>,
+        (tx_frames, tx_mute): (Tx<FrameByte, T>, Out<Bit, T>),
     ) {
         // Configuration wires.
         let (local_mac_o, local_mac) = signal::<U<48>, DefaultClock>();
@@ -198,9 +200,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
 
         // Clock and synchronisation wires.
         let (time_o, time) = signal::<U<96>, DefaultClock>();
-        let (stepped_o, _stepped) = signal::<Bit, DefaultClock>();
-        let time_b = time.clone();
-        let time_c = time.clone();
+        let (stepped_o, stepped) = signal::<Bit, DefaultClock>();
+        let raw_time = time.clone();
+        let (tagged_o, time_b) = signal::<U<96>, DefaultClock>();
+        let time_c = time_b.clone();
         let time_d = time.clone();
         let time_e = time.clone();
         let (synced_o, synced) = signal::<Bit, DefaultClock>();
@@ -217,7 +220,17 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (clock_trim_o, clock_trim) = signal::<U<32>, DefaultClock>();
         let (clock_step_o, clock_step) = signal::<U<96>, DefaultClock>();
         let (clock_pulse_o, clock_pulse) = signal::<Bit, DefaultClock>();
+        let (signed_o, _signed) = signal::<Bit, DefaultClock>();
+        let (reserve_o, _reserve) = signal::<Bit, DefaultClock>();
+        let (poll4_o, _poll4) = signal::<U<8>, DefaultClock>();
+        let (poll6_o, _poll6) = signal::<U<8>, DefaultClock>();
+        let (control4_o, _control4) = signal::<Bit, DefaultClock>();
+        let (control6_o, _control6) = signal::<Bit, DefaultClock>();
+        let (arp_grant_o, _arp_grant) = signal::<Bit, DefaultClock>();
+        let (finished_o, _finished) = signal::<Bit, DefaultClock>();
+        let (body_len_o, _body_len) = signal::<U<16>, DefaultClock>();
         let (route_lat_o, route_lat) = signal::<U<64>, DefaultClock>();
+        let (compare_o, _compare_i) = signal::<Bit, DefaultClock>();
         let (tx_latency_o, tx_latency) = signal::<U<64>, DefaultClock>();
         // Entropy wires (F3).
         let (rnd_o, rnd) = signal::<U<64>, DefaultClock>();
@@ -228,9 +241,9 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
 
         // Receive path.
         let (rxf_tx, rxf_rx) = chan::<FrameWord32, DefaultClock>();
-        let (rxs_tx, rxs_rx) = chan::<Ts, DefaultClock>();
+        let (rxs_tx, rxs_rx) = chan::<RxStamp, DefaultClock>();
         let (fcf_tx, fcf_rx) = chan::<FrameWord32, DefaultClock>();
-        let (fcs_tx, fcs_rx) = chan::<Ts, DefaultClock>();
+        let (fcs_tx, fcs_rx) = chan::<RxStamp, DefaultClock>();
         let (arpm_tx, arpm_rx) = chan::<EthMeta, DefaultClock>();
         let (arpp_tx, arpp_rx) = chan::<FrameWord32, DefaultClock>();
         let (v4m_tx, v4m_rx) = chan::<EthMeta, DefaultClock>();
@@ -314,7 +327,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (ndr_tx, ndr_rx) = chan::<ArpEntry, DefaultClock>();
         let (ndl_tx, ndl_rx) = chan::<NdLearn, DefaultClock>();
         let (smp_tx, smp_rx) = chan::<Sample, DefaultClock>();
-        let (miss_tx, miss_rx) = chan::<U<2>, DefaultClock>();
+        let (miss_tx, miss_rx) = chan::<PollMiss, DefaultClock>();
 
         join2(
             join2(
@@ -375,7 +388,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             ),
                             self.command_send.run((trim, step, step_en), command_tx),
                         ),
-                        self.rx_path.run((raw, rx_sfd, time_b), (rxf_tx, rxs_tx)),
+                        join2(
+                            self.epoch_time.run((raw_time, stepped), tagged_o),
+                            self.rx_path.run((raw, rx_sfd, time_b), (rxf_tx, rxs_tx)),
+                        ),
                     ),
                 ),
                 join2(
@@ -484,11 +500,13 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                                     tie(U::<128>::from(0u8)),
                                     tie(U::<12>::from(0u8)),
                                 ),
-                                (rm_tx, rp_tx),
+                                (rm_tx, rp_tx, compare_o),
                             ),
                             join2(
                                 self.route
-                                    .run((rm_rx, rp_rx), (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o)),
+                                    .run((rm_rx, rp_rx, tie(U::<8>::from(0u8)), tie(U::<8>::from(0u8)),
+                                        tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero)),
+                                        (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o, signed_o, reserve_o)),
                                 join2(
                                     self.lat
                                         .run((route_lat, tie(U::<64>::from(0u64))), tx_latency_o),
@@ -552,9 +570,9 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             ),
                             join2(
                                 self.uarb4
-                                    .run((q4_rx, y4_rx, cq4_rx, cy4_rx), (uq4_tx, uy4_tx)),
+                                    .run((q4_rx, y4_rx, cq4_rx, cy4_rx, tie(Bit::Zero)), (uq4_tx, uy4_tx, poll4_o)),
                                 self.uarb6
-                                    .run((q6_rx, y6_rx, cq6_rx, cy6_rx), (uq6_tx, uy6_tx)),
+                                    .run((q6_rx, y6_rx, cq6_rx, cy6_rx, tie(Bit::Zero)), (uq6_tx, uy6_tx, poll6_o)),
                             ),
                         ),
                     ),
@@ -569,9 +587,9 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                             ),
                             join2(
                                 self.arb4
-                                    .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx), (a4r_tx, a4p_tx)),
+                                    .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx, tie(Bit::Zero)), (a4r_tx, a4p_tx, control4_o)),
                                 self.arb6
-                                    .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
+                                    .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx, tie(Bit::Zero)), (a6r_tx, a6p_tx, control6_o)),
                             ),
                         ),
                         join2(
@@ -583,13 +601,13 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                     join2(
                         join2(
                             self.tx_arb.run(
-                                (h0_rx, p0_rx, h1_rx, p1_rx, h2_rx, p2_rx, h3_rx, p3_rx),
-                                (eh_tx, ep_tx),
+                                (h0_rx, p0_rx, h1_rx, p1_rx, h2_rx, p2_rx, h3_rx, p3_rx, tie(Bit::Zero)),
+                                (eh_tx, ep_tx, arp_grant_o),
                             ),
                             join2(
-                                self.eth_tx.run((eh_rx, ep_rx, local_mac_d), ef_tx),
+                                self.eth_tx.run((eh_rx, ep_rx, local_mac_d, tie(Bit::Zero), tie(Bit::Zero)), (ef_tx, body_len_o, finished_o)),
                                 self.tx_path
-                                    .run((ef_rx, time_d, tx_sfd, tx_underrun), (st_tx, tx_frames)),
+                                    .run((ef_rx, time_d, tx_sfd, tx_underrun), (st_tx, tx_frames, tx_mute)),
                             ),
                         ),
                         join2(

@@ -22,4 +22,6 @@ pub struct EthMeta {
     pub multicast: Bit,
     /// Receive timestamp of the frame (NTP 32.32), popped from `stamps`.
     pub ts: U<64>,
+    /// Clock generation captured with this timestamp at RX SFD.
+    pub rx_epoch: U<16>,
 }

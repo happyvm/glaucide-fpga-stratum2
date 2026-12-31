@@ -1,0 +1,5 @@
+seconds,expected_boundary,observed_boundary,guard
+bc16707f,bc176700,bc176700,0
+bc167080,bc176700,bc17c200,0
+bc1766fd,bc176700,bc17c200,0
+bc17c1ff,bc18b880,bc17c200,0

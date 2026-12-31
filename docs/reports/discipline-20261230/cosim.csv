@@ -1,0 +1,6 @@
+suite,test,result,traces
+clock_filter,queued_misses_cannot_age_a_different_generation,PASS,5
+ntp_client,stalled_miss_retains_the_generation_of_the_decision,PASS,4
+servo,acquisition_waits_for_a_correction_in_the_new_generation,PASS,2
+servo,epoch_change_aborts_the_servo_at_every_busy_cycle,PASS,114
+servo,leap_on_fin2_never_publishes_the_provisional_trim,PASS,4

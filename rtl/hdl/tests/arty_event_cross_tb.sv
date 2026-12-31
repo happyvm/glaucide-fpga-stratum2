@@ -73,9 +73,9 @@ endmodule
 module arty_event_cross_tb;
   wire d0,d1,d2,d3;
   arty_event_cross_case #(.KIND(0),.W(140),.WP(5),.RP(10)) tx(d0);
-  arty_event_cross_case #(.KIND(1),.W(365),.WP(10),.RP(20)) samples(d1);
-  arty_event_cross_case #(.KIND(2),.W(201),.WP(20),.RP(10)) status(d2);
-  arty_event_cross_case #(.KIND(3),.W(2),.WP(10),.RP(20)) misses(d3);
+  arty_event_cross_case #(.KIND(1),.W(380),.WP(10),.RP(20)) samples(d1);
+  arty_event_cross_case #(.KIND(2),.W(217),.WP(20),.RP(10)) status(d2);
+  arty_event_cross_case #(.KIND(3),.W(18),.WP(10),.RP(20)) misses(d3);
   initial begin
     wait(d0 && d1 && d2 && d3);
     $display("PASS: four generated event bridges, 720 ordered transfers and backpressure");

@@ -1,6 +1,34 @@
 # Roadmap — découpage pour agents
 
-Ce document conserve le découpage historique. Les priorités actuelles et le volume de tests restant figurent dans [la feuille de route des fonctionnalités](feature-roadmap.md).
+Le [plan actif](feature-roadmap.md) fixe les priorités, les critères de sortie et les contrôles avant livraison. Les [résultats du 30 décembre](reports/audit-20261230/README.md) servent de référence. Le découpage ci-dessous est historique. Les noms de modules et les consignes d’organisation de cette première phase peuvent être obsolètes.
+
+Le [bilan Vivado du vingtième lot](reports/vivado-20261230/README.md) confirme le timing et situe la faible marge entre la logique FCS et la prédiction de T3 à 50 MHz. Le [suivi T01 et T02](feature-roadmap.md#p0-t01-et-t02--routage-du-lot-20) donne les critères de la prochaine comparaison.
+
+Le [premier lot local](reports/roadmap-20261230/README.md) traite les deux [P0 de génération](feature-roadmap.md#priorités-rust), la publication de LI et les P1 des outils Rust. Le [lot T2/T3](reports/clock-step-20261230/README.md) annule les réponses qui changent d’époque pendant la construction de T3 et protège le cache entrelacé. Le [lot suivant](reports/double-step-20261230/README.md) traite deux sauts avant la prise des métadonnées. Le [lot des quatre sauts](reports/four-step-20261230/README.md) interdit la réutilisation d’une génération entre deux resets communs. Le [lot amont](reports/upstream-step-20261230/README.md) étend la protection aux mesures en transit et actualise la gigue du filtre. Les inventaires [des tests](reports/inventory-20261230/README.md) et [des preuves](reports/proof-inventory-20261230/README.md) sont disponibles. Le [correctif du reset](reports/cdc-20261230/README.md) couvre maintenant les arrêts RX et TX. Les [essais CMAC sous saturation](reports/cmac-backpressure-20261230/README.md) valident A03 en simulation. Le [correctif F02](reports/refid-20261230/README.md) exclut les cycles entre amonts et leurs descendants dès la première élection. Le [lot C02 et N02](reports/neighbor-20261230/README.md) vérifie la reprise sans reset après remplacement de la passerelle en simulation. Le [banc entrelacé](reports/xleave-20261230/README.md) valide X01 et X02 en simulation, avec des preuves locales de capture, de retour et de continuité après confirmation anticipée. Le [lot D02](reports/discipline-20261230/README.md) corrige les pertes tardives, les calculs du servo interrompus et la synchronisation prématurée à l’acquisition. La [garde TX](reports/tx-guard-20261230/README.md) empêche les 48 départs classiques décalés et les 16 confirmations ambiguës des essais de fin de mois. Il reste à démontrer la progression des files avant le saut et à qualifier les changements d’heure non annoncés. La resynchronisation physique après épuisement reste ouverte. Les chiffres ci-dessous décrivent la référence avant correction.
+
+Le [douzième lot](reports/tx-launch-20261230/README.md) protège la date du départ si TX s’arrête après le SFD. Le [treizième](reports/tx-expiry-20261230/README.md) annule les réponses périmées après un arrêt long. Le [quatorzième](reports/tx-admission-20261230/README.md) suit les opérations admises jusqu’au FCS et le [quinzième](reports/tx-deadline-20261230/README.md) mesure les retards cumulés par trame.
+
+Le [seizième lot](reports/tx-accuracy-20261230/README.md) compare le T3 classique à la date du SFD capturée par le circuit. Sur 360 réponses simulées, 305 sont complètes avec au plus 94,995 ns d’écart et 55 sont retirées sans confirmation. Les [sauts de ±1 seconde](reports/tx-accuracy-20261230/jump/README.md) peuvent encore coûter une réponse entre le départ et la capture.
+
+Le [dix-septième lot](reports/network-20261230/README.md) clôt N01 en simulation. Les 95 essais couvrent les limites IP et UDP, l’intégrité des trames, les règles de fragmentation et les échanges ARP, NDP, ICMP et NTP en charge mixte. Les essais du PHY et les mesures sur carte restent ouverts.
+
+Le [dix-huitième lot](reports/rfc-20261230/README.md) clôt R01. La [matrice](reports/rfc-20261230/matrix.md) associe 278 scénarios à 81 rubriques de 33 RFC et aux 303 exécutions nommées réussies par passage.
+
+Le [dix-neuvième lot](reports/kod-20261230/README.md) traite les KoD X inconnus, le retrait des associations après DENY ou RSTR et les dates de RATE sur le serveur entrelacé. Les 368 requêtes mixtes au MII simulé conservent les mêmes délais.
+
+Le [vingtième lot](reports/kod-policy-20261230/README.md) préserve la sonde en cours après un KoD sans action et répartit les départs après RATE entre les associations du même serveur. Le [plan de qualification](COMPLETION.md) conserve **20 P0 ouverts**, dont R02 pour les écarts de conformité et S01 pour la progression sous concurrence.
+
+Le [onzième lot](reports/tx-latency-20261230/README.md) ramène les 62 essais de contention sous 100 ns d’écart entre T3 et le SFD confirmé. La progression sous charge continue, la traversée des fronts MII et la qualification sur carte restent ouvertes. Les [86 400 calculs de minuit](reports/tx-latency-20261230/calendar/README.md) de la fin de l’intervalle de dépliage sont corrigés.
+
+La [campagne en cinq passes](feature-roadmap.md#campagne-daudit-en-cinq-passes) regroupe les preuves Rust, les tests génératifs et mutations, les exigences RFC, la vérification RTL et la qualification de livraison. Les [décisions avant déploiement](feature-roadmap.md#décisions-avant-déploiement) séparent le LAN et une éventuelle exposition Internet.
+
+Les [résultats de couverture Rust et TX](reports/audit-20261230/coverage.md) et les [huit fiches de contexte](reports/audit-20261230/audit-context/DOSSIER.md) alimentent les [actions P0 et P1](feature-roadmap.md#suites-de-la-mesure-de-couverture).
+
+La [passe de tests par propriétés](feature-roadmap.md#tests-par-propriétés) ajoute trois contre-exemples P0 sur la publication de LI, dont deux lors de la perte de majorité.
+
+La [campagne de mutation](feature-roadmap.md#tests-par-mutation) distingue 66 mutations observables et un témoin équivalent. Les priorités portent sur les destinations du profil France (P0) et la couverture du calendrier en continu à minuit (P1).
+
+## Découpage historique
 
 Chaque tâche est autonome : un agent peut la prendre avec seulement ce document, `docs/architecture.md` et les contrats de la section « Conventions ».
 

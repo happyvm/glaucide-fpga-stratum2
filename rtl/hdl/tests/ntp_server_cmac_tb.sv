@@ -14,8 +14,8 @@ module ntp_server_cmac_tb;
     wire word_ready = ipv6 ? word6_ready : word4_ready;
     wire [37:0] reply_data;
     // Same 128 address bits on both inputs to isolate the family check.
-    wire [416:0] meta = {ipv6, 128'hc0000201, 128'hc0000202, 16'd30123,
-                         16'd123, 16'd68, 48'h020000000001, t2};
+    wire [432:0] meta = {ipv6, 128'hc0000201, 128'hc0000202, 16'd30123,
+                         16'd123, 16'd68, 48'h020000000001, t2, 16'b0};
     arty_top_core_server dut (
         .rst_net(rst), .clk_net(clk), .rst(rst),
         .meta4_data(meta), .meta4_valid(meta_valid && !ipv6), .meta4_ready(meta4_ready),

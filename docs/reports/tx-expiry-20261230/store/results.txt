@@ -1,0 +1,46 @@
+f7d9e371d4eb8a60e62f09a645d8b2d071bb5df9f0b34d3e37ac5d2651bdafa4  rtl/arty_top.v
+0c968902a1f61368c6908b1ecb395d5496f4e506780b66234c23fdf7d7ae5d7b  full/arty_top.v
+6c178883a6906175a1c8a41eac5399051caf166b9b8a78f93b47499f424e8fdd  plain/arty_top.v
+heartbeat, 5 assertions, 3 témoins
+pas 4, cover(difference == 1 && tick);
+pas 6, cover(difference == 2 && tick);
+pas 8, cover(difference == 3 && tick);
+watchdog, 5 assertions, 3 témoins
+pas 7, cover(gap && !recovery);
+pas 8, cover(gap && recovery);
+pas 8, cover(quarantine && tick);
+recovery, 0 assertions, 2 témoins
+pas 407, cover(step == 407 && recovery == 1 && quarantine);
+pas 408, cover(step == 408 && !recovery && !quarantine);
+queue, 16 assertions, 7 témoins
+pas 2, cover(readable && bad_e && push && |cookie_head);
+pas 2, cover(readable && ok_e && push && |cookie_head);
+pas 2, cover(readable && quarantine && push && pop && stale != 0);
+pas 2, cover(readable && !quarantine && stale == 1 && count > 1 && bad_e);
+pas 2, cover(quarantine && after_launch && !expire && pending && reply);
+pas 2, cover(readable && expire && !cookie_head && bad_e);
+pas 2, cover(readable && !expire && pending && !reply && ok_e);
+wrap, 0 assertions, 2 témoins
+pas 64, cover(cookie_full && stale == 64 && !commit && pop);
+pas 66, cover(cookie_wr == 65 && cookie_rd == 1 && stale == 63 && reference == 65);
+capture, 30 assertions, 5 témoins
+pas 67, cover(ok_e && sfd_e && now != cap);
+pas 69, cover(send && stamps_data[139] && |stamps_data[127:64]);
+pas 69, cover(send && !stamps_data[139] && |stamps_data[127:64]);
+pas 71, cover(send && saw_error && stalled && |stamps_data[127:64]);
+pas 67, always @(posedge clk_tx) cover(bad && resolved && mute && !underrun);
+cross, 8 assertions, 3 témoins
+pas 120, cover(age == 3 && alive_at_launch && mute);
+pas 120, cover(age == 3 && !mute);
+pas 77, always @(posedge clk) cover(gap && launched && !expire);
+gaps induction k=2, 99 assertions
+continuous induction k=2, 103 assertions
+overlap ok=220 next_word=221 end=228 next_internal_sfd=268
+contre-exemple short, assert(elapsed <= 400 && recovery == 9'd400 - elapsed);
+contre-exemple window, assert(quarantine == (due || elapsed < 400));
+contre-exemple drop_commit, assert(stale == before_boundary && before_boundary <= count);
+contre-exemple drop_retire, assert(stale == before_boundary && before_boundary <= count);
+contre-exemple launched, assert(reject_w == (before_boundary != 0 && reply && !after_launch));
+contre-exemple tag, assert(replies[slot] == reply_slot_ref);
+contre-exemple bias, assert(now == corrected);
+contre-exemple early, assert(sfd_e == (seen_sfd[1] ^ consumed_sfd));

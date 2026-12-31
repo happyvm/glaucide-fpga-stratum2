@@ -94,7 +94,7 @@ use ntp_fpga::clock::INCR;
 use ntp_fpga::clocks::{ClkRx25, ClkTx25};
 use ntp_fpga::config::ConfigSet;
 use ntp_fpga::ntp_server::rl_index;
-use ntp_fpga::ntp_types::Sample;
+use ntp_fpga::ntp_types::{PollMiss, Sample};
 use ntp_fpga::phy_init;
 use ntp_fpga::top::{
     ArtyTopClk, SyncSource, GOLDEN_REF_ID, GOLDEN_REF_ID6, GOLDEN_REF_TS, GOLDEN_ROOT_DELAY,
@@ -190,10 +190,10 @@ type Outs = (
     Out<Bit>,
 );
 
-impl Unit<(In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>), Outs> for BridgeSync {
+impl Unit<(In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>), Outs> for BridgeSync {
     async fn run(
         &mut self,
-        (time, _precision, _poll, samples, miss): (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
+        (time, _precision, _poll, samples, miss): (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>),
         (synced, stratum, ref_id, ref_id6, ref_ts, root_delay, root_disp, trim, step, step_en): Outs,
     ) {
         loop {
@@ -427,6 +427,7 @@ const AF_UNIX: i32 = 1;
 const SOCK_SEQPACKET: i32 = 5;
 const SOL_SOCKET: i32 = 1;
 const SO_SNDBUF: i32 = 7;
+const MSG_PEEK: i32 = 0x2;
 const MSG_DONTWAIT: i32 = 0x40;
 const F_SETFD: i32 = 2;
 const FD_CLOEXEC: i32 = 1;
@@ -1212,15 +1213,10 @@ fn run<C: ConfigSet + 'static>(o: &Opts) -> i32 {
             }
             shm.futex_wait(SW_SEQ, seq, Duration::from_micros(500));
         };
-        // Frames sent just before the last process became ready.
-        loop {
-            // SAFETY: recv into our buffer (peek for presence only).
-            let r = unsafe { recv(sock, buf.as_mut_ptr(), 1, MSG_DONTWAIT | 0x2) };
-            if r <= 0 {
-                break;
-            }
-            // Something arrived after the readiness check: go round again
-            // (the processes are still waiting, nothing can change).
+        // Drain late frames at the current virtual time before advancing.
+        // SAFETY: recv can write at most one byte into our nonempty buffer.
+        let pending = unsafe { recv(sock, buf.as_mut_ptr(), 1, MSG_DONTWAIT | MSG_PEEK) };
+        if pending > 0 {
             continue 'main;
         }
         let mut target = match target {

@@ -1,5 +1,108 @@
 # Suivi des preuves formelles
 
+## KoD du 30 décembre 2026
+
+Le [banc de cadence du lot 20](reports/kod-policy-20261230/proof.py) vérifie le client sur deux pas SAT depuis des registres libres. Les [quatre propriétés du profil France](reports/kod-policy-20261230/proof.txt) portent sur le rejet des codes sans action, la mise à jour groupée après RATE, l’admission des départs et la date de référence. La règle de tour suppose au plus un prédécesseur dans le groupe. L’équivalence complète avec le modèle de cadence suppose l’exposant à jour. La borne minimale à l’admission est aussi vérifiée pendant la propagation de cet exposant. Le [profil à port fixe](reports/kod-policy-20261230/fixed.txt) vérifie en plus la priorité au premier indice ayant une sonde ouverte. Sept mutations communes et une spécifique au port fixe sont rejetées. Ces résultats ne bornent pas la sortie au PHY en présence d’un arrêt TX. Voir les [limites du lot 20](reports/kod-policy-20261230/README.md#temporisation-partagée).
+
+Le [banc Yosys de R02](reports/kod-20261230/proof.py) vérifie séparément le client et le serveur entrelacé du RTL scindé généré. Les [deux vérifications SAT](reports/kod-20261230/proof.txt) passent. Les quatre mutations produisent chacune un contre-exemple.
+
+- **Client.** Sur deux cycles, le [pilote SAT](reports/upstream-step-20261230/check.py#L106) vérifie une transition depuis un état libre, sans initialiser les mémoires. En phase de contrôle, un KoD de code commençant par `X` ne provoque ni attente de confirmation TX, ni écriture des indicateurs de sondage, ni mesure, ni perte. À la prise des métadonnées, le masque mémorisé couvre les emplacements actifs de même famille et de même adresse, hors emplacements déjà interdits. Lors d’un retrait `DENY` ou `RSTR`, la vérification suppose que l’emplacement courant appartient au masque. Si la sortie des pertes est bloquée, le masque, l’emplacement, les interdictions et la génération restent stables. Chaque transfert accepté retire exactement cet emplacement, efface entre autres son port et son dernier T3, puis désigne un autre membre du masque ou termine le retrait. Les mutations rétablissent le traitement d’un code `X`, limitent le masque à un seul emplacement ou interrompent prématurément le retrait.
+- **Serveur.** Les sorties des registres sont libres. Le solveur vérifie deux implications combinatoires. À la décision de répondre `RATE`, le serveur conserve l’origine, termine T2 par `10` et écarte la réponse entrelacée. À la sélection de T3 pour un KoD, il termine T3 par `11` et interdit la sauvegarde dans l’historique. Dans les deux cas, les 62 bits hauts proviennent du registre d’origine. La mutation qui sélectionne T2 à la place de T3 échoue.
+
+Ces vérifications locales ne démontrent ni le déblocage de la sortie des pertes, ni la validation du CMAC, ni la stabilité de l’origine entre la décision et l’émission. Les [simulations KoD](ntp-rfc-tests.md#kod-et-retrait-des-associations-du-30-décembre-2026) complètent la couverture sur ces séquences, les octets transmis, le filtre et la sélection. Le [rapport R02](reports/kod-20261230/README.md) détaille les conditions du rejeu.
+
+## Confirmation entrelacée du 30 décembre 2026
+
+Sur le profil compact, la [fin de trame](reports/xleave-20261230/tail/scope.md) passe par induction de profondeur deux avec 72 assertions, ou 76 si les mots restent disponibles pendant la trame. La continuité après succès suppose une horloge TX active, des longueurs valides et l’absence de reset. Les preuves PDR de [capture et de retour](reports/xleave-20261230/README.md#capture-et-abandon) couvrent respectivement 19 assertions et 15 assertions externes plus celle du pont. Les témoins atteignent les pas 58 et 67. La composition avec les RAM et la reprise sur reset commun sont exercées en simulation.
+
+## Vieillissement des voisins du 30 décembre 2026
+
+Les [preuves N02](reports/neighbor-20261230/proof/README.md) portent sur le diviseur et les quatre entrées de chaque cache. Les 45 assertions ARP et les 17 assertions NDP passent par induction sur les unités à 100 MHz. Sur les modules émis à 50 MHz, les six vérifications SAT passent, les 17 témoins sont atteints et les six mutations détectées. La reprise NTP complète se vérifie séparément sur le [banc MII](reports/neighbor-20261230/README.md).
+
+## Dépendances entre amonts du 30 décembre 2026
+
+Le [lot F02](reports/refid-20261230/README.md#preuves) établit par induction 75 assertions du filtre et 43 de la sélection, invariants auxiliaires compris. Les identifiants et le nombre d’amonts actifs sont constants. Le [contrôle indépendant des chemins](reports/refid-20261230/proof/README.md) sur les modules générés atteint huit témoins et détecte sept mutations. Une majorité biaisée sans boucle observable reste possible.
+
+## Horloges MII et confirmations TX du 30 décembre 2026
+
+La [preuve du reset](reports/cdc-20261230/formal/README.md) établit 22 assertions par PDR avec cinq horloges stoppables. La [preuve du pointeur de commit](reports/cdc-20261230/commit/README.md) vérifie onze assertions à deux horloges pendant le service sans reset. La [preuve des pointeurs et des données RX](reports/cdc-20261230/rx/README.md) ajoute 28 assertions sur la FIFO de 2 048 mots. Au total dix témoins sont atteints et neuf mutations détectées. Six égalités supplémentaires comparent les deux variantes du contrôleur de reset. Les [128 scénarios sur MII simulé](reports/cdc-20261230/README.md) complètent ces preuves au niveau trame.
+
+## Comparaison du T3 classique au départ
+
+Le [magasin v9](reports/tx-accuracy-20261230/queue/README.md) passe 73 assertions et 48 témoins. Les comparaisons couvrent les bornes inclusives de ±429 unités NTP et le passage d’ère. Le [bloc FCS](reports/tx-accuracy-20261230/fcs/README.md) passe huit assertions par induction sur deux instances. Seul un bit exclu par le masque des octets valides peut changer. Le [rejeu du retour d’annulation](reports/tx-accuracy-20261230/cross/README.md) vérifie le rafraîchissement de tête et le transfert vers le MAC en laissant le choix final du comparateur libre.
+
+La [preuve locale du mode](reports/tx-accuracy-20261230/hold/README.md) combine le routeur et le canal générés avec une source de 12 ou 17 mots. Elle vérifie la stabilité du mode depuis le transfert de l’octet 40 jusqu’au dernier mot de FCS sous hypothèses de comptage et d’attribution des fins. Elle ne borne pas la durée d’attente.
+
+Le lien entre le mode du serveur et le marqueur du dernier mot est vérifié sur [80 réponses simulées](reports/tx-accuracy-20261230/mode/README.md). L’association suppose que les réponses locales ont les longueurs prévues et qu’un abandon porte `err`. Il reste à établir ces contrats sur la chaîne complète.
+
+## Détection des pauses brèves au lancement
+
+Le [calcul de cadence](reports/tx-deadline-20261230/cadence/README.md) passe six assertions par induction avec la référence de tête et les fronts TX libres. La [preuve du magasin](reports/tx-deadline-20261230/queue/README.md) vérifie séparément le premier mot, la référence déposée à chaque validation, l’alignement avec le cookie, la décision de rejet et la quarantaine. Le banc intégré vérifie qu’un front SYS de lecture sur tête valide sépare la dernière écriture ou le retrait précédent de la prise du SFD.
+
+Le [retour d’annulation](reports/tx-deadline-20261230/cross/README.md) est vérifié avec un résultat de comparaison libre et au moins trois échantillonnages SYS entre fronts TX. L’annulation au lancement atteint le MAC trois fronts TX plus tard et retire le cookie sans confirmation. La preuve porte sur la décision de coupure et son transfert. Les [essais complémentaires](reports/tx-deadline-20261230/interval/README.md) montrent pourquoi la précision de T3 reste à qualifier.
+
+## Admission avant le calcul de T3
+
+Le [routeur](reports/tx-admission-20261230/proof/README.md) passe 38 assertions par induction et atteint 14 témoins. Les [arbitres et le FCS](reports/tx-admission-20261230/credits/README.md), les [canaux et émetteurs IP et UDP](reports/tx-admission-20261230/flow/README.md) et la [fin du chemin Ethernet](reports/tx-admission-20261230/tails/README.md) établissent séparément les transferts. Les nombres incluent les spécialisations testées. La [composition des contrats](reports/tx-admission-20261230/balance/README.md) donne 27 engagements au plus. Elle emploie des récurrences transcrites manuellement et des hypothèses locales sur les producteurs.
+
+Le masque continu est borné à 16 735 fronts NET. Une suite de fins et de nouveaux accords simultanés espacés de 16 384 fronts suffit à reporter le serveur dans le modèle isolé. Il reste à établir le service minimal de la chaîne sous charge. Les propriétés de la réservation du [onzième lot](reports/tx-latency-20261230/proof/README.md) décrivent la version antérieure au vidage.
+
+## Expiration sous arrêt TX
+
+Le [magasin TX](reports/tx-expiry-20261230/store/README.md) passe 64 assertions locales et les deux inductions de 99 et 103 assertions avec le MAC. Les 11 mutations sont détectées. Le retour de l’annulation suppose au moins trois fronts système entre deux fronts TX. Le compteur de reprise dure 400 cycles système. Il reste à borner le temps de calcul et d’attente avant le dernier mot Ethernet.
+
+Les [32 assertions sur le MAC](reports/tx-expiry-20261230/mac/README.md) et les 20 objectifs de couverture passent contre les deux références. Les neuf mutations sont détectées. Le signal interne SFD reste nécessaire à la résolution de la trame supprimée. Le contrôle aux broches suit séparément `tx_en` et `txd`. La simulation ne qualifie pas la réaction du PHY à une troncature.
+
+## Lancement du SFD TX
+
+La [preuve du MAC scindé](reports/tx-launch-20261230/mac/README.md) comporte 31 assertions par PDR et 13 témoins. Le moniteur recompte les quartets sur les broches. Le signal anticipé déclenche la prise au front TX qui lance le seizième quartet, y compris si le front suivant tarde. Un reset à ce front annule le lancement. Les huit contrôles négatifs sont détectés. Le [moniteur du magasin](reports/tx-launch-20261230/store/README.md) vérifie séparément 26 assertions multihorloges. La capture a lieu au troisième front système suivant le lancement. Le passage analogique entre horloges reste à qualifier sur le placement final.
+
+## Arbitrage et prédiction du départ
+
+Le [banc du routeur et des quatre arbitres](reports/tx-latency-20261230/proof/README.md) valide 126 assertions par induction, 53 témoins et 29 contrôles négatifs. Avant l’ajout de la phase de vidage, le masque expirait en 352 cycles réseau au plus pour les durées émises par le client. Le [banc des fronts MII](reports/tx-latency-20261230/clock/README.md) démontre huit assertions, atteint six témoins et détecte sept mutations. Les 262 144 conversions testées donnent un écart numérique maximal de 60 unités NTP. Les délais de préparation de chaque flux et la traversée physique d'horloge restent à qualifier.
+
+## Génération des pertes et interruption du servo
+
+Le [lot D02](reports/discipline-20261230/README.md) vérifie par induction à profondeur cinq les 37 assertions du servo scindé et onze propriétés du banc. Le préavis reçu pendant le calcul masque toute consigne provisoire. La preuve PDR relie la commande de saut au préavis du cycle suivant. Un témoin atteint cette situation au troisième pas avec une sélection en attente. Deux vérifications SAT sans hypothèse sur l’état initial portent sur la conservation de la génération d’une perte et son retrait sans vieillissement si elle est devenue périmée. Ces preuves locales laissent ouverts les intervalles entre les délimiteurs MII et la lecture de l’heure.
+
+## Mesures amont et catalogue des preuves du 30 décembre 2026
+
+L’[inventaire P01](reports/proof-inventory-20261230/README.md) réconcilie les déclarations, les instances et les campagnes antérieures. Les 854 déclarations Rust se répartissent en 635 assertions, 48 hypothèses et 171 témoins. Sur le profil scindé à 1 024 clés synthétiques, 29 modules générés sur 102 changent depuis le lot quatre sauts, dont `arty_top` pour la séparation du reset du PHY.
+
+Le [lot amont](reports/upstream-step-20261230/README.md) vérifie séparément les décisions du client, du filtre, de la sélection, du servo et de la publication sur les modules générés. Les cinq mutations réduisant les comparaisons à un bit sont détectées. Les preuves de canaux couvrent notamment les 380 bits de `Sample`, les 453 bits de `PeerStat` et les 509 bits de `Selected`.
+
+Les [preuves par induction](reports/upstream-step-20261230/README.md#renforcement-de-linduction) passent à profondeur trois pour le filtre, le servo, ses seuils et le statut, à profondeur cinq pour la sélection avec les identifiants des quatre amonts constants. Les assertions portent sur l’implémentation de la règle de vote. La [boucle de références au démarrage](reports/selection-qualification-20261230/README.md) illustre la limite de la règle antérieure au correctif F02.
+
+Le [contrôle symbolique du CRC Ethernet](reports/crc-word32-20261230/README.md) vérifie les sorties série et parallèle pour les quatre masques valides du banc `crc_word32`. Le délai dépassé du solveur en décembre reste consigné dans le rapport de migration. La preuve porte sur un mot, avant le complément final.
+
+## Quatre sauts et épuisement du compteur du 30 décembre 2026
+
+Le [banc de génération sur 16 bits](reports/four-step-20261230/README.md#preuves-locales) vérifie 27 assertions. Z3 démontre par induction les huit propriétés du [compteur](reports/four-step-20261230/epoch_counter.sv), dont l’absence de réutilisation d’une génération valide après un saut, sans borne de rétention avant reset. ABC PDR démontre les 19 autres propriétés sur la FIFO RX, le statut et le serveur. Les 23 témoins sont atteints et les [sept mutations](reports/four-step-20261230/epoch_mutations.sh) sont détectées. Trois témoins aux limites libèrent la valeur initiale du compteur. Les preuves conservent son initialisation réelle.
+
+Les 32 codecs de métadonnées sont vérifiés avec les 16 bits de génération libres. Les preuves sont locales. Le trajet complet, le reset simultané et les cinq sorties de `arty_reset.v` sont testés en simulation. La provenance des échantillons amont en transit et la reprise après arrêt des horloges MII restent à qualifier.
+
+## Double saut avant les métadonnées du 30 décembre 2026
+
+Le [banc à deux bits](reports/double-step-20261230/README.md) couvre le compteur, la capture et la FIFO RX, le statut et le serveur. Les 22 assertions locales passent par ABC PDR et les 15 témoins sont atteints par Z3. Le [moniteur serveur](reports/double-step-20261230/epoch_monitor.sv) interdit la réponse à une demande périmée dès la décision. Les [quatre mutations](reports/double-step-20261230/epoch_mutations.sh) déclenchent les échecs attendus. La vérification des 32 codecs utilise deux bits libres de génération.
+
+La preuve de cette version commence à l’acceptation d’une sélection. La durée d’attente avant la prise des métadonnées restait une limite de ce compteur à deux bits.
+
+## Premier correctif T2/T3 du 30 décembre 2026, génération sur un bit
+
+Le [moniteur indépendant](reports/clock-step-20261230/epoch_monitor.sv) suit les transferts de métadonnées et de mots dans une copie du serveur scindé généré. ABC PDR démontre huit assertions, notamment l’annulation au dernier mot et l’exclusion du cache en alarme. Le [périmètre de la preuve](reports/clock-step-20261230/README.md) précise les décisions de données laissées libres. Les essais MII vérifient ensuite le retour arrière dans la file et le contenu des trames effectivement émises.
+
+Le bit d’époque est inclus dans la preuve des 32 codecs de métadonnées. L’équivalence des 32 largeurs de canaux a été rejouée par induction, ainsi que la preuve des files fusionnées et du pont de confirmation TX. Son témoin de trois transactions est atteint au pas 59.
+
+## Publication du vote LI du 30 décembre 2026
+
+Le [lot local](reports/roadmap-20261230/README.md) vérifie `SyncState` et la variante avec époque extraite du profil scindé. Les 30 assertions passent par induction à profondeur 5 et les cinq témoins sont atteints pour chaque variante. Le témoin du retrait avant publication apparaît au pas 19. La propriété vérifie le vote associé à la sélection en utilisant la fenêtre calculée par le bloc. L’exactitude des dates est testée séparément. Les bilans antérieurs ci-dessous décrivent leurs versions respectives.
+
+## Confirmations TX, files Arty et anneau SFD du 30 décembre 2026
+
+Sur `73712ac`, le [rejeu local](reports/audit-20261230/README.md) confirme l’équivalence de 31 largeurs de canal par induction, celle de la file fusionnée sur deux bits indépendants par PDR et l’ordre des transactions de confirmation TX avec données arbitraires de 140 bits. Le témoin de trois transactions atteint le pas 59. Le consommateur peut bloquer indéfiniment, donc ces propriétés de sûreté n’imposent aucun délai maximal.
+
+Le [nouveau banc](reports/audit-20261230/ring.v) vérifie le récepteur `arty_debug_sfd_ring` par induction sous hypothèse de maintien du mot pendant trois fronts destination. Il contrôle le reset, les deux compteurs modulo 2³² et les 16 emplacements, avec un témoin au pas 13. La preuve porte sur la logique échantillonnée. Elle suppose la cadence du producteur et ne couvre ni la métastabilité ni le débit de lecture de l’UART.
+
 ## Sélection, servo et redémarrage du filtre
 
 Le [banc Yosys de la sélection](../tools/formal/selected_stages.sh)

@@ -2,7 +2,8 @@
 //! TxHDL emits one synchronous reset for every clock in a module. In the
 //! board netlist, thread the domain resets alongside their named clocks.
 //! Each generated clocked process and shared channel then takes its local
-//! reset. The default `clk` keeps the `rst` port.
+//! reset. The default `clk` keeps the `rst` port except for PHY management,
+//! which must be able to bring up the missing MII clocks during core reset.
 
 pub fn split_clock_resets(verilog: &str) -> String {
     let mut output = String::with_capacity(verilog.len());
@@ -42,7 +43,25 @@ pub fn split_clock_resets(verilog: &str) -> String {
         }
         output.push('\n');
     }
+    route_phy_reset(&mut output);
     output
+}
+
+// Match only the board's PHY instance. Fail closed if its binding changes.
+fn route_phy_reset(netlist: &mut String) {
+    const TOP: &str = "module arty_top(\n";
+    const PHY: &str = "  arty_top_phy phy(\n    .clk(clk),\n    .rst(rst),";
+    let mut tops = netlist.match_indices(TOP);
+    let start = tops.next().expect("missing board top").0;
+    assert!(tops.next().is_none(), "ambiguous board top");
+    let body = netlist[start..].split_once("\nendmodule").expect("board top end").0;
+    assert_eq!(body.matches("  arty_top_phy ").count(), 1, "expected one board PHY");
+    assert!(!body.contains("rst_phy"), "duplicate board PHY reset");
+    let offset = start + body.find(PHY).expect("unexpected board PHY binding");
+    netlist.replace_range(offset..offset + PHY.len(), &PHY.replace(".rst(rst)", ".rst(rst_phy)"));
+    netlist.insert_str(start + TOP.len(), "  input rst_phy,\n");
+    // Shared MII benches are also replayed against archived top_gen binaries.
+    netlist.push_str("\n`define GLAUCIDE_SEPARATE_PHY_RESET\n");
 }
 
 #[cfg(test)]
@@ -50,9 +69,18 @@ mod tests {
     use super::*;
 
     #[test]
+    #[should_panic(expected = "unexpected board PHY binding")]
+    fn refuses_renamed_phy_even_if_a_child_contains_the_old_binding() {
+        split_clock_resets(
+            "module arty_top(\n  arty_top_phy other(\n    .clk(clk),\n    .rst(rst),\n  );\nendmodule\n\
+             module child(\n  arty_top_phy phy(\n    .clk(clk),\n    .rst(rst),\n  );\nendmodule\n",
+        );
+    }
+
+    #[test]
     fn split_processes_and_channels_keep_the_reset_of_their_clock() {
         let input = "\
-module m(
+module arty_top(
   input clk_rx,
   input clk_tx,
   input clk_net,
@@ -82,6 +110,11 @@ module m(
     if (rst) begin
     end
   end
+  arty_top_phy phy(
+    .clk(clk),
+    .rst(rst),
+    .mdio_i(mdio_i)
+  );
   child u_child(
     .clk_rx(clk_rx),
     .clk_tx(clk_tx),
@@ -108,6 +141,9 @@ module m(
 endmodule
 ";
         let actual = split_clock_resets(input);
+        assert!(actual.contains("module arty_top(\n  input rst_phy,"));
+        assert!(actual.contains("  arty_top_phy phy(\n    .clk(clk),\n    .rst(rst_phy),"));
+        assert_eq!(actual.matches(".rst(rst_phy)").count(), 1);
         assert!(actual.contains("  input rst_rx,\n  input clk_rx,"));
         assert!(actual.contains("  input rst_tx,\n  input clk_tx,"));
         assert!(actual.contains("  input rst_net,\n  input clk_net,"));

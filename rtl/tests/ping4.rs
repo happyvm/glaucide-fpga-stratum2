@@ -19,7 +19,7 @@ use ntp_fpga::ipv4_rx::IpMeta;
 use rx_adapters::V4 as Ipv4Rx;
 use ntp_fpga::ipv4_tx::IpTxReq;
 use tx_adapters::Ip4 as Ipv4Tx;
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp};
 use tx_adapters::Arb as TxArb;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::U;
@@ -87,7 +87,7 @@ fn chain(frames: &[(Vec<u8>, bool)], gap: usize, take: impl Fn(usize) -> bool) -
     let (p3_t, p3) = chan::<FrameByte, DefaultClock>();
     let (oh_t, oh) = chan::<EthHdr, DefaultClock>();
     let (opl_t, opl) = chan::<FrameByte, DefaultClock>();
-    let (st_t, st_r) = chan::<Ts, DefaultClock>();
+    let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (mut d_eth, mut d_rx, mut d_icmp, mut d_tx, mut d_arb) = (
         EthRx::default(),
         Ipv4Rx::default(),
@@ -129,7 +129,7 @@ fn chain(frames: &[(Vec<u8>, bool)], gap: usize, take: impl Fn(usize) -> bool) -
     for t in 0..total {
         // One receive stamp per frame, in order (T1.13).
         if next_st < frames.len() && st_t.ready().to_bool() {
-            st_t.send(Ts::from(0x7000 + next_st as u64));
+            st_t.send(RxStamp::from(0x7000 + next_st as u64));
             next_st += 1;
         }
         if next < q.len() {

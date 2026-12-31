@@ -1,0 +1,5 @@
+budget,phase,second,echo,extra_nibbles,decision_cycle,meta_cycle,delay_cycles,prediction_cycle,after_poll_fcs_cycles,latency_ns,t3_first_ns,t3_second_ns,second_pin_ns,t1_pin_ns
+188,8,n4,0,0,171,173,15,197,0,30766,5.355,-15.134,-13.401,1.733
+188,8,n4,1,0,171,173,15,197,0,135366,24.214,-16.531,-14.7,1.831
+187,8,n4,0,0,171,173,14,196,-1,30766,5.355,-12314.878,-12313.145,1.733
+187,8,n4,1,0,171,173,14,196,-1,135366,24.214,-12316.043,-12314.211,1.831

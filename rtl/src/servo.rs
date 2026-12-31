@@ -20,6 +20,7 @@
 //! | `sel` | `Rx<Selected>` | one event per selection run; fields used: `valid`, `offset` (signed 32.32), `jitter` (unsigned 32.32) |
 //! | `poll_log2` | `In<U<8>>` | poll exponent from the configuration; clamped to 4..=10 when sampled |
 //! | `time` | `In<U<96>>` | the clock accumulator (`DisciplinedClock.time`); the unit uses `now_s = time[95:48]` (32.32 time >> 16, units 2^-16 s, modulo 2^48) |
+//! | `leaps` | `Rx<U<16>>` | issuing epoch one cycle after a leap command, drained even while busy |
 //! | `trim` | `Out<U<32>>` | to `DisciplinedClock.trim`: two's complement, 2^-64 s per cycle (0.005421 ppb per LSB), **always in [-MAXTRIM, +MAXTRIM]** (±500 ppm) |
 //! | `step` | `Out<U<96>>` | to `DisciplinedClock.step`: the last commanded step (two's complement, 2^-64 s), held; 0 after reset |
 //! | `step_en` | `Out<Bit>` | to `DisciplinedClock.step_en`: high for exactly one cycle per step |
@@ -27,8 +28,9 @@
 //! | `synced` | `Out<Bit>` | FREQ, SYNC or a rejected small spike while the last accepted update is less than 2^(pl+3) s old (8 poll intervals) |
 //! | `corrected_at` | `Out<U<64>>` | Local 32.32 time of the last accepted correction, including the offset on a step |
 //!
-//! All outputs are registers or a 2:1 mux of registers (`trim`, `synced`):
-//! no combinational path from an input to an output.
+//! In a tagged profile `trim` and `synced` also use the current time tag
+//! and the registered leap channel. After an acquisition step, synchronization
+//! requires a correction in the new generation. The step pulse stays registered.
 //!
 //! # Units and constants
 //!
@@ -99,9 +101,16 @@
 //!
 //! **Process** (sequential, see « Arithmetic »): in cycle P `tl = now_s`,
 //! `pl = pn`, `muv` = 1, `tr = freq` (the old slew stops at once), and the
-//! state registers are written as in the table. In cycle FIN the new `freq`
-//! is written, in cycle FIN2 the new `tr` (from the registered `freq`: the
-//! path `mp -> freq -> tr` is split over two cycles, task T5.3).
+//! state registers are written as in the table. FIN prepares the next
+//! frequency. Tagged profiles publish the integrator and slew together
+//! after FIN2. The untagged reference writes `freq` one cycle earlier.
+//!
+//! A change of generation aborts unfinished work, stops the old slew and
+//! preserves the last completed frequency. A leap command closes admission
+//! until a different epoch is observed, even before the time feed catches
+//! up. If the command coincided with FIN2, the next cycle selects the saved
+//! frequency before any consumer can sample the provisional result. The
+//! next accepted correction reopens lock and starts without integration.
 //!
 //! # Arithmetic of « process » (bit exact with `Servo._process`)
 //!
@@ -158,7 +167,7 @@
 //!   (17 cycles), FIN and FIN2 (1 cycle each): `state` new in P+1, `trim` =
 //!   old `freq` in P+1 .. P+50+pn, the new `trim` from cycle **P + 51 + pn**
 //!   (55..61 cycles), when the unit is IDLE again and may pop the next
-//!   event. (If the slew of the previous update has already expired in
+//!   event. (Only in the untagged reference, if the slew has expired in
 //!   FIN2, `trim` = `freq` shows the new `freq` one cycle earlier, from
 //!   P + 50 + pn.) The
 //!   clock applies a trim one cycle after it is driven (clock.rs).
@@ -422,10 +431,15 @@ fn in_trim(x: U<32>) -> Bit {
 
 #[derive(Default, Trace)]
 pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
+    pub observed_epoch: Reg<U<16>>,
+    pub need_correction: Reg<Bit>,
+    /// Candidate in FIN2, previous frequency for one cycle after FIN2.
+    pub staged_freq: Reg<U<32>>,
+    pub just_finished: Reg<Bit>,
     pub step_wait: Reg<Bit>,
-    pub step_epoch: Reg<Bit>,
+    pub step_epoch: Reg<U<16>>,
     pub last_valid: Reg<Bit>,
-    pub last_epoch: Reg<Bit>,
+    pub last_epoch: Reg<U<16>>,
     pub last_t4: Reg<U<64>>,
     /// Discipline state (NSET, SPIK, FREQ, SYNC, PANIC).
     pub st: Reg<U<3>>,
@@ -497,13 +511,13 @@ pub type Servo = ServoOf<false, false>;
 #[lower]
 impl<const TAGGED: bool, const DEDUP: bool>
     Unit<
-        (Rx<Selected>, In<U<8>>, In<U<96>>),
+        (Rx<Selected>, In<U<8>>, In<U<96>>, Rx<U<16>>),
         (Out<U<32>>, Out<U<96>>, Out<Bit>, Out<U<3>>, Out<Bit>, Out<U<64>>),
     > for ServoOf<TAGGED, DEDUP>
 {
     async fn run(
         &mut self,
-        (sel, poll_log2, time): (Rx<Selected>, In<U<8>>, In<U<96>>),
+        (sel, poll_log2, time, leaps): (Rx<Selected>, In<U<8>>, In<U<96>>, Rx<U<16>>),
         (trim, step, step_en, state, synced, corrected_at): (
             Out<U<32>>,
             Out<U<96>>,
@@ -540,8 +554,20 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let pop = is_idle & Bit::from(sel.peek().is_some());
             let _ = sel.recv_if(pop);
             let h = sel.head();
-            let epoch = Bit::from(TAGGED) & time.get().bit(0);
-            let step_arrived = Bit::from(epoch == self.step_epoch.get());
+            let tagged = Bit::from(TAGGED);
+            let epoch = mux(tagged, time.get().slice::<0, 16>(), U::<16>::from(0u16));
+            let notice = tagged & Bit::from(leaps.peek().is_some());
+            let issued = leaps.head();
+            let _ = leaps.recv();
+            let pending_leap = notice & Bit::from(issued == epoch);
+            let changed = tagged & Bit::from(epoch != self.observed_epoch.get());
+            let invalidate = changed | epoch.bit(15) | notice;
+            let rollback = notice & self.just_finished.get();
+            let learned = mux(rollback, self.staged_freq.get(), freq);
+            let hold = invalidate | self.need_correction.get();
+            // The time feed may skip intermediate snapshots. Wait until
+            // the issuing generation has ended, even across several steps.
+            let step_arrived = Bit::from(epoch != self.step_epoch.get());
             // RFC 5905 §11.2.3: T4 must advance even when selection switches
             // peers. A clock step starts a new epoch. An era wrap does not.
             let since_last = h.t4 - self.last_t4.get();
@@ -549,7 +575,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 & Bit::from(epoch == self.last_epoch.get())
                 & (since_last.bit(63) | Bit::from(since_last == 0u64));
             let eligible = !Bit::from(TAGGED)
-                | (Bit::from(h.epoch == epoch)
+                | (!epoch.bit(15) & !pending_leap & Bit::from(h.epoch == epoch)
                     & (!self.step_wait.get() | step_arrived));
             let fresh = eligible & (!Bit::from(DEDUP) | !stale);
             let ev = pop & h.valid & fresh;
@@ -589,7 +615,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 ),
             );
             let mq = shr_poll(el, pn);
-            let el_so = Bit::from(el >= STEPOUT_S);
+            let el_so = Bit::from(el >= STEPOUT_S) & (!tagged | !el.bit(47));
 
             let nset = Bit::from(st == NSET);
             let s_freq = Bit::from(st == FREQ);
@@ -600,17 +626,17 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let p_nset = ev & nset & !big;
             let p_sync = ev & s_sync & !big & !spk;
             let p_freq = ev & s_freq & !big;
-            let p_spkbig = ev & sp & big & !huge & (el_so | slw);
+            let p_spkbig = ev & sp & big & !huge & (el_so | (slw & !hold));
             let p_spksmall = ev & sp & !big;
             let proc = p_nset | p_sync | p_freq | p_spkbig | p_spksmall;
             let ki_freq = p_nset | p_freq;
-            let ien = muv & !p_spkbig;
+            let ien = muv & !hold & !p_spkbig;
             let fc_inc = mux(
                 Bit::from(fc >= FREQ_N),
                 U::<3>::from(FREQ_N),
                 fc + U::<3>::from(1u8),
             );
-            let fc_n = mux(spk, U::<3>::from(0u8), fc_inc);
+            let fc_n = mux(spk, U::<3>::from(0u8), mux(hold, U::<3>::from(1u8), fc_inc));
             let freq_done = Bit::from(fc_n >= FREQ_N);
             // Next state of a valid event (unused otherwise).
             let st_n = mux(
@@ -688,9 +714,13 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 f1,
             );
             let fnew = mux(sg_r, f_neg, f_pos);
-            // FIN2: the slew is added to the `freq` written in FIN.
+            // The leap channel has one registered cycle of latency.
+            // Keep the previous frequency until the first observable
+            // cycle of the new trim. A colliding leap wins that cycle.
             let in_fin2 = Bit::from(ph == FIN2);
-            let trn = clamp_trim(freq + s);
+            let commit = in_fin2 & !invalidate;
+            let candidate = mux(tagged, self.staged_freq.get(), freq);
+            let trn = clamp_trim(candidate + s);
 
             // ---- formal properties (orchestrator; docs/formal.md, row "Servo") ----
             // The event of this cycle restated from the raw head of `sel`.
@@ -720,8 +750,9 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let m_done = self.m_done.get();
             let se = self.se.get();
             let stp = self.stp.get();
-            let o_trim = mux(self.sx.get(), freq, tr);
-            let o_synced = (fs | self.small_spike.get()) & !self.x8.get();
+            let o_trim = mux(hold | self.sx.get(), learned, tr);
+            let o_synced = (fs | self.small_spike.get()) & !self.x8.get() & !hold;
+            let wrote_freq = mux(tagged, Bit::from(m_ph == FIN2), Bit::from(m_ph == FIN));
             let cyc = m_cyc.zext::<8>();
             let cnt8 = cnt.zext::<8>();
             let pl8 = pl.zext::<8>();
@@ -741,7 +772,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 "the slew magnitude is at most MAXTRIM"
             );
             check!(
-                !Bit::from(m_ph == FIN)
+                !wrote_freq
                     | mux(
                         self.m_sg.get(),
                         sle32(freq, self.m_freq.get()),
@@ -750,7 +781,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 "anti-windup: the integrator never moves against the offset"
             );
             check!(
-                !Bit::from(m_ph == FIN)
+                !wrote_freq
                     | Bit::from(freq == self.m_freq.get())
                     | mux(
                         self.m_sg.get(),
@@ -760,8 +791,8 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 "anti-windup: the integrator moves at most to MAXTRIM - slew"
             );
             check!(
-                Bit::from(m_ph == FIN) | Bit::from(freq == self.m_freq.get()),
-                "the integrator changes only at the end of a processed update"
+                wrote_freq | Bit::from(freq == self.m_freq.get()),
+                "outside completion the integrator holds or restores the saved frequency"
             );
             // States.
             check!(
@@ -920,8 +951,18 @@ impl<const TAGGED: bool, const DEDUP: bool>
             );
 
             with!(self <= {
+                observed_epoch: epoch,
+                just_finished: tagged & commit,
                 self.step_wait.get() & step_arrived ? step_wait: Bit::Zero,
-                do_step & Bit::from(TAGGED) ? { step_wait: Bit::One, step_epoch: !epoch },
+                pending_leap ? { step_wait: Bit::One, step_epoch: issued },
+                invalidate ? {
+                    need_correction: Bit::One, muv: Bit::Zero, slw: Bit::Zero,
+                    fc: U::<3>::from(0u8),
+                },
+                proc ? need_correction: Bit::Zero,
+                do_step & tagged ? {
+                    step_wait: Bit::One, step_epoch: epoch, need_correction: Bit::One,
+                },
                 ev & Bit::from(DEDUP) ? { last_valid: Bit::One, last_epoch: epoch, last_t4: h.t4 },
                 se: Bit::Zero,
                 mag_lo: mag_lo,
@@ -940,14 +981,14 @@ impl<const TAGGED: bool, const DEDUP: bool>
                     se: Bit::One,
                     update_time: step_time,
                     pl: pn,
-                    tr: freq,
+                    tr: learned,
                     muv: Bit::Zero,
                 },
                 proc ? {
                     update_time: now,
                     pl: pn,
                     muv: Bit::One,
-                    tr: freq,
+                    tr: learned,
                     ph: U::<3>::from(LOAD),
                     mq: mux(ien, mq, U::<17>::from(0u32)),
                     sg: sg,
@@ -984,24 +1025,26 @@ impl<const TAGGED: bool, const DEDUP: bool>
                     sm: sm_n,
                 },
                 end_mul2 ? ph: U::<3>::from(FIN),
-                in_fin ? {
-                    freq: fnew,
-                    ph: U::<3>::from(FIN2),
-                },
-                in_fin2 ? {
-                    tr: trn,
-                    ph: U::<3>::from(IDLE),
-                },
+                in_fin ? ph: U::<3>::from(FIN2),
+                in_fin & !tagged ? freq: fnew,
+                in_fin & tagged ? staged_freq: fnew,
+                commit ? tr: trn,
+                commit & tagged ? { freq: candidate, staged_freq: freq },
+                rollback ? { freq: learned, tr: learned },
+                in_fin2 | (invalidate & busy) ? ph: U::<3>::from(IDLE),
                 // Monitors.
                 m_ev: r_ev,
                 m_th: th,
                 m_big: r_big,
                 m_huge: r_huge,
-                m_quiet: is_idle & !r_ev,
+                m_quiet: is_idle & !r_ev & !invalidate,
                 m_st: st,
                 m_ph: ph,
-                m_freq: freq,
-                m_tr: tr,
+                // A notification can coincide with a new selection.
+                // Compare ignored events with the committed values at
+                // admission, including a rollback on this very edge.
+                m_freq: learned,
+                m_tr: mux(rollback, learned, tr),
                 m_tl: tl,
                 m_pl: pl,
                 m_muv: muv,

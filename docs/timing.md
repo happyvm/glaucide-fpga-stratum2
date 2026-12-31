@@ -1,5 +1,32 @@
 # Analyse temporelle et placements-routages FPGA
 
+## Routage local du 30 décembre 2026
+
+Le [lot 20, relu le 31 décembre](reports/vivado-20261230/README.md) passe à 100/50/25 MHz avec 50 ps d’incertitude additionnelle de hold. Les 67 094 connexions sont routées. Les marges minimales tombent à **+107 ps en setup et +4 ps en hold** à 50 MHz. Le setup est limité par la chaîne FCS → conversion de l’attente → T3. Le hold est limité par le canal de métadonnées `rm_chan`. Ce candidat utilise 34 379 LUT, 41 794 FF, 14 002 slices (88,34 %), 54 BRAM et cinq DSP. Par rapport au diagnostic SFD de départ, il occupe 618 slices supplémentaires. Le contenu de la ROM des clés diffère. Voir la [comparaison avec le lot du reset](reports/vivado-20261230/README.md#comparaison-des-placements-routages) à clés synthétiques identiques et les [contrôles de traversées](reports/vivado-20261230/README.md#traversées-dhorloge-et-limites).
+
+Le [reset avec acquittements RX et TX](reports/cdc-20261230/README.md#traversées-physiques) passe à 100/50/25 MHz sur le profil SFD avec 1 024 clés synthétiques et 50 ps d’incertitude de hold. Vivado 2026.1 donne WNS +2,311 ns, WHS +19 ps, TNS et THS nuls. Le circuit utilise 32 642 LUT, 41 003 registres, 13 804 slices (87,09 %), 54 BRAM et 4 DSP. Les deux alertes CDC-7 de la première variante ont disparu. Les contraintes de skew sur les trois bus Gray ont servi uniquement au diagnostic après routage.
+
+Le [lot amont avant modification du reset](reports/upstream-step-20261230/README.md#routage-du-profil-sfd-avant-le-nouveau-reset) donnait WNS +2,785 ns et WHS +15 ps dans les mêmes conditions. Le reset ajoute trois LUT, 40 registres et 103 slices à ce placement.
+
+La [génération sur 16 bits](reports/four-step-20261230/README.md) passe à 100/50/25 MHz avec 50 ps d’incertitude de hold. Vivado 2026.1 donne WNS +2,735 ns, WHS +8 ps et TNS/THS nuls. À profil SFD identique, la protection ajoute 762 LUT, 576 registres et 279 slices par rapport à la version à deux bits. Total de 32 819 LUT, 40 758 registres, 13 701 slices (86,44 %), 54 BRAM et 4 DSP. La marge de hold diminue de 7 ps.
+
+Le [compteur à deux bits](reports/double-step-20261230/README.md) passe à 100/50/25 MHz avec 50 ps d’incertitude de hold. Vivado 2026.1 donne WNS +2,335 ns, WHS +15 ps et TNS/THS nuls. À profil SFD identique, cette image occupe 32 057 LUT, 40 182 registres, 13 422 slices (84,68 %), 54 BRAM et 4 DSP. Ce routage occupe 206 slices de plus que le lot précédent. Les 62 chronologies TX et les 45 phases LI simulées restent identiques.
+
+Après le [correctif T2/T3](reports/clock-step-20261230/README.md), Vivado 2026.1 donne WNS +2,174 ns et WHS +11 ps, TNS et THS nuls. Le profil SFD utilise 31 976 LUT, 40 099 registres, 13 216 slices (83,38 %), 54 BRAM et 4 DSP. Il conserve les trois horloges, les 50 ps d’incertitude de hold et les 1 024 clés synthétiques du premier lot. Les 62 chronologies TX simulées sont identiques à la référence.
+
+Le [candidat SFD avec correction LI](reports/roadmap-20261230/README.md) sur Arty A7-100T à 100/50/25 MHz donne WNS +1,903 ns, WHS +7 ps avec 50 ps d’incertitude de hold, TNS et THS nuls. Vivado 2026.1 compte 31 795 LUT, 40 087 registres, 13 373 slices (84,37 %), 54 BRAM et 4 DSP. Ce routage utilise 1 024 clés synthétiques. Aucune mesure sur carte pour ce candidat.
+
+## Références de comparaison du 19 décembre 2026
+
+Les deux derniers routages de référence utilisent Vivado 2026.1 sur Arty A7-100T à 100/50/25 MHz avec 50 ps d’incertitude de hold. TNS et THS sont nuls pour les deux.
+
+| Profil | WNS | WHS | Slices occupées |
+|---|---:|---:|---:|
+| [Réseau a230cc8, diagnostic de charge](reports/ipv6-prefix-chain-20261219/README.md) | +2,289 ns | +9 ps | 13 143 |
+| [Diagnostic SFD 73712ac](reports/sfd-latency-20261219/README.md) | +1,940 ns | +11 ps | 13 384 |
+
+L’instrumentation SFD ajoute 238 LUT, 1 415 registres et 241 slices. Comparer les candidats à instrumentation identique. Le [rejeu du 30 décembre](reports/audit-20261230/README.md) vérifie la logique en simulation et par preuve. Les marges ci-dessus proviennent des routages archivés.
+
 ## Grâce de sélection, 19 décembre 2026
 
 Le profil Arty A7-100T à 100/50/25 MHz avec quatre amonts français,
@@ -905,6 +932,8 @@ réponse dont le T3 classique est déjà écrit. Le mode entrelacé utilise
 le départ confirmé de l’échange précédent. Côté client, l’écart du T1
 confirmé est compris entre +4,89 et +5,12 ns dans les rafales testées.
 Ces valeurs excluent le délai du PHY.
+
+Le [rejeu du 30 décembre sur la version avec garde](reports/tx-guard-20261230/README.md#écart-résiduel-sous-contention-ordinaire) mesure jusqu’à 240,02 µs d’avance sur le T3 classique IPv6 signé. Les 16 réponses entrelacées reprennent le SFD antérieur à +4,889 à +5,122 ns près. Les scénarios ne franchissent aucune seconde intercalaire.
 
 ## ICMPv6 Port Unreachable, 18 décembre 2026
 

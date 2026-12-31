@@ -60,7 +60,7 @@ fn newer(a: U<64>, b: U<64>) -> Bit {
 }
 
 #[derive(Trace)]
-pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
+pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false, const TAGGED: bool = XL> {
     pub profile: PhantomData<C>,
     pub st: Reg<U<3>>,
     pub valid: Reg<Bit>,
@@ -196,6 +196,8 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     pub xl_client_rx: Reg<U<64>>,
     pub xl_t3: Reg<U<64>>,
     pub xl_used: Reg<Bit>,
+    /// Stable from the T3 word to the terminal FCS under MII admission.
+    pub classic_t3: Reg<Bit>,
     /// Cache only requests accepted with a usable clock. A request that
     /// spans a step must not seed the next epoch's monotonicity floor.
     pub xl_clock_ok: Reg<Bit>,
@@ -205,7 +207,12 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     /// the clock eventually recovers. No new cookie is saved below floor.
     pub xl_barrier: Reg<U<64>>,
     pub xl_barred: Reg<Bit>,
-    pub xl_epoch: Reg<Bit>,
+    /// Previous network time generation, independent of xleave support.
+    pub last_epoch: Reg<U<16>>,
+    /// Sticky from the RX stamp comparison until the next request.
+    pub rx_stale: Reg<Bit>,
+    /// Frozen with both halves of T3, held through signature and stalls.
+    pub abort_reply: Reg<Bit>,
     // Monitors (only read by check!/cover!; pruned in synthesis): the raw first byte of the
     // request, and whether the request in progress was accepted (reply or KoD).
     pub m_b0: Reg<U<8>>,
@@ -220,7 +227,7 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false> {
     pub m_t: Reg<U<6>>,
 }
 
-impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
+impl<C: ConfigSet, const XL: bool, const TAGGED: bool> Default for NtpServer32Of<C, XL, TAGGED> {
     fn default() -> Self {
         Self {
             profile: Default::default(),
@@ -310,12 +317,15 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
             xl_client_rx: Default::default(),
             xl_t3: Default::default(),
             xl_used: Default::default(),
+            classic_t3: Default::default(),
             xl_clock_ok: Default::default(),
             xl_floor: Default::default(),
             xl_have_floor: Default::default(),
             xl_barrier: Default::default(),
             xl_barred: Default::default(),
-            xl_epoch: Default::default(),
+            last_epoch: Default::default(),
+            rx_stale: Default::default(),
+            abort_reply: Default::default(),
             m_b0: Default::default(),
             m_go: Default::default(),
             m_ra: Default::default(),
@@ -327,13 +337,13 @@ impl<C: ConfigSet, const XL: bool> Default for NtpServer32Of<C, XL> {
     }
 }
 
-impl<C: ConfigSet, const XL: bool> NtpServer32Of<C, XL> {
+impl<C: ConfigSet, const XL: bool, const TAGGED: bool> NtpServer32Of<C, XL, TAGGED> {
     // Standalone cores without upstreams have no acquisition step.
     const FREE_RUNNING: bool = crate::top::n_enabled::<C>() == 0;
 }
 
 #[lower]
-impl<C: ConfigSet, const XL: bool>
+impl<C: ConfigSet, const XL: bool, const TAGGED: bool>
     Unit<
         (
             Rx<Meta>,
@@ -357,8 +367,8 @@ impl<C: ConfigSet, const XL: bool>
             In<U<128>>,
             In<U<12>>,
         ),
-        (Tx<NtpReplyMeta>, Tx<FrameWord32>),
-    > for NtpServer32Of<C, XL>
+        (Tx<NtpReplyMeta>, Tx<FrameWord32>, Out<Bit>),
+    > for NtpServer32Of<C, XL, TAGGED>
 {
     async fn run(
         &mut self,
@@ -405,7 +415,7 @@ impl<C: ConfigSet, const XL: bool>
             In<U<128>>,
             In<U<12>>,
         ),
-        (reply_meta, reply): (Tx<NtpReplyMeta>, Tx<FrameWord32>),
+        (reply_meta, reply, compare_t3): (Tx<NtpReplyMeta>, Tx<FrameWord32>, Out<Bit>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -443,6 +453,20 @@ impl<C: ConfigSet, const XL: bool>
             let n_sport = mux(pick6, m6.sport, m4.sport);
             let n_esrc = mux(pick6, m6.eth_src, m4.eth_src);
             let n_rxts = mux(pick6, m6.rx_ts, m4.rx_ts);
+            // The tag belongs to the SFD, not to the later metadata handshake.
+            // A second transition after take_m cannot clear a previous mismatch.
+            let tagged_time = Bit::from(TAGGED);
+            let epoch = now.slice::<0, 16>();
+            let clock_step = tagged_time & Bit::from(epoch != self.last_epoch.get());
+            // A wrapped generation is never eligible for a new reply, even
+            // with identical RX and network tags. Keep draining requests.
+            let exhausted = tagged_time & epoch.bit(15);
+            let wrong_epoch = exhausted
+                | (tagged_time & Bit::from(epoch != mux(pick6, m6.rx_epoch, m4.rx_epoch)));
+            // Bit 5 is reserved in the tagged status snapshot. Stop admitting
+            // replies before either possible UTC step, including KoD and hits.
+            let tx_guard = tagged_time & Bit::from((stratum.get() & U::<8>::from(crate::ntp_types::TX_GUARD)) != 0u8);
+            let stale = self.rx_stale.get() | clock_step | exhausted | tx_guard;
             let n_len = mux(pick6, m6.len, m4.len);
             let auth_meta_ok = Bit::from(n_len >= AUTH_LEN as u16)
                 & Bit::from(n_len <= 1518u16) & Bit::from(n_len.slice::<0, 2>() == 0u8);
@@ -581,8 +605,8 @@ impl<C: ConfigSet, const XL: bool>
             // Over the limit: a leaked request is answered like an allowed
             // one but not counted (F2).
             let leaked = !allowed & leak_hit;
-            let go_n = valid & (allowed | leaked);
-            let go_k = valid & !allowed & !leaked & kod_enable.get();
+            let go_n = valid & !stale & (allowed | leaked);
+            let go_k = valid & !stale & !allowed & !leaked & kod_enable.get();
             let go = go_n | go_k;
 
             // Reply image (cycle L).
@@ -639,8 +663,6 @@ impl<C: ConfigSet, const XL: bool>
                 Bit::from(self.xl_old_tx_q.get() != rx));
             let floor = self.xl_floor.get();
             let monotonic = !self.xl_have_floor.get() | newer(rx, floor);
-            let epoch = now.bit(0);
-            let clock_step = epoch ^ self.xl_epoch.get();
             let age = rx - cookie;
             // Allow one full poll=10 interval plus scheduling jitter.
             let expired = Bit::from(age >= (2048u64 << 32)) & !age.bit(63);
@@ -654,13 +676,18 @@ impl<C: ConfigSet, const XL: bool>
             let init = self.xl_init.get();
             let xl_initializing = xl_on & Bit::from(init < XLEAVE_CACHE_SLOTS as u16);
             let init_slot = init.slice::<0, 11>();
-            let cache_ok = xl_on & !xl_initializing & self.xl_clock_ok.get() & !clock_step;
+            let cache_ok = xl_on & !xl_initializing & self.xl_clock_ok.get() & clock_ok & !stale;
             let xl_reply = cache_ok & xl_version & go_n & monotonic & matching & fresh
                 & Bit::from(client_rx != org_now) & Bit::from(client_rx != 0u64)
                 & distinct_tx;
             let origin = mux(xl_reply, client_rx, org_now);
             let n_rb = (n_rts.zext::<128>() << 64u32) | origin.zext::<128>();
-            let n_rc = mux(go_k, org_now, rx);
+            // KoD timestamps carry no time (RFC 5905 §7.4). For an interleaved
+            // server keep the nonce in Origin, but end T2/T3 in 10/11 so they
+            // are nonzero and distinct (RFC 9769 §2), even at the era boundary.
+            let kod_base = org_now.slice::<2,62>();
+            let kod_rx = mux(xl_on, kod_base.concat::<2,64>(U::<2>::from(2u8)), org_now);
+            let n_rc = mux(go_k, kod_rx, rx);
             let completion = tx_stamp.get();
             let tx_cookie = completion.slice::<64,64>();
             let tag = stamp_tag.get();
@@ -674,9 +701,9 @@ impl<C: ConfigSet, const XL: bool>
             let stamps_read = if XL {self.xl_stamps.read(lookup_slot)} else {U::<128>::from(0u8)};
 
             // ---------------------------------------------------- META
-            let send_m = is_meta & reply_meta.ready();
-            let save_ctx = cache_ok & xl_version & send_m & !kod & monotonic
-                & Bit::from(rx != 0u64);
+            // Before metadata transfer there is no downstream packet to drain.
+            let cancel_m = is_meta & stale;
+            let send_m = is_meta & !stale & reply_meta.ready();
             if send_m.to_bool() {
                 reply_meta.send(NtpReplyMeta {
                     family: sel6,
@@ -701,10 +728,20 @@ impl<C: ConfigSet, const XL: bool>
             // timestamp is 1, since 0 denotes an unknown time.
             let replacement = mux(xl_on, wire_timestamp(rx + 1u8), rx);
             let distinct_t3 = mux(at_or_before_rx, replacement, t3p);
-            let t3 = mux(kod, org, mux(self.xl_used.get(), self.xl_t3.get(), distinct_t3));
+            let kod_tx = mux(xl_on, kod_base.concat::<2,64>(U::<2>::from(3u8)), org);
+            let t3 = mux(kod, kod_tx, mux(self.xl_used.get(), self.xl_t3.get(), distinct_t3));
             let at40 = Bit::from(k == 40);
+            compare_t3.set(self.classic_t3.get());
             let o_last = Bit::from(k == length - 4u8);
             let send_o = is_out & reply.ready();
+            // After metadata transfer all words must drain, including the CMAC
+            // trailer. A stale T3 poisons only the last word so TX rolls back.
+            // Later clock changes affect cache eligibility, not the frozen T3.
+            // A guard reaching the server during the trailer still rolls the
+            // packet back. Never leave a partial datagram in the transport.
+            let abort = o_last & (self.abort_reply.get() | tx_guard);
+            let save_ctx = cache_ok & xl_version & send_o & o_last & !abort & !kod
+                & monotonic & Bit::from(rx != 0u64);
             let reply_tag = self.aes_state.get();
             let auth_word = mux(k == 48u8, wire_id, word(reply_tag, k.slice::<2, 2>() - 1u8));
             let header_word = mux(at40, t3.slice::<32, 32>(), ra.slice::<96, 32>());
@@ -714,7 +751,7 @@ impl<C: ConfigSet, const XL: bool>
                     data: data_o,
                     keep: U::<4>::from(15u8),
                     last: o_last,
-                    err: Bit::Zero,
+                    err: abort,
                 });
             }
             let ra_sh = (ra << 32u32) | rb.slice::<96, 32>().zext::<128>();
@@ -815,15 +852,27 @@ impl<C: ConfigSet, const XL: bool>
             check!(!done | !go_n | allowed | leaked, "normal NTP reply requires rate admission or a leak event");
             check!(!send_m | (Bit::from(length == 48u8) | (signed & Bit::from(length == 68u8))), "NTP reply has classical or authenticated length");
             check!(!done | !go | Bit::from(b0.slice::<0,3>() == 4u8), "NTP response has server mode");
-            check!(!done | !go_k | Bit::from(n_rc == org_now), "KoD receive timestamp echoes the request transmit timestamp");
+            check!(!done | !go_k | Bit::from(origin == org_now), "KoD origin echoes the request transmit timestamp");
+            check!(!(xl_on & send_o & at40) | (Bit::from(self.m_rc.get() != t3)
+                & Bit::from(self.m_rc.get() != 0u64) & Bit::from(t3 != 0u64)),
+                "interleaved-capable server emits distinct nonzero receive and transmit timestamps");
             cover!(done & go_n, "a valid normal NTP request is answered");
             cover!(done & go_k, "a rate-limited request receives KoD RATE");
             cover!(done & !go, "an invalid or disallowed request is silent");
             let lookup_next = self.xl_lookup.get().concat::<32,64>(data);
             let client_rx_next = self.xl_client_rx.get().concat::<32,64>(data);
             let consume = done & xl_reply;
-            // Consume on decision. META can stall, so never recopy a primary
-            // entry just consumed, even if its synchronous read is still live.
+            check!(!send_m | !stale, "stale RX timestamps cannot open an output packet");
+            check!(!tx_guard | (!go & !send_m & (!send_o | !o_last | abort)),
+                "the month-end guard inhibits admission and completion");
+            check!(!consume | (clock_ok & !stale & !alarm) | Bit::from(Self::FREE_RUNNING),
+                "disciplined xleave hits require a live synchronized decision");
+            check!(!save_ctx | (clock_ok & !stale & !abort & !kod & send_o & o_last),
+                "only a complete coherent reply may seed the xleave cache");
+            cover!(cancel_m, "a step cancels pending metadata");
+            cover!(send_o & abort, "a mid-reply step rolls back the frame");
+            // Consume on decision. Never promote the entry just consumed.
+            // A confirmation arriving during transmission can still be retained.
             let promote = save_ctx & confirmed & (!self.xl_used.get() | self.xl_from_old.get());
             let discard_old = consume & old_hit;
             // Only the valid bit needs to change on a clear or consume.
@@ -837,8 +886,14 @@ impl<C: ConfigSet, const XL: bool>
                 | eviction.zext::<4>() << 1u32
                 | (attempt & matching & expired).zext::<4>();
             with!(self <= {
-                xl_on & (take_m | clock_step) ? xl_clock_ok: take_m & clock_ok & !clock_step,
-                xl_on ? { xl_ctx_q: ctx_read, xl_peer_q: peer_read, xl_stamps_q: stamps_read, xl_epoch: epoch },
+                tagged_time ? last_epoch: epoch,
+                take_m | clock_step | tx_guard ? rx_stale: mux(take_m, wrong_epoch | tx_guard, Bit::One),
+                // Remember even a short guard during backpressure or CMAC.
+                (send_o & at40) | tx_guard ? abort_reply: stale,
+                cancel_m ? st: U::<3>::from(IDLE),
+                xl_on & (take_m | clock_step | !clock_ok | (done & xl_initializing)) ?
+                    xl_clock_ok: take_m & clock_ok & !clock_step & !wrong_epoch,
+                xl_on ? { xl_ctx_q: ctx_read, xl_peer_q: peer_read, xl_stamps_q: stamps_read },
                 xl_on & take & (Bit::from(pos == 24u8) | Bit::from(pos == 28u8)) ?
                     xl_lookup: lookup_next,
                 xl_on ? {
@@ -975,6 +1030,7 @@ impl<C: ConfigSet, const XL: bool>
                 },
                 take & Bit::from(pos == 0) ? m_b0: data.slice::<24,8>(),
                 done ? m_go: go,
+                send_o & at40 ? classic_t3: !kod & !self.xl_used.get(),
                 send_o & at40 ? m_t3: t3,
                 done ? { m_ra: n_ra, m_rb: n_rb, m_rc: n_rc },
                 take & Bit::from(pos == 0) ? {

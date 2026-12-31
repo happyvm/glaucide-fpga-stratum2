@@ -1,0 +1,11 @@
+read_verilog -formal -sv -noautowire stage.sv
+hierarchy -top arty_top_core_rx_path_data
+proc
+delete -output w:*
+opt_clean -purge
+prep -top arty_top_core_rx_path_data
+clk2fflogic
+chformal -cover -remove
+chformal -lower
+opt -full
+sat -verify -tempinduct -maxsteps 3 -prove-asserts -set-assumes -timeout 120

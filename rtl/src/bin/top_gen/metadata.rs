@@ -244,8 +244,8 @@ fn replace_in_module(rtl: &mut String, module: &str, old: &str, new: &str) {
 // four-entry RAM-backed queue. Both original two-entry ready boundaries
 // are represented by the two logical occupancies inside the chain.
 fn fuse_metadata_channels(rtl: &mut String) {
-    for (module, channel, width) in [("arty_top_core_ipv4_rx", "i4m", 168),
-                                        ("arty_top_core_ipv6_rx", "i6m", 266)] {
+    for (module, channel, width) in [("arty_top_core_ipv4_rx", "i4m", 184),
+                                        ("arty_top_core_ipv6_rx", "i6m", 282)] {
         let old = instance("i", IpDesc32::WIDTH, "");
         replace_in_module(rtl, module, &old, "  assign i_tx_ready = im_ready;");
         for (old, new) in [(".inp_data(i_rx_data)", ".inp_data(i_tx_data)"),
@@ -271,7 +271,7 @@ fn fuse_metadata_channels(rtl: &mut String) {
     replace_in_module(rtl, module, ".inp_ready(meta_ready)", ".inp_ready()");
     replace_in_module(rtl, module, ".out_valid(m_tx_valid)", ".out_valid()");
     replace_in_module(rtl, module, "  wire m_tx_valid;\n", "");
-    let old = instance("u4m", 168, "compact_");
+    let old = instance("u4m", 184, "compact_");
     replace_in_module(rtl, "arty_top_core", &old, &old.replacen("txhdl_chan", "txhdl_chan_chain", 1));
     rtl.push('\n');
     rtl.push_str(&include_str!("../../../hdl/arty_metadata_chain.v").replace("\r\n", "\n"));
@@ -425,9 +425,9 @@ mod tests {
         assert_eq!(rtl.matches("arty_top_txhdl_chan_chain #(.W(").count(), 3);
         assert_eq!(rtl.matches("bits per slot").count(), 32);
         assert!(!full.contains("compact_tx_data"));
-        assert!(rtl.contains(&instance("s6m", 268, "compact_")));
-        assert!(rtl.contains(&instance("n4m", 187, "compact_")));
-        assert!(rtl.contains(&instance("open6m", 257, "compact_")));
+        assert!(rtl.contains(&instance("s6m", 284, "compact_")));
+        assert!(rtl.contains(&instance("n4m", 203, "compact_")));
+        assert!(rtl.contains(&instance("open6m", 273, "compact_")));
     }
 
     #[test]

@@ -19,7 +19,8 @@ impl Window {
         };
         self.polls.insert(0, newest);
         self.polls.truncate(8);
-        let mut dispersion = 0;
+        let (mut dispersion, mut jitter) = self.kept.as_ref()
+            .map_or((0, 0), |(_, disp, jit)| (*disp, *jit));
         if let Some(last) = &self.metadata {
             let mut candidates: Vec<(&Smp, u64)> = self
                 .polls
@@ -41,7 +42,10 @@ impl Window {
                     .kept
                     .as_ref()
                     .is_none_or(|(old, _, _)| (best.t4.wrapping_sub(old.t4) as i64) > 0);
-                if newer {
+                let retained = self.kept.as_ref().is_some_and(|(old, _, _)| {
+                    (best.t4, best.offset, best.delay) == (old.t4, old.offset, old.delay)
+                });
+                if newer || retained {
                     let squares = candidates
                         .iter()
                         .skip(1)
@@ -52,17 +56,13 @@ impl Window {
                             diff.min(u128::from(MAXDISP)).pow(2)
                         })
                         .sum::<u128>();
-                    let jitter =
-                        (squares / candidates.len().saturating_sub(1).max(1) as u128).isqrt();
-                    self.kept = Some(((*best).clone(), ranked_disp, jitter as u64));
-                }
-                if self.kept.as_ref().is_some_and(|(s, _, _)| s.t4 == best.t4) {
                     dispersion = ranked_disp;
-                } else if let Some((_, d, _)) = self.kept.as_ref() {
-                    dispersion = *d;
+                    jitter = (squares / candidates.len().saturating_sub(1).max(1) as u128)
+                        .isqrt() as u64;
+                    if newer {
+                        self.kept = Some(((*best).clone(), dispersion, jitter));
+                    }
                 }
-            } else if let Some((_, d, _)) = self.kept.as_ref() {
-                dispersion = *d;
             }
         }
         let reach = self
@@ -81,7 +81,7 @@ impl Window {
             delay: best.map_or(0, |p| p.delay),
             t4: best.map_or(0, |p| p.t4),
             disp: dispersion,
-            jitter: self.kept.as_ref().map_or(0, |(_, _, j)| *j),
+            jitter,
             stratum: meta.map_or(0, |p| p.stratum),
             leap: meta.map_or(0, |p| p.leap),
             ref_id: meta.map_or(0, |p| p.ref_id),

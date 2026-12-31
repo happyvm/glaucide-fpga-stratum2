@@ -1,17 +1,32 @@
 # Glaucide — Plan de complétude à 100 %
 
-**Référence :** branche `opt/limiter-timing`, commit `b0fab50519b2c07aa0a27de0b54464ccc570c06d`, 18 décembre 2026.
+**Suivi au 31 décembre 2026.** La [feuille de route active](feature-roadmap.md) part de `73712ac` sur `opt/limiter-timing`. Voir les [dernières images routées](status.md), [l’audit reproductible](reports/audit-20261230/README.md) et le [premier lot de corrections locales](reports/roadmap-20261230/README.md). Les estimations historiques ci-dessous datent de `b0fab50` et restent sans valeur de certification.
+
+**20 P0 ouverts après le vingtième lot.** Le décompte porte sur les lignes non cochées marquées `(P0)`. La [matrice des 278 scénarios RFC](reports/rfc-20261230/README.md) clôt R01. Les [corrections des KoD](reports/kod-policy-20261230/README.md) traitent une partie de R02 en simulation. La [qualification simulée de la pile réseau](reports/network-20261230/README.md) clôt N01 sur le profil scindé v9. La [progression sous concurrence](reports/tx-admission-20261230/README.md) et la [précision au départ](reports/tx-accuracy-20261230/README.md) restent à qualifier.
 
 ## Périmètre et méthode
 
 Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, quatre amonts, AES-CMAC et mode entrelacé. NTS, Gigabit, modes symétrique et broadcast ne sont pas des prérequis v1. Les pourcentages sont les estimations de maturité précédemment données, pas des taux de couverture mesurés. Un domaine atteint 100 % lorsque ses critères d'acceptation sont satisfaits et documentés pour le même candidat de release. Les seuils proposés ci-dessous sont des objectifs à ratifier, pas des performances acquises. P0 = bloquant pour la qualification ; P1 = bloquant pour la production ; P2 = industrialisation.
 
-**Validation physique :** le candidat `b0fab50` a été chargé sur l'Arty et testé depuis lab1. La [qualification des 18 et 19 décembre](reports/lab1-20261218/README.md) documente 2 363 392 échanges sans perte à 99,122 Mbit/s, les tirs natifs ntpperf, le corpus réseau et un incident LAN avec récupération de synchronisation. Les résultats de simulation, de preuve et de routage complètent la validation physique. Les tests RFC ne constituent pas une certification exhaustive.
+**Historique des essais physiques.** Le candidat `b0fab50` a été chargé sur l'Arty et testé sur le banc physique. La [qualification des 18 et 19 décembre](reports/lab1-20261218/README.md) documente 2 363 392 échanges sans perte à 99,122 Mbit/s, les tirs natifs ntpperf, le corpus réseau et un incident LAN avec récupération de synchronisation. Les résultats de simulation, de preuve et de routage complètent la validation physique. Les tests RFC ne constituent pas une certification exhaustive.
 
 ## 1. Serveur NTP — 99 % → 100 %
 
-- [ ] S01 (P0) Corriger ou borner l'avance de T3 classique sous contention (jusqu'à 240,15 µs en simulation) : réservation du chemin TX, horodatage tardif ou politique de rejet explicite ; recalculer checksum et CMAC si nécessaire.
-- [ ] S02 (P0) Tester les réponses classiques, entrelacées, signées, KoD, non synchronisées et malformées sur les deux familles IP, sous trafic concurrent.
+La [décomposition TX](reports/tx-wait-20261222/README.md) localise les attentes. S01 reste ouvert jusqu’à la qualification d’une correction. Le [lot T2/T3](reports/clock-step-20261230/README.md) corrige en simulation le [mélange des époques](reports/rust-review-20261222/second-pass.md).
+
+- [x] S01/S02 (P0, simulation) [Réduire l’écart de T3 en contention](reports/tx-latency-20261230/README.md). Sur 62 scénarios, les 23 réponses de plus de 200 µs disparaissent. Les 72 réponses des sept rafales mixtes et les 32 réponses en concurrence avec une sonde respectent la cible de 100 ns au SFD confirmé.
+- [x] S01 (P0, simulation) [Admission après saturation](reports/tx-admission-20261230/README.md) sur Arty scindé. Le suivi des trames jusqu’au FCS, abandons compris, ramène l’écart à 21,653 ns au plus sur les 20 réponses de reprise avec trois échos. Les 14 dépassements par ARP disparaissent. Les [contrats locaux](reports/tx-admission-20261230/balance/README.md) donnent un maximum de 27 engagements.
+- [ ] S01 (P0) Établir la [progression sous concurrence durable](reports/tx-admission-20261230/proof/README.md) des réponses, des sondes et des contrôles. Borner le service minimal, les blocages avant engagement Ethernet et les délais jusqu’au FCS pour les trafics admis, y compris les files pleines. Étendre les [40 suites de deux réponses](reports/tx-latency-20261230/authfollow/README.md) et vérifier le [budget de vidage](reports/tx-guard-20261230/bound/README.md) avec les deux fenêtres, les suspensions MII et les sauts imprévus.
+- [x] S01/S02/D02 (P0, simulation) Prévenir le départ des réponses lors d’une seconde intercalaire programmée. Les [92 scénarios TX](reports/tx-guard-20261230/README.md) ne produisent plus les 48 réponses décalées ni les 16 confirmations ambiguës. Les 100 demandes en garde restent sans réponse, y compris sans vote. Les [47 scénarios de vote](reports/tx-guard-20261230/late/scope.md) confirment l’annulation des deux signes jusqu’au dernier front précédant la cible.
+- [x] S02/D02 (P0, simulation) Écarter les requêtes ayant traversé [quatre sauts avant la prise des métadonnées](reports/four-step-20261230/README.md). Les 96 demandes périmées restent sans réponse, les 96 suivantes sont servies en alarme et les huit témoins sont inchangés. Les 40 essais aux limites incluent le rejet à générations égales après épuisement. Les 32 essais de reprise vérifient le retour du service en alarme avec un reset simultané ou les cinq sorties de `arty_reset.v`.
+- [x] S02/D02 (P0, simulation) Distinguer [deux sauts avant la prise des métadonnées](reports/double-step-20261230/README.md). Les 64 requêtes concernées sont écartées et les 64 suivantes reçoivent une réponse en alarme. Les quatre témoins restent identiques. Douze cas supplémentaires vérifient le cache entrelacé avec une paire déjà confirmée.
+- [x] S02/D02 (P0, simulation) Protéger les réponses en vol jusqu’au transfert du mot 40, empêcher la sauvegarde en alarme sur le serveur discipliné et vérifier la reprise. Les 68 scénarios classiques, les 20 entrelacés et les 24 sous contention ICMP passent avec les deux formats de métadonnées.
+- [x] S02/D02 (P0, simulation) [Prendre le SFD au lancement](reports/tx-launch-20261230/README.md). Vérifier T1 sur 40 phases TX avec et sans arrêt, les six restitutions entrelacées après interruption et le rejet de la confirmation de l’ancienne génération après resynchronisation.
+- [x] S02 (P0, simulation) [Annuler une réponse périmée après validation](reports/tx-expiry-20261230/README.md). Les 22 arrêts de 100 µs avant le SFD ne produisent plus de réponse complète ni de confirmation. Les 33 sondes de reprise passent. Sur 200 demandes, la garde de reprise supprime deux réponses erronées et deux encore précises en plus des 63 déjà écartées.
+- [x] S02 (P0, simulation) Détecter le [retard cumulé entre premier mot et SFD](reports/tx-deadline-20261230/repeated/README.md). Sur 26 cas, 20 réponses supplémentaires sont retirées sans confirmation. Les 216 réponses conservées restent à 84,983 ns du SFD au plus et les 52 sondes de reprise passent.
+- [x] S02 (P0, simulation) [Comparer le T3 classique au lancement effectif](reports/tx-accuracy-20261230/README.md). Sur 360 réponses, les huit dépassements résiduels disparaissent et cinq réponses précises sont rétablies. Les 305 réponses complètes restent à 94,995 ns du SFD au plus. Les [20 réponses entrelacées](reports/tx-accuracy-20261230/mode/README.md) reprennent leur marque historique.
+- [x] S02/D02 (P0, simulation) [Rejouer les 24 sauts de ±1 seconde autour du SFD](reports/tx-accuracy-20261230/jump/README.md). Les 16 sauts précédant la capture retirent la réponse sans confirmation, même dans les huit cas où T3 était juste au départ. Les huit autres préservent la confirmation. Les 24 requêtes suivantes reçoivent une réponse classique LI 3, strate 16.
+- [ ] S02 (P0) Qualifier les préfixes écourtés au PHY. Étendre la [preuve locale du mode](reports/tx-accuracy-20261230/hold/README.md) et les [contrôles de longueur](reports/tx-accuracy-20261230/queue/README.md) aux producteurs réels, aux abandons, resets, blocages prolongés, KoD et états non synchronisés sous trafic concurrent. Vérifier les délais sur carte et les cas proches de 100 ns avec une référence indépendante.
 - [ ] S03 (P1) Vérifier interopérabilité avec chrony, ntpd/NTPsec et Windows Time pour les modes effectivement supportés.
 
 **Acceptation :** aucun paquet invalide accepté dans le corpus négatif ; aucune réponse erronée dans le corpus positif ; erreur T3 classique bornée et publiée (objectif proposé ≤ 100 ns au SFD sur trafic admis, hors PHY) ; toute limitation documentée.
@@ -19,39 +34,41 @@ Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, qua
 ## 2. Client NTP — 98 % → 100 %
 
 - [ ] C01 (P0) Valider sur carte les quatre associations, IPv4 et IPv6, CMAC amont et xleave client, y compris renouvellement de session et fallback classique.
-- [ ] C02 (P0) Tester perte, retard, duplication, réordonnancement, réponses usurpées, KoD RATE/DENY/RSTR, changement de MAC et indisponibilité de passerelle.
+- [x] C02 (P0) [Matrice des associations](reports/neighbor-20261230/matrix.md) et [douze scénarios MII](reports/neighbor-20261230/README.md). Perte, retard, duplication, réordonnancement, réponses usurpées et KoD RATE/DENY/RSTR contrôlés. Reprise sans reset après changement de MAC et indisponibilité de la passerelle vérifiée en IPv4 et IPv6. Les essais physiques relèvent de C01 et E02.
 - [ ] C03 (P1) Vérifier le polling, les ports dynamiques, la récupération après coupure et le passage d'ère 2036 ; qualifier l'entropie des identifiants/ports.
 
 **Acceptation :** aucune mesure périmée ou non authentique utilisée selon le profil ; récupération automatique après retour d'une majorité admissible ; délais d'acquisition et de récupération publiés.
 
 ## 3. Pile réseau IPv4/IPv6 — 98 % → 100 %
 
-- [ ] N01 (P0) Tester MTU, longueurs incohérentes, FCS/checksums, fragmentation et extensions IPv6 selon politique déclarée, ARP/NDP et ICMP en charge mixte.
-- [ ] N02 (P1) Ajouter vieillissement ou invalidation automatique des caches ARP/NDP et récupération après changement de passerelle.
+- [x] N01 (P0) [Tester la pile IPv4/IPv6 en simulation MII](reports/network-20261230/README.md). Les 95 simulations du profil scindé v9 couvrent MTU, longueurs incohérentes, FCS, sommes, fragmentation et extensions IPv6, ARP, NDP et échos en charge mixte. Les 2 309 trames donnent 1 119 réponses et 1 190 silences attendus. Les 2 309 crédits RX sont rendus et les nombres d’octrois et de fins TX concordent pour chaque simulation. La charge prolongée, le matériel et la conformité normative restent suivis séparément.
+- [x] N02 (P1) [Vieillissement des caches ARP et NDP](reports/neighbor-20261230/README.md). À 50 MHz continus, l’ancienne entrée expire dans les 128 s suivant son écriture. Le prochain sondage sollicite à nouveau la passerelle. Le délai jusqu’à la mesure dépend ensuite des réponses.
 - [ ] N03 (P1) Tester link flap, renégociation PHY, adresses dupliquées et changements réseau ; vérifier que les paquets rejetés ne bloquent pas les files.
 
 **Acceptation :** comportement documenté pour chaque classe de paquet, récupération sans reset manuel, absence de fuite de crédits ou de blocage permanent. DHCP/SLAAC facultatifs si configuration statique assumée.
 
 ## 4. Conformité du profil RFC — 97 % → 100 %
 
-- [ ] R01 (P0) Transformer les 278 tests sur 33 RFC en matrice exigence/section/MUST-SHOULD-MAY/applicabilité/test/preuve/résultat.
-- [ ] R02 (P0) Recenser les écarts volontaires, justifier chaque SHOULD non suivi, corriger tout MUST applicable non satisfait.
+- [x] R01 (P0) [Relier les 278 scénarios sur 33 RFC aux paragraphes, au code et aux résultats](reports/rfc-20261230/matrix.md). Les [290 correspondances](reports/rfc-20261230/README.md) distinguent force normative, rôle, observation et limite. Deux passages donnent les mêmes 303 succès nommés sur 12 bancs.
+- [x] R02 (P0, KoD en simulation) [Vérifier la même sonde après un code X, le retrait groupé sur DENY et RSTR et les dates de RATE en mode entrelacé](reports/kod-20261230/README.md). Le filtre invalide la fenêtre de chaque association retirée. Les 368 demandes du banc MII mixte conservent leurs délais.
+- [x] R02 (P0, client en simulation) [Écarter les KoD sans action et ralentir les sondes du même serveur après RATE](reports/kod-policy-20261230/README.md). Sur 36 observations, les 12 réponses horaires précédées de INIT, STEP ou ZZZZ sont acceptées et les huit départs prématurés d’une seconde association disparaissent.
+- [ ] R02 (P0) Recenser les obligations absentes des bancs, justifier chaque SHOULD non suivi et corriger tout MUST applicable non satisfait. Poursuivre les [priorités de la revue](reports/rfc-20261230/README.md#priorités-de-r02) sur la cadence réelle après arrêt TX prolongé, les dates répétées, les sauts et alarmes du servo, puis les exigences réseau et les extensions.
 - [ ] R03 (P1) Vérifier RFC 5905, 8573, 9769 et exigences réseau applicables ; couvrir secondes intercalaires, 2036, KoD, extensions et cas négatifs.
 
 **Acceptation :** 100 % des exigences applicables tracées ; aucun MUST applicable ouvert ; revue indépendante. Ne pas annoncer une conformité universelle aux RFC hors périmètre.
 
 ## 5. AES-CMAC — 99 % → 100 %
 
-- [ ] A01 (P0) Comparer les tags à une implémentation indépendante et aux vecteurs connus AES-CMAC ; tester toutes les tailles d'extensions supportées et tags altérés.
+- [x] A01 (P0) [Comparaison AES-CMAC avec OpenSSL](reports/cmac-validation-20261230/README.md). Les cœurs client et serveur couvrent chacun 360 longueurs. Les 776 rejets et 776 reprises sont conformes. Les 38 vecteurs du dépôt concordent avec OpenSSL. Deux clés publiques ont servi aux simulations. La saturation reste suivie en A03.
 - [ ] A02 (P1) Définir provisionnement, rotation, révocation, stockage et effacement des clés ; empêcher leur fuite dans logs et artefacts publics.
-- [ ] A03 (P0) Vérifier absence de downgrade involontaire pour les associations exigeant CMAC et comportement sous saturation.
+- [x] A03 (P0) [Aucun repli en clair des associations signées sous saturation](reports/cmac-backpressure-20261230/README.md). Les douze scénarios du client rejettent les 544 réponses inadmissibles. Sur le MII simulé du profil mixte, les 16 sondages amont restent signés, les 16 réponses valides sont acceptées et les 32 autres rejetées. Les huit réponses signées du serveur concordent avec OpenSSL. Débit soutenu sur carte à mesurer en Q02.
 
 **Acceptation :** 1 024 clés utilisables et vérifiées, aucun tag incorrect accepté dans les tests, procédure de gestion des secrets validée ; limites de protection physique documentées.
 
 ## 6. Xleave — 98 % → 100 %
 
-- [ ] X01 (P0) Tester collisions, évictions, cookies consommés, expirations, reset, changement d'ère et concurrence IPv4/IPv6 signée/non signée.
-- [ ] X02 (P0) Vérifier que le timestamp historique provient exclusivement du SFD TX confirmé du bon échange.
+- [x] X01 (P0) [Matrice des 26 cas Rust](reports/xleave-20261230/x01.md) et [rejeu MII](reports/xleave-20261230/README.md). Collisions, évictions, consommation unique, reset, changement d’ère, vingt contrôles de péremption et huit rafales simultanées IPv4/IPv6 en clair et avec CMAC validés localement.
+- [x] X02 (P0) [Origine du T3 historique](reports/xleave-20261230/README.md). Les 172 réponses entrelacées simulées reprennent les 64 bits du bon SFD confirmé. La [preuve de continuité](reports/xleave-20261230/tail/scope.md) exclut une coupure après succès hors reset sur les longueurs admises, avec horloge TX active. Les 24 essais de reset commun écartent les 48 anciennes paires, y compris après troncature du FCS.
 - [ ] X03 (P1) Qualifier client et serveur avec chrony réel, cache saturé et fallback classique.
 
 **Acceptation :** aucun cookie attribué au mauvais échange ; fallback conforme ; objectif proposé ≤ 20 ns d'erreur interne T3 entrelacé sur scénarios admis, hors PHY ; résultats physiques publiés.
@@ -59,7 +76,7 @@ Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, qua
 ## 7. Filtrage et sélection — 98 % → 100 %
 
 - [ ] F01 (P0) Rejouer le défaut de reset chaud sur le dernier bitstream ; vérifier invalidation des quatre historiques, même sans réponse au premier poll.
-- [ ] F02 (P0) Tester falsetickers, sources corrélées, boucles RefID, majorité perdue, changement de meilleur pair et égalités.
+- [x] F02 (P0) [Sélection et reprise sur mesures fraîches](reports/refid-20261230/README.md). Falsetickers, corrélation, boucles RefID, perte de majorité, changement de pair et égalités couverts. Les 60 cas de boucle sont exclus et les 432 autres scénarios conservent leurs résultats. Une majorité extérieure corrélée demeure un risque de déploiement.
 - [ ] F03 (P1) Compléter les preuves de sélection, de fraîcheur et de non-famine ; comparer les calculs à un oracle indépendant.
 
 **Acceptation :** aucune sélection issue d'un historique invalidé ; aucune source hors politique de sélection ; résultats arithmétiques conformes aux tolérances déclarées.
@@ -67,7 +84,11 @@ Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, qua
 ## 8. Discipline d'horloge — 97 % → 100 %
 
 - [ ] D01 (P0) Qualifier acquisition, step/slew, dérive, bruit, asymétrie, changements de température et perte d'amonts.
-- [ ] D02 (P0) Tester secondes intercalaires positives/négatives, passage d'ère, reset chaud et absence de corrections répétées d'un même échantillon.
+- [x] D02/F02 (P0, simulation) [Générations amont et gigue du filtre](reports/upstream-step-20261230/README.md). Rejeter une majorité ancienne dès sa première arrivée, invalider les pairs silencieux, reprendre après des sauts rapprochés et publier ensemble gigue et dispersion sans avancer T4.
+- [x] D02/T02 (P0, simulation) [Arrêt des horloges MII pendant le reset](reports/cdc-20261230/README.md). 56 échecs sur 64 par format avant correction, aucun après. La libération du cœur exige deux acquittements locaux. La gestion PHY reste indépendante.
+- [x] D02 (P0, simulation) [Pertes et servo pendant un saut](reports/discipline-20261230/README.md). Vérifier la génération des pertes en attente, l’interruption du calcul jusqu’à FIN2, le préavis LI, l’attente de la première correction après acquisition et l’absence d’intégration entre générations.
+- [x] D02 (P0, simulation) [Calendrier de février 2136](reports/tx-latency-20261230/calendar/README.md). Corriger les 86 400 derniers calculs de minuit de l’intervalle de dépliage et rejouer les 1 633 mois complets.
+- [ ] D02 (P0) Qualifier le statut après une annonce LI manquée, T1, les changements de pair et les sauts rapprochés. Étendre les [essais de confirmation](reports/tx-accuracy-20261230/jump/README.md) aux autres phases et amplitudes, puis vérifier le retour du filtre à la synchronisation. Compléter les essais d’ère, de reset chaud et de non-répétition. Vérifier la précision sur carte, la reprise après arrêt des horloges MII et la resynchronisation des quatre amonts après 32 768 sauts et reset commun.
 - [ ] D03 (P1) Définir le budget de holdover, les seuils de désynchronisation et la politique de retour en stratum 16.
 
 **Acceptation :** pas de synchronisation annoncée hors budget ; comportement temporel et délai de récupération mesurés ; limites de fréquence et de slew respectées.
@@ -82,23 +103,26 @@ Cible : appliance NTP stratum 2 sur Artix-7, Ethernet 100 Mbit/s, IPv4/IPv6, qua
 
 ## 10. Timing et CDC — 97 % → 100 %
 
-- [ ] T01 (P0) Refaire le signoff du bitstream final à 100/50/25 MHz, avec contraintes I/O, horloges générées, exceptions justifiées et coins PVT supportés.
-- [ ] T02 (P0) Auditer reset, synchroniseurs, FIFO Gray, contraintes de skew et chemins inter-domaines ; vérifier la cohérence des données multibits.
+- [x] T01/T02 (P0, candidat local) [Router le profil SFD et examiner les traversées du lot 20](reports/vivado-20261230/README.md). 67 094 connexions routées, WNS +107 ps, WHS +4 ps, 88,34 % des slices. Le diagnostic après routage couvre le commit et les phases TX sur onze groupes de signaux.
+- [ ] T01 (P0) Raccourcir la dépendance FCS → attente → T3 et contrôler le hold de `rm_chan`. Refaire le signoff du bitstream final à 100/50/25 MHz, avec contraintes I/O, horloges générées, exceptions justifiées et coins PVT supportés.
+- [ ] T02 (P0) Auditer reset, synchroniseurs, FIFO Gray, contraintes de skew et chemins inter-domaines ; vérifier la cohérence des données multibits. La [preuve du transfert du pointeur de commit TX](reports/cdc-20261230/commit/README.md) porte sur les périodes sans reset. Justifier les trois avertissements PDRC-190 et les hypothèses de capture du bus après les [mesures de délai et de skew](reports/vivado-20261230/README.md#traversées-dhorloge-et-limites). Vérifier la composition du [synchroniseur TX vers réseau](reports/tx-latency-20261230/clock/README.md) et des autres transferts.
 - [ ] T03 (P1) Traiter ou justifier les neuf DRC ; répéter les placements avec plusieurs jeux de clés et stratégies.
 
-**Acceptation :** WNS/WHS ≥ 0, TNS/THS = 0, aucun chemin interne non contraint ni CDC dangereux non justifié ; marge d'ingénierie validée. Les +8 ps de hold actuels incluent déjà 50 ps d'incertitude additionnelle mais restent faibles.
+**Acceptation :** WNS/WHS ≥ 0, TNS/THS = 0, aucun chemin interne non contraint ni CDC dangereux non justifié ; marge d'ingénierie validée. Le [diagnostic SFD du sixième lot](reports/cdc-20261230/README.md#traversées-physiques) conserve une marge de hold de +19 ps avec 50 ps d’incertitude additionnelle et des clés synthétiques. La marge du candidat final reste à valider.
 
 ## 11. Tests automatisés — 98 % → 100 %
 
 - [ ] U01 (P0) CI reproductible : Rust, Python, Verilog généré, preuves, tests longs et synthèse de référence. Le [rejeu Rust/Verilog](../tools/cosim/README.md) découvre la suite Glaucide, capture les bancs et répartit les cas en processus locaux ; terminer la qualification des comparaisons et des exceptions.
-- [ ] U02 (P0) Réconcilier les inventaires de tests (1 315 précédemment, 1 120 dans le dernier rapport) et expliquer exclusions et changements de périmètre.
-- [ ] U03 (P1) Ajouter fuzzing des paquets, injection de fautes, mutations et tests matériels automatisés ; résoudre ou documenter les deux doctests TxHDL ignorés.
+- [x] U02 (P0) [Inventaires réconciliés](reports/inventory-20261230/README.md). Le total de 1 315 se reconstitue avec 960 tests Glaucide et 355 tests TxHDL. Les 1 120 tests suivants portent sur Glaucide seul. Neuf ajouts nets et 133 exécutions retirées sur onze bancs expliquent le retour à 996. Les quatre premiers lots locaux ajoutent 27 cas et les douze suivants 43, soit 1 066 réussites dont le test long. Le dix-neuvième lot ajoute dix cas et porte le total à 1 076. Les dix cas du vingtième lot portent ce total à 1 086. Les journaux disponibles ont été vérifiés par nom. La commande du 16 décembre reste inconnue.
+- [ ] U03 (P1) Première [campagne de mutation](feature-roadmap.md#tests-par-mutation) réalisée sur 67 variantes. Les 400 dates et 12 transitions du calendrier sont intégrées en Rust et rejouées sur le Verilog. Étendre les mutations, ajouter le fuzzing des paquets, l’injection de fautes et les tests matériels automatisés. Résoudre ou documenter les deux doctests TxHDL ignorés.
 
 **Acceptation :** tous les tests obligatoires passent sur le SHA de release ; aucune exclusion inexpliquée ; artefacts et journaux archivés ; couverture des exigences et scénarios critiques complète.
 
 ## 12. Preuves formelles — 88 % → 100 %
 
-- [ ] P01 (P0) Inventorier propriétés, hypothèses, garanties et modules modifiés depuis la dernière preuve.
+- [x] P01 (P0) [Inventaire et comparaison des modules](reports/proof-inventory-20261230/README.md). Le catalogue relie 635 assertions, 48 hypothèses et 171 témoins Rust aux unités et aux bancs concernés. 29 des 102 modules générés ont changé depuis le lot quatre sauts, dont `arty_top` pour le reset du PHY. La vérification des garanties reste en P02.
+- [x] P02 (P0, CRC par mot) [Vérifier les quatre masques valides](reports/crc-word32-20261230/README.md) du CRC Ethernet par rapport à la récurrence bit à bit. Le contrôle négatif détecte le bit altéré.
+- [x] P02/T02 (P0, FIFO RX) [Prouver les 23 assertions de contrôle et les cinq assertions de données](reports/cdc-20261230/rx/README.md) de la file RX à deux horloges. Les quatre témoins et les trois mutations sont vérifiés en période de service sans reset.
 - [ ] P02 (P0) Compléter limiteur, arithmétique NTP, sélection, servo, intégrité des données et équivalence des transformations de canaux/métadonnées.
 - [ ] P03 (P1) Vérifier sûreté et vivacité des CDC dans un modèle adapté, resets et backpressure ; compléter covers et tests de mutation anti-vacuité.
 
@@ -144,7 +168,10 @@ synchronisation du servo et du serveur.
 
 ## 14. Sécurité globale — 85 % → 100 %
 
-- [ ] SEC01 (P0) Rédiger modèle de menace et audit : réflexion, amplification, spoofing, empoisonnement ARP/NDP, sources malveillantes, épuisement des files/caches et clés.
+Le [modèle de menaces](reports/audit-20261230/glaucide-fpga-stratum2-threat-model.md) couvre neuf scénarios sur LAN et Internet. La [grille de maturité](reports/audit-20261230/maturity.md) évalue neuf axes sur pièces. Les deux revues alimentent la [campagne en cinq passes](feature-roadmap.md#campagne-daudit-en-cinq-passes). Les estimations historiques restent inchangées.
+
+- [x] SEC01a (P0) Documenter les frontières et les risques du service mixte en distinguant LAN et exposition Internet éventuelle sur `73712ac`.
+- [ ] SEC01b (P0) Vérifier sur le candidat les mesures retenues pour TM-001 à TM-009, notamment la réflexion, l’usurpation de source, le voisinage ARP/NDP, la confiance dans les amonts, les files et les clés. Consigner le risque résiduel et obtenir une revue indépendante. SEC01 reste ouvert jusqu’à ce verdict.
 - [ ] SEC02 (P0) Vérifier le limiteur par source et global, collisions, répartition équitable, amplification en octets sur le fil et politique KoD.
 - [ ] SEC03 (P1) Sécuriser administration, firmware, provisionnement et mises à jour ; inventorier dépendances, licences et vulnérabilités ; définir politique de divulgation et support.
 
@@ -196,9 +223,9 @@ synchronisation du servo et du serveur.
 
 Ces niveaux sont des jalons imbriqués et non une moyenne arithmétique des 18 domaines.
 
-## 20. Ordre d'exécution recommandé
+## 20. Jalons historiques
 
-1. Figer le candidat RTL et corriger/borner T3 classique ; charger la carte et reproduire les tests physiques.
+1. Figer le candidat RTL après correction de T3 et de la cohérence temporelle. Appliquer les critères du [plan actif](feature-roadmap.md) avant tout essai physique autorisé.
 2. Clôturer les régressions RFC, le signoff timing/CDC, les preuves critiques et l'audit de sécurité.
 3. Construire le banc métrologique et lancer l'endurance ; qualifier charge et holdover.
 4. Concevoir le plan d'administration et le démarrage autonome ; réexécuter la qualification sur l'image intégrée.

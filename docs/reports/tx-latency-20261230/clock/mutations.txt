@@ -1,0 +1,7 @@
+clock_stuck detected
+one_stage detected
+continuous detected
+no_ifg detected
+late_length detected
+missing_cmac detected
+wrap detected

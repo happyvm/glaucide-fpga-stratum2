@@ -9,6 +9,8 @@ const CLIENT_TX_LATENCY_V4: u64 = ntp_fpga::top_native32::CLIENT_TX_LATENCY_V4;
 const CLIENT_TX_LATENCY_V6: u64 = ntp_fpga::top_native32::CLIENT_TX_LATENCY_V6;
 include!("support/top_client_cases.rs");
 include!("support/client_recovery_cases.rs");
+type GigaCoreW<C, K> = CoreW<GigaRx, GigaTx, C, K>;
+const SERVER_XLEAVE: bool = false;
 include!("support/native_gigabit_cases.rs");
 
 #[test]

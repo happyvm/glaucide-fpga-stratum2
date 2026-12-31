@@ -11,7 +11,7 @@ cd "$work"
 cat > compare.v <<'EOF'
 module compare(input clk, rst, tx_valid, rx_ready, input [1:0] tx_data);
     // Datapath bits never interact. Two arbitrary independent bits suffice
-    // to prove the data ordering for any width, including 168 and 266.
+    // to prove the data ordering for any width, including 184 and 282.
     wire [1:0] middle, expected, actual;
     wire middle_ready, middle_valid, expected_ready, expected_valid;
     wire actual_ready, actual_valid;

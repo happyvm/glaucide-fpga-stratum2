@@ -1,0 +1,5 @@
+suite,test,result,traces
+mii_tx,frames_of_64_and_1518_bytes,PASS,2
+mii_tx,split_strobe_predicts_only_the_sfd_nibble_and_preserves_the_pins,PASS,2
+tx_words32,completion_type_and_cookie_follow_only_successful_frames,PASS,1
+tx_words32,split_stamps_remove_only_the_synchronizer_delay_across_wrap,PASS,2

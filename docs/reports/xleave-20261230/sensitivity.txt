@@ -1,0 +1,12 @@
+truncated burst detected
+physical FCS detected
+SFD capture detected
+queued cookie detected
+client marker detected
+CDC payload detected
+server index detected
+RX identity detected
+main timestamp detected
+second-way timestamp detected
+selected timestamp detected
+historical T3 detected

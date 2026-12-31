@@ -731,7 +731,7 @@ fn run_core<R: Clock, T: Clock>(
                     (tsfd_o, und_o),
                 ),
             ),
-            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), txf_tx),
+            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), (txf_tx, signal::<Bit, T>().0)),
         ));
         for _ in 0..ticks + ticks % 2 {
             sim.step();
@@ -1204,8 +1204,9 @@ fn ip_arb_alternates_whole_packets() {
     let (p1_tx, p1_rx) = chan::<ntp_fpga::stream32::FrameWord32, txhdl::comp::DefaultClock>();
     let (q_tx, q_rx) = chan::<IpTxReq, txhdl::comp::DefaultClock>();
     let (y_tx, y_rx) = chan::<ntp_fpga::stream32::FrameWord32, txhdl::comp::DefaultClock>();
+    let (control, _grant) = txhdl::comp::signal::<Bit, txhdl::comp::DefaultClock>();
     let mut arb = IpArb4::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx, txhdl::comp::tie(Bit::Zero)), (q_tx, y_tx, control)));
     // Source s, packet k: request len = 3 + k, payload bytes 16 s + i.
     let mut todo = [vec![], vec![]];
     for (s, t) in todo.iter_mut().enumerate() {

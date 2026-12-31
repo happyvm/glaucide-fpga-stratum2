@@ -5,9 +5,9 @@
 module arty_debug_samples (
     input wire clk, rst,
     input wire sample_fire, stat_fire, servo_fire,
-    input wire [364:0] sample_data,
-    input wire [437:0] stat_data,
-    input wire [493:0] servo_data,
+    input wire [379:0] sample_data,
+    input wire [452:0] stat_data,
+    input wire [508:0] servo_data,
     output wire [543:0] snapshot
 );
     reg [159:0] raw;
@@ -19,7 +19,7 @@ module arty_debug_samples (
             filtered <= 0;
             servo <= 0;
         end else begin
-            // Header = {epoch, valid, peer[1:0], sequence[27:0]}.
+            // Keep the UART format. Header = {epoch parity, valid, peer[1:0], sequence[27:0]}.
             // Values are full NTP 32.32. Only offsets are signed.
             if (sample_fire)
                 raw <= {sample_data[364], 1'b1, sample_data[363:362],

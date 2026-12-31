@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Word-wide version; packet grants and control policy are unchanged.
-use super::comp::{mux, Clock, DefaultClock, Reg, Rx, Tx, Unit};
+//! Word-wide Ethernet round robin. Only new ARP grants can be deferred.
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::eth_tx::EthHdr;
 use super::stream32::FrameWord32;
 use txhdl::types::{Bit, U};
@@ -41,13 +41,14 @@ impl
             Rx<FrameWord32>,
             Rx<EthHdr>,
             Rx<FrameWord32>,
+            In<Bit>,
         ),
-        (Tx<EthHdr>, Tx<FrameWord32>),
+        (Tx<EthHdr>, Tx<FrameWord32>, Out<Bit>),
     > for TxArb32
 {
     async fn run(
         &mut self,
-        (h0, p0, h1, p1, h2, p2, h3, p3): (
+        (h0, p0, h1, p1, h2, p2, h3, p3, reserve): (
             Rx<EthHdr>,
             Rx<FrameWord32>,
             Rx<EthHdr>,
@@ -56,8 +57,9 @@ impl
             Rx<FrameWord32>,
             Rx<EthHdr>,
             Rx<FrameWord32>,
+            In<Bit>,
         ),
-        (hdr, payload): (Tx<EthHdr>, Tx<FrameWord32>),
+        (hdr, payload, arp): (Tx<EthHdr>, Tx<FrameWord32>, Out<Bit>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -67,7 +69,7 @@ impl
             let rr = self.rr.get();
 
             // Pending headers.
-            let q0 = Bit::from(h0.peek().is_some());
+            let q0 = Bit::from(h0.peek().is_some()) & !reserve.get();
             let q1 = Bit::from(h1.peek().is_some());
             let q2 = Bit::from(h2.peek().is_some());
             let q3 = Bit::from(h3.peek().is_some());
@@ -138,6 +140,8 @@ impl
             let proom = payload.ready();
             let take_h = is_idle & any & hroom;
             let t0 = take_h & s0;
+            arp.set(t0);
+            check!(!(t0 & reserve.get()), "no new ARP grant during a reservation");
             let t1 = take_h & s1;
             let t2 = take_h & s2;
             let t3 = take_h & s3;

@@ -1,0 +1,6 @@
+suite,count,frames,replies,historical_hits,min_capture_ns,max_capture_ns
+compact,50,580,200,72,22,27
+full,25,290,100,36,30,30
+mixed,8,136,128,64,22,27
+age,20,,,,,
+reset,24,,,,,

@@ -8,7 +8,7 @@ use rx_adapters::Eth as EthRx;
 use ntp_fpga::eth_tx::EthHdr;
 use ntp_fpga::ipv6_rx::Ip6Meta;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp};
 use tx_adapters::Arb as TxArb;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
@@ -463,6 +463,7 @@ fn run_rx_split(
             if !meta_sent {
                 if m_t.ready().to_bool() {
                     m_t.send(EthMeta {
+                        rx_epoch: U::from(0u8),
                         dst: U::<48>::from(f.dst_mac),
                         src: U::<48>::from(f.src_mac),
                         ethertype: U::<16>::from(0x86DDu16),
@@ -1265,7 +1266,7 @@ fn rx_chain(frames: &[Vec<u8>], gap: usize, take: impl Fn(usize) -> bool) -> RxC
     let (i_t, i) = chan::<FrameByte, DefaultClock>();
     let (um_t, um) = chan::<Ip6Meta, DefaultClock>();
     let (u_t, u) = chan::<FrameByte, DefaultClock>();
-    let (st_t, st_r) = chan::<Ts, DefaultClock>();
+    let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (mut d_eth, mut d_rx) = (EthRx::default(), Ipv6Rx::default());
     let mut sim = Running::new(join2(
         crate::cosim::replay_run!(d_eth, (in_r, mac, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
@@ -1292,7 +1293,7 @@ fn rx_chain(frames: &[Vec<u8>], gap: usize, take: impl Fn(usize) -> bool) -> RxC
     for t in 0..(q.len() * 6 + 2000) {
         // One receive stamp per frame, in order (T1.13).
         if next_st < frames.len() && st_t.ready().to_bool() {
-            st_t.send(Ts::from(chain_stamp(next_st)));
+            st_t.send(RxStamp::from(chain_stamp(next_st)));
             next_st += 1;
         }
         if next < q.len() {

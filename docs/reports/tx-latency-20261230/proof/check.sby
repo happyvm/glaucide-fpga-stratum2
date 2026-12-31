@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+expire
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 8
+expire: mode cover
+expire: depth 421
+expire: skip 419
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal -sv checked.sv
+prove: prep -top @UNIT@
+cover: prep -top @UNIT@
+expire: read_verilog -formal -sv expiry.sv
+expire: chformal -cover -remove @UNIT@
+expire: prep -top expiry -flatten
+
+[files]
+checked.sv
+expire: expiry.sv

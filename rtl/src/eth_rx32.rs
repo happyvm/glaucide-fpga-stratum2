@@ -3,7 +3,7 @@
 use super::comp::{chan, join2, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use super::eth_rx::{EthMeta, ET_ARP, ET_IPV4, ET_IPV6};
 use super::prefix32::{PrefixHead32, PrefixStrip32};
-use super::stream::Ts;
+use super::stream::RxStamp;
 use super::stream32::FrameWord32;
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
@@ -23,7 +23,7 @@ impl
             Rx<FrameWord32>,
             In<U<48>>,
             In<U<24>>,
-            Rx<Ts>,
+            Rx<RxStamp>,
         ),
         (
             Tx<EthMeta>,
@@ -42,7 +42,7 @@ impl
             Rx<FrameWord32>,
             In<U<48>>,
             In<U<24>>,
-            Rx<Ts>,
+            Rx<RxStamp>,
         ),
         (am, ap, vm, vp, sm, sp): (
             Tx<EthMeta>,
@@ -80,7 +80,8 @@ impl
                 src,
                 ethertype: et,
                 multicast: dst.bit(40),
-                ts: stamp,
+                ts: stamp.slice::<0, 64>(),
+                rx_epoch: stamp.slice::<64, 16>(),
             };
             if (take & valid & a).to_bool() {
                 am.send(meta);
@@ -136,7 +137,7 @@ pub struct EthRx32 {
 #[lower]
 impl
     Unit<
-        (Rx<FrameWord32>, In<U<48>>, In<U<24>>, Rx<Ts>),
+        (Rx<FrameWord32>, In<U<48>>, In<U<24>>, Rx<RxStamp>),
         (
             Tx<EthMeta>,
             Tx<FrameWord32>,
@@ -149,7 +150,7 @@ impl
 {
     async fn run(
         &mut self,
-        (frames, mac, sn, stamps): (Rx<FrameWord32>, In<U<48>>, In<U<24>>, Rx<Ts>),
+        (frames, mac, sn, stamps): (Rx<FrameWord32>, In<U<48>>, In<U<24>>, Rx<RxStamp>),
         (am, ap, vm, vp, sm, sp): (
             Tx<EthMeta>,
             Tx<FrameWord32>,

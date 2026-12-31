@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native Ethernet prepend, MTU bound, padding and FCS. No byte gearbox.
-use super::comp::{chan, join2, mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::comp::{chan, join2, mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::eth_tx::EthHdr;
 use super::fcs32::FcsAppend32;
 use super::stream32::{word_bytes, word_keep, FrameWord32};
@@ -130,17 +130,17 @@ pub struct EthTx32 {
     pub fcs: FcsAppend32,
 }
 #[lower]
-impl Unit<(Rx<EthHdr>, Rx<FrameWord32>, In<U<48>>), Tx<FrameWord32>> for EthTx32 {
+impl Unit<(Rx<EthHdr>, Rx<FrameWord32>, In<U<48>>, In<Bit>, In<Bit>), (Tx<FrameWord32>, Out<U<16>>, Out<Bit>)> for EthTx32 {
     async fn run(
         &mut self,
-        (hdr, pay, mac): (Rx<EthHdr>, Rx<FrameWord32>, In<U<48>>),
-        out: Tx<FrameWord32>,
+        (hdr, pay, mac, compare_t3, real_time): (Rx<EthHdr>, Rx<FrameWord32>, In<U<48>>, In<Bit>, In<Bit>),
+        (out, body_len, finished): (Tx<FrameWord32>, Out<U<16>>, Out<Bit>),
     ) {
         let (pt, pr) = chan::<FrameWord32, DefaultClock>();
         let (bt, br) = chan::<FrameWord32, DefaultClock>();
         join2(
             self.prefix.run((hdr, pay, mac), pt),
-            join2(self.bound.run(pr, bt), self.fcs.run(br, out)),
+            join2(self.bound.run(pr, bt), self.fcs.run((br, compare_t3, real_time), (out, body_len, finished))),
         )
         .await;
     }

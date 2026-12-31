@@ -1016,7 +1016,7 @@ fn reply_reaches_the_filter_and_spoof_does_not() {
     println!("sample: offset {off_s:.6} s (upstream 5 s ahead, warped time), T4 {t4:#x}");
     assert!((off_s - 5.0).abs() < 0.05, "offset near the upstream's 5 s");
     // Nothing else came out (no reply to a mode-4 packet, no extra request).
-    for f in b.run(100) {
+    if let Some(f) = b.run(100).first() {
         panic!("unexpected frame {:?}", kind(&f.bytes));
     }
 }
@@ -1379,7 +1379,7 @@ fn clocks<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
                     (tsfd_o, und_o),
                 ),
             ),
-            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), txf_tx),
+            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), (txf_tx, signal::<Bit, T>().0)),
         ));
         let mut seen = 0;
         while now() - t0 < max_ticks {
@@ -1617,8 +1617,9 @@ fn udp_arb_alternates_whole_packets() {
     let (p1_tx, p1_rx) = chan::<ntp_fpga::stream32::FrameWord32, DefaultClock>();
     let (q_tx, q_rx) = chan::<UdpTxReq, DefaultClock>();
     let (y_tx, y_rx) = chan::<ntp_fpga::stream32::FrameWord32, DefaultClock>();
+    let (poll, _budget) = txhdl::comp::signal::<U<8>, txhdl::comp::DefaultClock>();
     let mut arb = UdpArb4::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx), (q_tx, y_tx)));
+    let mut sim = Running::new(crate::cosim::replay_run!(arb, (r0_rx, p0_rx, r1_rx, p1_rx, txhdl::comp::tie(Bit::Zero)), (q_tx, y_tx, poll)));
     // Source s, packet k: sport = s, len = 3 + k, payload bytes 16 s + i.
     let todo: Vec<Vec<(UdpTxReq, Vec<u8>)>> = (0..2u16)
         .map(|s| {

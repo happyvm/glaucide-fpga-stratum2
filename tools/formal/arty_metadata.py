@@ -45,23 +45,23 @@ def domains(rtl):
 def packets():
     for name, dst, et in [("arpm", "eth4_dst", "0806"), ("v4m", "eth4_dst", "0800"),
                           ("v6m", "eth6_dst", "86dd")]:
-        yield name, f"{dst}, x[111:64], 16'h{et}, multicast, x[63:0]"
+        yield name, f"{dst}, x[111:64], 16'h{et}, multicast, x[63:0], x[544:529]"
     for name, et in [("h0", "0806"), ("h1", "0800"), ("h2", "86dd")]:
         yield name, f"x[47:0], 16'h{et}"
-    yield "i4m", "x[175:144], v4[31:0], 8'd1, x[143:128], x[127:80], x[79:72], x[63:0]"
-    yield "u4m", "96'b0, x[400:369], v4, 8'd17, x[264:193], 1'b0, x[63:0], 71'b0"
+    yield "i4m", "x[175:144], v4[31:0], 8'd1, x[143:128], x[127:80], x[79:72], x[63:0], x[544:529]"
+    yield "u4m", "96'b0, x[400:369], v4, 8'd17, x[264:193], 1'b0, x[63:0], x[544:529], 71'b0"
     # Keep IP lengths and quotes unrestricted before the UDP length check.
-    yield "i6m", "x[400:273], icmp_dst, 8'd58, x[136:65], multicast, x[63:0]"
-    yield "u6m", "x[528:401], v6, 8'd17, x[264:193], 1'b0, x[191:57]"
-    yield "open6m", "1'b1, x[415:288], v6, 32'b0, x[127:0]"
+    yield "i6m", "x[400:273], icmp_dst, 8'd58, x[136:65], multicast, x[63:0], x[544:529]"
+    yield "u6m", "x[528:401], v6, 8'd17, x[264:193], 1'b0, x[191:128], x[544:529], x[127:57]"
+    yield "open6m", "1'b1, x[415:288], v6, 32'b0, x[127:0], x[544:529]"
     # UDP RX, then NTP server/client routing and merge. All 11-bit lengths
     # are included, even ones that cannot pass the MTU check.
     for family, prefix in [("4", "1'b0, 96'b0, x[319:288], v4"),
                            ("6", "1'b1, x[415:288], v6")]:
         for route in ["n", "s", "c"]:
             dport = "16'd123" if route == "s" else "x[143:128]"
-            yield route + family + "m", f"{prefix}, x[159:144], {dport}, 5'b0, x[122:0]"
-    yield "cm", "family, x[415:288], local_ip, x[159:128], 5'b0, x[122:0]"
+            yield route + family + "m", f"{prefix}, x[159:144], {dport}, 5'b0, x[122:0], x[544:529]"
+    yield "cm", "family, x[415:288], local_ip, x[159:128], 5'b0, x[122:0], x[544:529]"
     yield "rm", "family, x[351:224], local_ip, x[95:48], 16'd123, x[31:16], length"
     yield "ie4r", "x[95:16], 8'd1, x[15:0]"
     yield "ut4r", "x[95:16], 8'd17, udp_length"
@@ -82,7 +82,7 @@ def harness(rtl):
     expected = dict(packets())
     if sorted(row[0] for row in blocks) != sorted(expected):
         raise ValueError("unexpected set of compact channels")
-    yield """module check(input [528:0] x, input use_ll, multicast, family,
+    yield """module check(input [544:0] x, input use_ll, multicast, family,
              signed_pkt, nd, udp, valid, output ok);"""
     yield from domains(rtl)
     checks = []

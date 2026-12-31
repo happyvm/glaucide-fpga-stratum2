@@ -2,7 +2,7 @@
 // Table-driven tests of the Ethernet filter and classifier (T1.5).
 use crate::cosim::Running;
 use ntp_fpga::eth_rx::EthMeta;
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp};
 use txhdl::comp::{chan, signal, DefaultClock, Unit};
 use txhdl::types::U;
 
@@ -87,7 +87,7 @@ fn run(
     let (v4p_t, v4p) = chan::<FrameByte, DefaultClock>();
     let (v6m_t, v6m) = chan::<EthMeta, DefaultClock>();
     let (v6p_t, v6p) = chan::<FrameByte, DefaultClock>();
-    let (st_tx, st_rx) = chan::<Ts, DefaultClock>();
+    let (st_tx, st_rx) = chan::<RxStamp, DefaultClock>();
     mac_o.set(U::<48>::from(MAC));
     sn_o.set(U::<24>::from(SN));
     let mut dut = EthRx::default();
@@ -110,7 +110,7 @@ fn run(
     for t in 0..total {
         // One stamp per input frame, in order, delivered ahead of its frame.
         if next_st < frames.len() && st_tx.ready().to_bool() {
-            st_tx.send(Ts::from(stamp(next_st)));
+            st_tx.send(RxStamp::from(stamp(next_st)));
             next_st += 1;
         }
         if next < q.len() {

@@ -1,0 +1,5 @@
+CANDIDATE (aging required)
+arp SHA256 e2c52b4bcad7715bc7c776fb29e2b4ed19becec5d9b1fe707498d8f299f8f9ff
+arp init, ports, transition PASS. Local witnesses flush, overwrite, expire, hold, renew, learn, stall, idle, resolve
+nbr SHA256 1ff5426c87afa8ae1993403e3579453ffa1de89db9c08ce50a13e2359273c460
+nbr init, ports, transition PASS. Local witnesses flush, overwrite, expire, hold, renew, learn, stall, idle

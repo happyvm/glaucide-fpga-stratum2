@@ -1,0 +1,131 @@
+span,change,source,unit,kind,message,tokens
+73712ac..local,+,rtl/src/arp32.rs:532,ArpWord32With,check,the network clock divider stays below its one-second period,Bit :: from ( age_div < T :: AGE_CYCLES )
+73712ac..local,+,rtl/src/arp32.rs:536,ArpWord32With,check,neighbor age saturates instead of wrapping,Bit :: from ( self . age0 . get ( ) < = 128u8 ) & Bit :: from ( self . age1 . get ( ) < = 128u8 ) & Bit :: from ( self . age2 . get ( ) < = 128u8 ) & Bit :: from ( self . age3 . get ( ) < = 128u8 )
+73712ac..local,+,rtl/src/client_sync.rs:63,LeapApply,check,a leap command must reach the servo,! due | leaps . ready ( )
+73712ac..local,-,rtl/src/clock_filter.rs:950,ClockFilter,check,"a result is computed only with a usable stage, once per event",! ( jit | s_acc ) | ( ! Bit :: from ( mcnt == 0 ) & ! m_acc )
+73712ac..local,-,rtl/src/clock_filter.rs:954,ClockFilter,check,"an accepted t4 is strictly newer than the previous one (era-modular, RFC 5905 A.5.2)",! ( jit | s_acc ) | ! self . m_hv . get ( ) | ( ! Bit :: from ( t40 == self . m_tl . get ( ) ) & Bit :: from ( ( t40 - self . m_tl . get ( ) ) < sign64 ) )
+73712ac..local,-,rtl/src/clock_filter.rs:959,ClockFilter,check,one usable stage: the jitter stored is 0,! ( s_acc & Bit :: from ( mcnt == 1 ) ) | Bit :: from ( q == 0 )
+73712ac..local,-,rtl/src/clock_filter.rs:965,ClockFilter,check,the filter dispersion stored is below MAXDISP,! s_acc | Bit :: from ( dsum < maxd )
+73712ac..local,-,rtl/src/clock_filter.rs:1025,ClockFilter,check,only a sample or the first event after reset can change peer metadata,! q_v | self . q_tks . get ( ) | ( Bit :: from ( self . p_tnow . read ( wp ) == self . q_tnow . get ( ) ) & Bit :: from ( self . p_meta . read ( wp ) == self . q_meta . get ( ) ) )
+73712ac..local,+,rtl/src/clock_filter.rs:781,ClockFilter,check,presence predicted after ageing agrees with the emitted statistic,! s_out | ! ( Bit :: from ( ( present & cp_bit ) != 0u8 ) ^ valid )
+73712ac..local,+,rtl/src/clock_filter.rs:785,ClockFilter,check,the dependency mask is stable before the statistic leaves the filter,! s_out | Bit :: from ( pending == next_pending )
+73712ac..local,+,rtl/src/clock_filter.rs:860,ClockFilter,check,an exhausted generation cannot yield a usable history,! send_o | ! epoch . bit ( 15 ) | ( ! valid & Bit :: from ( reach == 0 ) )
+73712ac..local,+,rtl/src/clock_filter.rs:1026,ClockFilter,check,"a result is computed only with a usable stage, once per event",! ( jit | finish ) | ( ! Bit :: from ( mcnt == 0 ) & ! m_acc )
+73712ac..local,+,rtl/src/clock_filter.rs:1030,ClockFilter,check,"a refresh keeps the accepted timestamp, offset and delay",! ( ( jit | finish | s_out ) & refresh ) | ( retained & ! m_acc )
+73712ac..local,+,rtl/src/clock_filter.rs:1034,ClockFilter,check,"an accepted t4 is strictly newer than the previous one (era-modular, RFC 5905 A.5.2)",! s_acc | ! self . m_hv . get ( ) | ( ! Bit :: from ( t40 == self . m_tl . get ( ) ) & Bit :: from ( ( t40 - self . m_tl . get ( ) ) < sign64 ) )
+73712ac..local,+,rtl/src/clock_filter.rs:1039,ClockFilter,check,one usable stage: the jitter stored is 0,! ( finish & Bit :: from ( mcnt == 1 ) ) | Bit :: from ( q == 0 )
+73712ac..local,+,rtl/src/clock_filter.rs:1045,ClockFilter,check,the filter dispersion stored is below MAXDISP,! finish | Bit :: from ( dsum < maxd )
+73712ac..local,+,rtl/src/clock_filter.rs:1106,ClockFilter,check,"peer metadata changes only on a sample, first event or withdrawal",! q_v | self . q_tks . get ( ) | ( Bit :: from ( self . p_tnow . read ( wp ) == self . q_tnow . get ( ) ) & Bit :: from ( self . p_meta . read ( wp ) == self . q_meta . get ( ) ) )
+73712ac..local,+,rtl/src/clock_filter.rs:1107,ClockFilter,check,withdrawal clears all stages and invalidates the stored result at intake,! ( e_m & loss . demobilize ) | ( Bit :: from ( rc_n == 0u8 ) & reset_peer )
+73712ac..local,+,rtl/src/clock_filter.rs:1129,ClockFilter,cover,an association with a retained estimate is withdrawn,demobilize & self . p_hv . read ( ep ) . bit ( 0 )
+73712ac..local,+,rtl/src/clock_filter.rs:1136,ClockFilter,cover,retained sample with nonzero window jitter,send_o & refresh & Bit :: from ( q != 0 )
+b9d9c52..73712ac,-,rtl/src/clock_filter.rs:839,ClockFilter,check,"without an accepted update the stored result is unchanged, all fields together",! ( run & ! m_acc ) | ( ! ( hv ^ self . m_hv . get ( ) ) & Bit :: from ( tlast == self . m_tl . get ( ) ) & Bit :: from ( self . p_roff . read ( cp ) == self . m_ro . get ( ) ) & Bit :: from ( self . p_rdly . read ( cp ) == self . m_rd . get ( ) ) & Bit :: from ( self . p_rdsp . read ( cp ) == self . m_rs . get ( ) ) & Bit :: from ( self . p_rjit . read ( cp ) == self . m_rj . get ( ) ) )
+b9d9c52..73712ac,-,rtl/src/clock_filter.rs:850,ClockFilter,check,"an accepted update stores the rank 0 stage, the dispersion sum and the jitter","! m_acc | ( Bit :: from ( self . p_roff . read ( cp ) == off0 ) & Bit :: from ( self . p_rdly . read ( cp ) == dly0 ) & Bit :: from ( tlast == t40 ) & Bit :: from ( self . p_rdsp . read ( cp ) == dsum ) & Bit :: from ( self . p_rjit . read ( cp ) == q . slice :: < 0 , 64 > ( ) ) )"
+b9d9c52..73712ac,-,rtl/src/clock_filter.rs:987,ClockFilter,check,PeerStat after an accepted update: dispersion below MAXDISP,! ( send_o & m_acc ) | Bit :: from ( self . p_rdsp . read ( cp ) < maxd )
+b9d9c52..73712ac,-,rtl/src/clock_filter.rs:1044,ClockFilter,check,the result of a peer changes only when an update of that peer is accepted,! q_v | self . q_acc . get ( ) | ( ( ! ( self . p_hv . read ( wp ) . bit ( 0 ) ^ self . q_hv . get ( ) ) | ( self . q_tks . get ( ) & ! self . p_hv . read ( wp ) . bit ( 0 ) ) ) & Bit :: from ( self . p_tlast . read ( wp ) == self . q_tlast . get ( ) ) & Bit :: from ( self . p_roff . read ( wp ) == self . q_roff . get ( ) ) & Bit :: from ( self . p_rdly . read ( wp ) == self . q_rdly . get ( ) ) & Bit :: from ( self . p_rdsp . read ( wp ) == self . q_rdsp . get ( ) ) & Bit :: from ( self . p_rjit . read ( wp ) == self . q_rjit . get ( ) ) )
+b9d9c52..73712ac,+,rtl/src/clock_filter.rs:666,ClockFilter,check,the dispersion rank sum fits in 36 bits,! ( s_pick | rank_empty ) | ! dsum_wide . bit ( 36 )
+b9d9c52..73712ac,+,rtl/src/clock_filter.rs:821,ClockFilter,check,"without an accepted update the stored result is unchanged, all fields together",! ( run & ! m_acc ) | ( ! ( hv ^ self . m_hv . get ( ) ) & Bit :: from ( tlast == self . m_tl . get ( ) ) & Bit :: from ( self . p_roff . read ( cp ) == self . m_ro . get ( ) ) & Bit :: from ( self . p_rdly . read ( cp ) == self . m_rd . get ( ) ) & Bit :: from ( self . p_rdsp . read ( cp ) . zext :: < 64 > ( ) == self . m_rs . get ( ) ) & Bit :: from ( self . p_rjit . read ( cp ) == self . m_rj . get ( ) ) )
+b9d9c52..73712ac,+,rtl/src/clock_filter.rs:832,ClockFilter,check,"an accepted update stores the rank 0 stage, the dispersion sum and the jitter","! m_acc | ( Bit :: from ( self . p_roff . read ( cp ) == off0 ) & Bit :: from ( self . p_rdly . read ( cp ) == dly0 ) & Bit :: from ( tlast == t40 ) & Bit :: from ( self . p_rdsp . read ( cp ) . zext :: < 64 > ( ) == dsum ) & Bit :: from ( self . p_rjit . read ( cp ) == q . slice :: < 0 , 64 > ( ) ) )"
+b9d9c52..73712ac,+,rtl/src/clock_filter.rs:969,ClockFilter,check,PeerStat after an accepted update: dispersion below MAXDISP,! ( send_o & m_acc ) | Bit :: from ( self . p_rdsp . read ( cp ) . zext :: < 64 > ( ) < maxd )
+b9d9c52..73712ac,+,rtl/src/clock_filter.rs:1026,ClockFilter,check,the result of a peer changes only when an update of that peer is accepted,! q_v | self . q_acc . get ( ) | ( ( ! ( self . p_hv . read ( wp ) . bit ( 0 ) ^ self . q_hv . get ( ) ) | ( self . q_tks . get ( ) & ! self . p_hv . read ( wp ) . bit ( 0 ) ) ) & Bit :: from ( self . p_tlast . read ( wp ) == self . q_tlast . get ( ) ) & Bit :: from ( self . p_roff . read ( wp ) == self . q_roff . get ( ) ) & Bit :: from ( self . p_rdly . read ( wp ) == self . q_rdly . get ( ) ) & Bit :: from ( self . p_rdsp . read ( wp ) . zext :: < 64 > ( ) == self . q_rdsp . get ( ) ) & Bit :: from ( self . p_rjit . read ( wp ) == self . q_rjit . get ( ) ) )
+73712ac..local,+,rtl/src/ip_arb32.rs:94,IpArb432,check,no new control grant during a reservation,! ( t0 & reserve . get ( ) )
+73712ac..local,+,rtl/src/ip_arb32.rs:209,IpArb632,check,no new control grant during a reservation,! ( t0 & reserve . get ( ) )
+73712ac..local,-,rtl/src/mii_tx.rs:264,MiiTxG,check,802.3 3.2: tx_en high throughout a frame,en . to_bool ( )
+73712ac..local,-,rtl/src/mii_tx.rs:266,MiiTxG,check,802.3 3.2: tx_en low outside a frame,! en . to_bool ( )
+73712ac..local,-,rtl/src/mii_tx.rs:280,MiiTxG,check,sfd is high exactly while the SFD 0xD nibble is sent,sfdv == pre_lo
+73712ac..local,+,rtl/src/mii_tx.rs:282,MiiTxG,check,a suppressed frame is silent on both pins,! en & Bit :: from ( txdv == 0u8 )
+73712ac..local,+,rtl/src/mii_tx.rs:285,MiiTxG,check,802.3 3.2: tx_en high throughout a live frame,en . to_bool ( )
+73712ac..local,+,rtl/src/mii_tx.rs:287,MiiTxG,check,802.3 3.2: tx_en low outside a live frame,! en . to_bool ( )
+73712ac..local,+,rtl/src/mii_tx.rs:301,MiiTxG,check,internal sfd is high exactly in the slot for the 0xD nibble,sfdv == pre_lo
+73712ac..local,-,rtl/src/native_transport32.rs:95,RxEgress32,check,the stamp is time >> 32 minus the documented bias,! lvalid | ( self . latest . get ( ) + RX_STAMP_BIAS == self . m_raw . get ( ) )
+73712ac..local,+,rtl/src/native_transport32.rs:95,RxEgress32,check,the stamp is time >> 32 minus the documented bias,"! lvalid | ( self . latest . get ( ) . slice :: < 0 , 64 > ( ) + RX_STAMP_BIAS == self . m_raw . get ( ) )"
+73712ac..local,-,rtl/src/nbr_cache.rs:136,NbrCache,check,"no duplicate address in the cache (0,1)",! ( v0 & v1 ) | ! Bit :: from ( ip0 == ip1 )
+73712ac..local,-,rtl/src/nbr_cache.rs:140,NbrCache,check,"no duplicate address in the cache (0,2)",! ( v0 & v2 ) | ! Bit :: from ( ip0 == ip2 )
+73712ac..local,-,rtl/src/nbr_cache.rs:144,NbrCache,check,"no duplicate address in the cache (0,3)",! ( v0 & v3 ) | ! Bit :: from ( ip0 == ip3 )
+73712ac..local,-,rtl/src/nbr_cache.rs:148,NbrCache,check,"no duplicate address in the cache (1,2)",! ( v1 & v2 ) | ! Bit :: from ( ip1 == ip2 )
+73712ac..local,-,rtl/src/nbr_cache.rs:152,NbrCache,check,"no duplicate address in the cache (1,3)",! ( v1 & v3 ) | ! Bit :: from ( ip1 == ip3 )
+73712ac..local,-,rtl/src/nbr_cache.rs:156,NbrCache,check,"no duplicate address in the cache (2,3)",! ( v2 & v3 ) | ! Bit :: from ( ip2 == ip3 )
+73712ac..local,-,rtl/src/nbr_cache.rs:160,NbrCache,check,entry 0 holds the learned MAC,! ( m_have & v0 & Bit :: from ( ip0 == m_lip ) ) | Bit :: from ( mac0 == m_lmac )
+73712ac..local,-,rtl/src/nbr_cache.rs:164,NbrCache,check,entry 1 holds the learned MAC,! ( m_have & v1 & Bit :: from ( ip1 == m_lip ) ) | Bit :: from ( mac1 == m_lmac )
+73712ac..local,-,rtl/src/nbr_cache.rs:168,NbrCache,check,entry 2 holds the learned MAC,! ( m_have & v2 & Bit :: from ( ip2 == m_lip ) ) | Bit :: from ( mac2 == m_lmac )
+73712ac..local,-,rtl/src/nbr_cache.rs:172,NbrCache,check,entry 3 holds the learned MAC,! ( m_have & v3 & Bit :: from ( ip3 == m_lip ) ) | Bit :: from ( mac3 == m_lmac )
+73712ac..local,-,rtl/src/nbr_cache.rs:176,NbrCache,check,a hit returns the MAC that was learned,! ( lk_take & m_have & Bit :: from ( lip == m_lip ) ) | ( ! lfound | Bit :: from ( lmac == m_lmac ) )
+73712ac..local,-,rtl/src/nbr_cache.rs:181,NbrCache,check,a miss returns mac 0,! ( lk_take & ! lfound ) | Bit :: from ( lmac == 0u8 )
+73712ac..local,-,rtl/src/nbr_cache.rs:185,NbrCache,check,an empty cache never hits,! ( lk_take & ! ( v0 | v1 | v2 | v3 ) ) | ! lfound
+73712ac..local,-,rtl/src/nbr_cache.rs:189,NbrCache,check,"after a flush every entry is invalid, even with a learn in the same cycle",! self . m_fl . get ( ) | ! ( v0 | v1 | v2 | v3 )
+73712ac..local,-,rtl/src/nbr_cache.rs:193,NbrCache,check,after a flush the pointer is cleared,! self . m_fl . get ( ) | Bit :: from ( rr == 0u8 )
+73712ac..local,-,rtl/src/nbr_cache.rs:197,NbrCache,cover,a lookup hits,lk_take & lfound
+73712ac..local,-,rtl/src/nbr_cache.rs:198,NbrCache,cover,a lookup misses,lk_take & ! lfound
+73712ac..local,-,rtl/src/nbr_cache.rs:199,NbrCache,cover,an address is updated in place,ln & any_hit
+73712ac..local,-,rtl/src/nbr_cache.rs:200,NbrCache,cover,a learn is lost to a flush,ln & ! any_hit & fl
+73712ac..local,-,rtl/src/nbr_cache.rs:201,NbrCache,cover,the fifth address evicts the first,ln & ! any_hit & Bit :: from ( rr == 3u8 ) & v0 & v1 & v2 & v3
+73712ac..local,+,rtl/src/nbr_cache.rs:155,NbrCacheWith,check,"no duplicate address in the cache (0,1)",! ( v0 & v1 ) | ! Bit :: from ( ip0 == ip1 )
+73712ac..local,+,rtl/src/nbr_cache.rs:159,NbrCacheWith,check,"no duplicate address in the cache (0,2)",! ( v0 & v2 ) | ! Bit :: from ( ip0 == ip2 )
+73712ac..local,+,rtl/src/nbr_cache.rs:163,NbrCacheWith,check,"no duplicate address in the cache (0,3)",! ( v0 & v3 ) | ! Bit :: from ( ip0 == ip3 )
+73712ac..local,+,rtl/src/nbr_cache.rs:167,NbrCacheWith,check,"no duplicate address in the cache (1,2)",! ( v1 & v2 ) | ! Bit :: from ( ip1 == ip2 )
+73712ac..local,+,rtl/src/nbr_cache.rs:171,NbrCacheWith,check,"no duplicate address in the cache (1,3)",! ( v1 & v3 ) | ! Bit :: from ( ip1 == ip3 )
+73712ac..local,+,rtl/src/nbr_cache.rs:175,NbrCacheWith,check,"no duplicate address in the cache (2,3)",! ( v2 & v3 ) | ! Bit :: from ( ip2 == ip3 )
+73712ac..local,+,rtl/src/nbr_cache.rs:179,NbrCacheWith,check,entry 0 holds the learned MAC,! ( m_have & v0 & Bit :: from ( ip0 == m_lip ) ) | Bit :: from ( mac0 == m_lmac )
+73712ac..local,+,rtl/src/nbr_cache.rs:183,NbrCacheWith,check,entry 1 holds the learned MAC,! ( m_have & v1 & Bit :: from ( ip1 == m_lip ) ) | Bit :: from ( mac1 == m_lmac )
+73712ac..local,+,rtl/src/nbr_cache.rs:187,NbrCacheWith,check,entry 2 holds the learned MAC,! ( m_have & v2 & Bit :: from ( ip2 == m_lip ) ) | Bit :: from ( mac2 == m_lmac )
+73712ac..local,+,rtl/src/nbr_cache.rs:191,NbrCacheWith,check,entry 3 holds the learned MAC,! ( m_have & v3 & Bit :: from ( ip3 == m_lip ) ) | Bit :: from ( mac3 == m_lmac )
+73712ac..local,+,rtl/src/nbr_cache.rs:195,NbrCacheWith,check,a hit returns the MAC that was learned,! ( lk_take & m_have & Bit :: from ( lip == m_lip ) ) | ( ! lfound | Bit :: from ( lmac == m_lmac ) )
+73712ac..local,+,rtl/src/nbr_cache.rs:200,NbrCacheWith,check,a miss returns mac 0,! ( lk_take & ! lfound ) | Bit :: from ( lmac == 0u8 )
+73712ac..local,+,rtl/src/nbr_cache.rs:204,NbrCacheWith,check,an empty cache never hits,! ( lk_take & ! ( v0 | v1 | v2 | v3 ) ) | ! lfound
+73712ac..local,+,rtl/src/nbr_cache.rs:208,NbrCacheWith,check,"after a flush every entry is invalid, even with a learn in the same cycle",! self . m_fl . get ( ) | ! ( v0 | v1 | v2 | v3 )
+73712ac..local,+,rtl/src/nbr_cache.rs:212,NbrCacheWith,check,after a flush the pointer is cleared,! self . m_fl . get ( ) | Bit :: from ( rr == 0u8 )
+73712ac..local,+,rtl/src/nbr_cache.rs:216,NbrCacheWith,check,the network clock divider stays below its one-second period,Bit :: from ( age_div < T :: AGE_CYCLES )
+73712ac..local,+,rtl/src/nbr_cache.rs:220,NbrCacheWith,check,neighbor age saturates instead of wrapping,Bit :: from ( self . age0 . get ( ) < = 128u8 ) & Bit :: from ( self . age1 . get ( ) < = 128u8 ) & Bit :: from ( self . age2 . get ( ) < = 128u8 ) & Bit :: from ( self . age3 . get ( ) < = 128u8 )
+73712ac..local,+,rtl/src/nbr_cache.rs:225,NbrCacheWith,cover,a lookup hits,lk_take & lfound
+73712ac..local,+,rtl/src/nbr_cache.rs:226,NbrCacheWith,cover,a lookup misses,lk_take & ! lfound
+73712ac..local,+,rtl/src/nbr_cache.rs:227,NbrCacheWith,cover,an address is updated in place,ln & any_hit
+73712ac..local,+,rtl/src/nbr_cache.rs:228,NbrCacheWith,cover,a learn is lost to a flush,ln & ! any_hit & fl
+73712ac..local,+,rtl/src/nbr_cache.rs:229,NbrCacheWith,cover,the fifth address evicts the first,ln & ! any_hit & Bit :: from ( rr == 3u8 ) & v0 & v1 & v2 & v3
+73712ac..local,+,rtl/src/ntp_client32.rs:1351,NtpClient32Of,check,T1 and T4 must belong to the current usable clock generation,"! send_s | ! tagged | ( ! now . bit ( 15 ) & Bit :: from ( request_epoch == now . slice :: < 0 , 16 > ( ) ) & Bit :: from ( self . rx_epoch . get ( ) == now . slice :: < 0 , 16 > ( ) ) )"
+73712ac..local,+,rtl/src/ntp_client32.rs:1381,NtpClient32Of,check,a kiss without a protocol action leaves the poll open,! ( is_chk & ignored_kod ) | ! ( w_auth | wait_tx )
+73712ac..local,+,rtl/src/ntp_client32.rs:1383,NtpClient32Of,check,retire only slots matching the rejecting server,! w_deny | Bit :: from ( ( self . server_slots . get ( ) & slot_bit ) != 0u8 )
+73712ac..local,+,rtl/src/ntp_client32.rs:1385,NtpClient32Of,check,each accepted retirement advances to a distinct slot,! more_deny | Bit :: from ( next_denied != cs )
+73712ac..local,+,rtl/src/ntp_client32.rs:1387,NtpClient32Of,check,a group under RATE cannot resolve or send before its shared interval,! ( ( send_l4 | send_l6 | send_q4 | send_q6 ) & Bit :: from ( group != 0u8 ) ) | ( Bit :: from ( group_elapsed > = ticks ) & Bit :: from ( ( pending & group ) == 0u8 ) )
+73712ac..local,+,rtl/src/ntp_client32.rs:1390,NtpClient32Of,check,a RATE targets the matching server,! w_rate | Bit :: from ( ( rate_targets & slot_bit ) != 0u8 )
+73712ac..local,+,rtl/src/ntp_client32.rs:1392,NtpClient32Of,cover,one RATE paces multiple associations,w_rate & Bit :: from ( remaining != 0u8 )
+73712ac..local,+,rtl/src/ntp_client32.rs:1393,NtpClient32Of,cover,one server denies multiple associations,more_deny
+73712ac..local,+,rtl/src/ntp_reply_route32.rs:116,NtpReplyRoute32,check,only an admitted frame ends,! tracked | ! finished . get ( ) | ! empty
+73712ac..local,+,rtl/src/ntp_reply_route32.rs:117,NtpReplyRoute32,check,admission counter does not wrap,! tracked | ! outstanding . bit ( 7 )
+73712ac..local,+,rtl/src/ntp_reply_route32.rs:118,NtpReplyRoute32,check,no earlier work at reply admission,! tracked | ! take | ( empty & ! other )
+73712ac..local,+,rtl/src/ntp_reply_route32.rs:119,NtpReplyRoute32,cover,a reply follows the last competing FCS,tracked & draining & take
+73712ac..local,+,rtl/src/ntp_reply_route32.rs:120,NtpReplyRoute32,cover,an ending frame and a new grant coincide,tracked & other & finished . get ( )
+73712ac..local,-,rtl/src/ntp_server32.rs:818,NtpServer32Of,check,KoD receive timestamp echoes the request transmit timestamp,! done | ! go_k | Bit :: from ( n_rc == org_now )
+73712ac..local,+,rtl/src/ntp_server32.rs:855,NtpServer32Of,check,KoD origin echoes the request transmit timestamp,! done | ! go_k | Bit :: from ( origin == org_now )
+73712ac..local,+,rtl/src/ntp_server32.rs:856,NtpServer32Of,check,interleaved-capable server emits distinct nonzero receive and transmit timestamps,! ( xl_on & send_o & at40 ) | ( Bit :: from ( self . m_rc . get ( ) != t3 ) & Bit :: from ( self . m_rc . get ( ) != 0u64 ) & Bit :: from ( t3 != 0u64 ) )
+73712ac..local,+,rtl/src/ntp_server32.rs:865,NtpServer32Of,check,stale RX timestamps cannot open an output packet,! send_m | ! stale
+73712ac..local,+,rtl/src/ntp_server32.rs:866,NtpServer32Of,check,the month-end guard inhibits admission and completion,! tx_guard | ( ! go & ! send_m & ( ! send_o | ! o_last | abort ) )
+73712ac..local,+,rtl/src/ntp_server32.rs:868,NtpServer32Of,check,disciplined xleave hits require a live synchronized decision,! consume | ( clock_ok & ! stale & ! alarm ) | Bit :: from ( Self :: FREE_RUNNING )
+73712ac..local,+,rtl/src/ntp_server32.rs:870,NtpServer32Of,check,only a complete coherent reply may seed the xleave cache,! save_ctx | ( clock_ok & ! stale & ! abort & ! kod & send_o & o_last )
+73712ac..local,+,rtl/src/ntp_server32.rs:872,NtpServer32Of,cover,a step cancels pending metadata,cancel_m
+73712ac..local,+,rtl/src/ntp_server32.rs:873,NtpServer32Of,cover,a mid-reply step rolls back the frame,send_o & abort
+73712ac..local,+,rtl/src/selection.rs:1072,Selection,check,an exhausted generation cannot yield a usable peer or selection,! self . epoch . get ( ) . bit ( 15 ) | ! ( okp0 | okp1 | okp2 | okp3 | ok )
+73712ac..local,-,rtl/src/servo.rs:743,ServoOf,check,anti-windup: the integrator never moves against the offset,"! Bit :: from ( m_ph == FIN ) | mux ( self . m_sg . get ( ) , sle32 ( freq , self . m_freq . get ( ) ) , sle32 ( self . m_freq . get ( ) , freq ) )"
+73712ac..local,-,rtl/src/servo.rs:752,ServoOf,check,anti-windup: the integrator moves at most to MAXTRIM - slew,"! Bit :: from ( m_ph == FIN ) | Bit :: from ( freq == self . m_freq . get ( ) ) | mux ( self . m_sg . get ( ) , sle32 ( self . m_sm . get ( ) - U :: < 32 > :: from ( MAXTRIM ) , freq ) , sle32 ( freq , U :: < 32 > :: from ( MAXTRIM ) - self . m_sm . get ( ) ) )"
+73712ac..local,-,rtl/src/servo.rs:762,ServoOf,check,the integrator changes only at the end of a processed update,Bit :: from ( m_ph == FIN ) | Bit :: from ( freq == self . m_freq . get ( ) )
+73712ac..local,+,rtl/src/servo.rs:774,ServoOf,check,anti-windup: the integrator never moves against the offset,"! wrote_freq | mux ( self . m_sg . get ( ) , sle32 ( freq , self . m_freq . get ( ) ) , sle32 ( self . m_freq . get ( ) , freq ) )"
+73712ac..local,+,rtl/src/servo.rs:783,ServoOf,check,anti-windup: the integrator moves at most to MAXTRIM - slew,"! wrote_freq | Bit :: from ( freq == self . m_freq . get ( ) ) | mux ( self . m_sg . get ( ) , sle32 ( self . m_sm . get ( ) - U :: < 32 > :: from ( MAXTRIM ) , freq ) , sle32 ( freq , U :: < 32 > :: from ( MAXTRIM ) - self . m_sm . get ( ) ) )"
+73712ac..local,+,rtl/src/servo.rs:793,ServoOf,check,outside completion the integrator holds or restores the saved frequency,wrote_freq | Bit :: from ( freq == self . m_freq . get ( ) )
+b9d9c52..73712ac,+,rtl/src/split_clock.rs:84,EventCross,check,event head remains valid until acknowledgement,! pending | Bit :: from ( inp . peek ( ) . is_some ( ) )
+73712ac..local,-,rtl/src/sync_state.rs:659,SyncStateOf,check,"synced: stratum = stratum of the source + 1, in 2..=15, LI 0",! o_ok | ( Bit :: from ( o_stratum == self . x3_sst . get ( ) + U :: < 8 > :: from ( 1u8 ) ) & Bit :: from ( o_stratum > = 2 ) & Bit :: from ( o_stratum < = 15 ) & Bit :: from ( o_leap != 3 ) )
+73712ac..local,+,rtl/src/sync_state.rs:629,SyncStateOf,check,grace holds a previously usable source after loss of selection,! pending | ( ! ms_v & self . ms_ever . get ( ) & Bit :: from ( ms_st > = 1 ) & Bit :: from ( ms_st < = 14 ) )
+73712ac..local,+,rtl/src/sync_state.rs:633,SyncStateOf,check,a valid or held selection retains its vote,! ( pending | ms_v ) | Bit :: from ( self . leap_vote . get ( ) == self . ms_vote . get ( ) )
+73712ac..local,+,rtl/src/sync_state.rs:650,SyncStateOf,check,each valid stage carries its own leap vote,( ! x1_ok | Bit :: from ( self . p1_vote . get ( ) == self . x1_vote . get ( ) ) ) & ( ! x2_ok | Bit :: from ( self . p2_vote . get ( ) == self . x2_vote . get ( ) ) ) & ( ! x3_ok | Bit :: from ( self . o_vote . get ( ) == self . x3_vote . get ( ) ) )
+73712ac..local,+,rtl/src/sync_state.rs:713,SyncStateOf,check,"synced: stratum = stratum of the source + 1, in 2..=15, LI 0..=2",! o_ok | ( Bit :: from ( o_stratum == self . x3_sst . get ( ) + U :: < 8 > :: from ( 1u8 ) ) & Bit :: from ( o_stratum > = 2 ) & Bit :: from ( o_stratum < = 15 ) & Bit :: from ( o_leap != 3 ) )
+73712ac..local,+,rtl/src/sync_state.rs:727,SyncStateOf,check,synced: LI uses the vote of the same selection as the published reference id,"! o_ok | Bit :: from ( o_leap == mux ( window & warning , expected_vote , U :: < 2 > :: from ( 0u8 ) ) )"
+73712ac..local,+,rtl/src/sync_state.rs:760,SyncStateOf,cover,a withdrawn vote reaches clock control before the new status is published,o_ok & Bit :: from ( o_leap == 2u8 ) & Bit :: from ( clock_li == 0u8 )
+73712ac..local,+,rtl/src/tx_arb32.rs:144,TxArb32,check,no new ARP grant during a reservation,! ( t0 & reserve . get ( ) )
+73712ac..local,+,rtl/src/tx_schedule.rs:82,TxSchedule,check,only residual queueing extends the idle prediction,! busy | Bit :: from ( wait < queued )
+73712ac..local,+,rtl/src/tx_schedule.rs:84,TxSchedule,cover,a signed reply sees a busy MII,busy & signed . get ( )
+73712ac..local,-,rtl/src/tx_words32.rs:627,TxWords32G,cover,a frame is resolved as truncated (underrun),bad
+73712ac..local,+,rtl/src/tx_words32.rs:481,TxWords32G,check,expiry stays within committed cookies,! watch | Bit :: from ( stale < = depth )
+73712ac..local,+,rtl/src/tx_words32.rs:482,TxWords32G,check,only a quarantined or launched NTP response can be cancelled,! watch | ! self . expire . get ( ) | ( ( pending | self . launched . get ( ) ) & reply )
+73712ac..local,+,rtl/src/tx_words32.rs:735,TxWords32G,check,cancelled frames cannot produce successes,! invalid | ! ok
+73712ac..local,+,rtl/src/tx_words32.rs:737,TxWords32G,cover,a stale reply consumes its slot without success,invalid & resolved
+73712ac..local,+,rtl/src/tx_words32.rs:794,TxWords32G,cover,a frame is resolved as truncated (underrun),u & bad
+73712ac..local,+,rtl/src/udp_arb32.rs:59,UdpArb432,check,no new upstream poll during a reservation,! ( t1 & reserve . get ( ) )
+73712ac..local,+,rtl/src/udp_arb32.rs:188,UdpArb632,check,no new upstream poll during a reservation,! ( t1 & reserve . get ( ) )

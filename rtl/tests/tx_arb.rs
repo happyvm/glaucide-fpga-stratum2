@@ -64,8 +64,9 @@ fn run(
     let (p3t, p3) = chan::<FrameWord32, DefaultClock>();
     let (ot, or) = chan::<EthHdr, DefaultClock>();
     let (pt, pr) = chan::<FrameWord32, DefaultClock>();
+    let (arp, _grant) = txhdl::comp::signal::<txhdl::types::Bit, DefaultClock>();
     let mut dut = TxArb::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(dut, (h0, p0, h1, p1, h2, p2, h3, p3), (ot, pt)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (h0, p0, h1, p1, h2, p2, h3, p3, txhdl::comp::tie(txhdl::types::Bit::Zero)), (ot, pt, arp)));
     let hts = [&h0t, &h1t, &h2t, &h3t];
     let pts = [&p0t, &p1t, &p2t, &p3t];
     // Per source: next hdr to send, frame and byte index of the payload.

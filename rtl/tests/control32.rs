@@ -86,6 +86,7 @@ fn arp_replies_with_seven_full_words_and_rejects_truncated_headers() {
             (ht, ot, st)
         ));
         mt.send(EthMeta {
+            rx_epoch: U::from(0u8),
             dst: U::from(0xffffffffffffu64),
             src: U::from(PEER_MAC),
             ethertype: U::from(0x0806u16),
@@ -149,6 +150,7 @@ fn ipv4_echo_all_final_lanes_survive_output_stalls() {
             let mut dut = IcmpEcho32::default();
             let mut sim = Running::new(cosim::replay_run!(dut, (mr, pr), (ht, ot)));
             mt.send(IpMeta {
+                rx_epoch: U::from(0u8),
                 src: U::from(PEER_IP),
                 dst: U::from(LOCAL_IP),
                 proto: U::from(1u8),
@@ -226,6 +228,7 @@ fn ipv6_echo_preserves_an_odd_final_word() {
         (ht, ot, lt)
     ));
     mt.send(Ip6Meta {
+        rx_epoch: U::from(0u8),
         src: U::from(SRC),
         dst: U::from(DST),
         next: U::from(58u8),

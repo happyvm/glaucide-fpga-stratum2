@@ -1,0 +1,69 @@
+id,module,line,before,after,tests,failed,rust,property,matrix,french_polls,profile,close,jitter,first_detection
+B,sync_state,,,,38+32+2+17,,PASS,PASS,PASS,PASS,PASS,PASS,PASS,
+D1,root_distance,34,root_disp >> 17u32,root_disp >> 18u32,2,saturation_edges_preserve_full_precision_results,FAIL,,,,,,,rust
+D2,root_distance,34,disp >> 33u32,disp >> 34u32,2,saturation_edges_preserve_full_precision_results,FAIL,,,,,,,rust
+D3,root_distance,55,phi >> 33u32,phi >> 34u32,2,saturation_edges_preserve_full_precision_results,FAIL,,,,,,,rust
+D4,root_distance,45,jitter >> 33u32,jitter >> 34u32,2,saturation_edges_preserve_full_precision_results,FAIL,,,,,,,rust
+G1,bin/top_gen,216,split_board::<BoardFrance>,split_board::<BoardAconet>,17,,PASS,,,FAIL,FAIL,,,french_polls
+G2,bin/top_gen,230,"std::fs::write(out.join(""arty_top.v""), &v)","std::fs::write(out.join(""arty_top.v""), v.replace(""assign up0_addr = 128'b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001010010010000010111110010001000;"", ""assign up0_addr = 128'b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011000000000000000000001001111011;""))",17,,PASS,,,PASS,FAIL,,,profile
+M01,sync_state,523,day == 30u16,day == 29u16,38,,PASS,FAIL,FAIL,,,,,property
+M02,sync_state,524,day == 59u16,day == 58u16,38,rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day,FAIL,FAIL,FAIL,,,,,rust
+M03,sync_state,525,day == 90u16,day == 89u16,38,,PASS,FAIL,FAIL,,,,,property
+M04,sync_state,526,day == 120u16,day == 119u16,38,,PASS,FAIL,FAIL,,,,,property
+M05,sync_state,527,day == 151u16,day == 150u16,38,,PASS,FAIL,FAIL,,,,,property
+M06,sync_state,528,day == 181u16,day == 180u16,38,,PASS,FAIL,FAIL,,,,,property
+M07,sync_state,529,day == 212u16,day == 211u16,38,,PASS,FAIL,FAIL,,,,,property
+M08,sync_state,530,day == 243u16,day == 242u16,38,,PASS,FAIL,FAIL,,,,,property
+M09,sync_state,531,day == 273u16,day == 272u16,38,,PASS,FAIL,FAIL,,,,,property
+M10,sync_state,532,day == 304u16,day == 303u16,38,,PASS,FAIL,FAIL,,,,,property
+M11,sync_state,533,day == 334u16,day == 333u16,38,,PASS,FAIL,FAIL,,,,,property
+M12,sync_state,534,day == 365u16,day == 364u16,38,,PASS,FAIL,FAIL,,,,,property
+M13,sync_state,535,day == 396u16,day == 395u16,38,,PASS,FAIL,FAIL,,,,,property
+M14,sync_state,536,day == 424u16,day == 423u16,38,,PASS,FAIL,FAIL,,,,,property
+M15,sync_state,537,day == 455u16,day == 454u16,38,,PASS,FAIL,FAIL,,,,,property
+M16,sync_state,538,day == 485u16,day == 484u16,38,,PASS,FAIL,FAIL,,,,,property
+M17,sync_state,539,day == 516u16,day == 515u16,38,,PASS,FAIL,FAIL,,,,,property
+M18,sync_state,540,day == 546u16,day == 545u16,38,,PASS,FAIL,FAIL,,,,,property
+M19,sync_state,541,day == 577u16,day == 576u16,38,,PASS,FAIL,FAIL,,,,,property
+M20,sync_state,542,day == 608u16,day == 607u16,38,,PASS,FAIL,FAIL,,,,,property
+M21,sync_state,543,day == 638u16,day == 637u16,38,,PASS,FAIL,FAIL,,,,,property
+M22,sync_state,544,day == 669u16,day == 668u16,38,,PASS,FAIL,FAIL,,,,,property
+M23,sync_state,545,day == 699u16,day == 698u16,38,,PASS,FAIL,FAIL,,,,,property
+M24,sync_state,546,day == 730u16,day == 729u16,38,,PASS,FAIL,FAIL,,,,,property
+M25,sync_state,547,day == 761u16,day == 760u16,38,,PASS,FAIL,FAIL,,,,,property
+M26,sync_state,548,day == 789u16,day == 788u16,38,,PASS,FAIL,FAIL,,,,,property
+M27,sync_state,549,day == 820u16,day == 819u16,38,,PASS,FAIL,FAIL,,,,,property
+M28,sync_state,550,day == 850u16,day == 849u16,38,,PASS,FAIL,FAIL,,,,,property
+M29,sync_state,551,day == 881u16,day == 880u16,38,,PASS,FAIL,FAIL,,,,,property
+M30,sync_state,552,day == 911u16,day == 910u16,38,,PASS,FAIL,FAIL,,,,,property
+M31,sync_state,553,day == 942u16,day == 941u16,38,,PASS,FAIL,FAIL,,,,,property
+M32,sync_state,554,day == 973u16,day == 972u16,38,,PASS,FAIL,FAIL,,,,,property
+M33,sync_state,555,day == 1003u16,day == 1002u16,38,,PASS,FAIL,FAIL,,,,,property
+M34,sync_state,556,day == 1034u16,day == 1033u16,38,,PASS,FAIL,FAIL,,,,,property
+M35,sync_state,557,day == 1064u16,day == 1063u16,38,,PASS,FAIL,FAIL,,,,,property
+M36,sync_state,558,day == 1095u16,day == 1094u16,38,,PASS,FAIL,FAIL,,,,,property
+M37,sync_state,559,day == 1126u16,day == 1125u16,38,,PASS,FAIL,FAIL,,,,,property
+M38,sync_state,560,day == 1154u16,day == 1153u16,38,,PASS,FAIL,FAIL,,,,,property
+M39,sync_state,561,day == 1185u16,day == 1184u16,38,,PASS,FAIL,FAIL,,,,,property
+M40,sync_state,562,day == 1215u16,day == 1214u16,38,,PASS,FAIL,FAIL,,,,,property
+M41,sync_state,563,day == 1246u16,day == 1245u16,38,,PASS,FAIL,FAIL,,,,,property
+M42,sync_state,564,day == 1276u16,day == 1275u16,38,rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day,FAIL,FAIL,FAIL,,,,,rust
+M43,sync_state,565,day == 1307u16,day == 1306u16,38,,PASS,FAIL,FAIL,,,,,property
+M44,sync_state,566,day == 1338u16,day == 1337u16,38,,PASS,FAIL,FAIL,,,,,property
+M45,sync_state,567,day == 1368u16,day == 1367u16,38,,PASS,FAIL,FAIL,,,,,property
+M46,sync_state,568,day == 1399u16,day == 1398u16,38,,PASS,FAIL,FAIL,,,,,property
+M47,sync_state,569,day == 1429u16,day == 1428u16,38,,PASS,FAIL,FAIL,,,,,property
+M48,sync_state,570,day == 1460u16,day == 1459u16,38,,PASS,FAIL,FAIL,,,,,property
+S01,sync_state,510,since_2000 >= 3160771200u32,since_2000 > 3160771200u32,38,rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day,FAIL,FAIL,FAIL,,,,,rust
+S02,sync_state,574,until_boundary <= 86400u32,until_boundary < 86400u32,38,rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day,FAIL,FAIL,FAIL,,,,,rust
+S03,sync_state,574,until_boundary != 0u8,until_boundary == 0u8,38,rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day,FAIL,FAIL,FAIL,,,,,rust
+S04,sync_state,375,s.stratum <= U::<8>::from(MAX_SRC_STRATUM),s.stratum < U::<8>::from(MAX_SRC_STRATUM),38,clock_step_blocks_delayed_selections_and_preserves_the_new_deadline invalid_and_out_of_range_strata_are_unsynchronised rfc5905_s11_2_3_back_to_back_updates_keep_each_peers_metrics_together rfc5905_s7_2_minimum_dispersion_is_an_increment_at_each_hop rfc_sync_matrix::rfc5905_s12_root_fields_match_wide_arithmetic_through_a_mixed_stream rfc_sync_matrix::rfc5905_s7_3_every_source_stratum_with_and_without_servo_lock,FAIL,,,,,,,rust
+S05,sync_state,386,upd) <= U::<64>::from(SYNC_TIMEOUT_Q32),upd) < U::<64>::from(SYNC_TIMEOUT_Q32),38,clock_step_blocks_delayed_selections_and_preserves_the_new_deadline rfc5905_s12_dispersion_ages_once_per_second_across_the_era rfc5905_s12_minimum_increment_ages_through_wrap_without_compounding rfc5905_s7_3_reselection_cannot_postpone_expiry_across_an_era rfc_sync_matrix::rfc5905_s12_reference_age_boundary_is_independent_of_sample_age_and_peer timeout_without_update,FAIL,,,,,,,rust
+S06,sync_state,389,>= U::<64>::from(SELECTION_GRACE_Q32),> U::<64>::from(SELECTION_GRACE_Q32),38,selection_grace_expires_without_a_new_majority_and_cannot_be_renewed,FAIL,,,,,,,rust
+S07,sync_state,407,"peer_ref3.get(), peer_ref2.get()","peer_ref2.get(), peer_ref2.get()",38,peer_index_selects_the_ref_id rfc5905_s11_2_3_back_to_back_updates_keep_each_peers_metrics_together rfc_sync_matrix::rfc5905_s12_reference_age_boundary_is_independent_of_sample_age_and_peer rfc_sync_matrix::rfc5905_s12_root_fields_match_wide_arithmetic_through_a_mixed_stream,FAIL,,,,,,,rust
+S08,sync_state,717,"leap_vote: s.leap,","leap_vote: U::<2>::from(1u8),",38,rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day,FAIL,,,,,,,rust
+S09,sync_state,372,self.stored_epoch.get() == epoch,self.stored_epoch.get() != epoch,38,clock_step_blocks_delayed_selections_and_preserves_the_new_deadline discipline_loss_or_epoch_change_bypasses_selection_grace rfc5905_s11_2_3_back_to_back_updates_keep_each_peers_metrics_together rfc5905_s11_2_3_dispersion_sums_before_rounding_and_never_wraps rfc5905_s12_dispersion_ages_once_per_second_across_the_era rfc5905_s12_dispersion_rounds_up_only_after_adding_fractional_age rfc5905_s12_minimum_increment_ages_through_wrap_without_compounding rfc5905_s7_2_minimum_dispersion_is_an_increment_at_each_hop rfc5905_s7_3_reselection_cannot_postpone_expiry_across_an_era rfc_sync_matrix::rfc5905_s12_reference_age_boundary_is_independent_of_sample_age_and_peer rfc_sync_matrix::rfc5905_s12_root_fields_match_wide_arithmetic_through_a_mixed_stream rfc_sync_matrix::rfc5905_s6_synchronised_reference_time_is_known_in_second_zero rfc_sync_matrix::rfc5905_s7_3_every_source_stratum_with_and_without_servo_lock transient_loss_of_selection_between_peer_updates_preserves_sync,FAIL,,,,,,,rust
+S10,sync_state,398,jit > floor,jit >= floor,38,,PASS,,,,,,PASS,
+S11,sync_state,574,Bit::from(until_boundary != 0u8),Bit::One,38,,PASS,PASS,PASS,,,FAIL,,close
+T1,servo,214,th > U::<64>::from(STEPT_Q),th >= U::<64>::from(STEPT_Q),32,rfc5905_s11_3_locked_spike_gate_preserves_the_reference_until_a_fresh_update rfc_discipline::rfc5905_a5_5_6_trim_limit_keeps_only_the_available_integral_headroom signed_threshold_boundaries_and_extreme_offsets stept_boundary vectors_bit_exact,FAIL,,,,,,,rust
+T2,servo,219,th > U::<64>::from(PANICT_Q),th >= U::<64>::from(PANICT_Q),32,rfc5905_s11_3_panic_threshold_after_lock_is_strict_for_both_signs signed_threshold_boundaries_and_extreme_offsets vectors_bit_exact,FAIL,,,,,,,rust

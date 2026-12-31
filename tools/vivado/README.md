@@ -72,8 +72,9 @@ Les deux propriétés sont
 décrites dans le guide AMD
 [`MAX_FANOUT_MODE`](https://docs.amd.com/r/2023.2-English/ug912-vivado-properties/MAX_FANOUT_MODE)
 et [`FORCE_MAX_FANOUT`](https://docs.amd.com/r/2022.2-English/ug912-vivado-properties/FORCE_MAX_FANOUT).
-Le compteur de démarrage, les synchroniseurs MII et le reset à 25 MHz
-conservent leurs règles. Un ancien checkpoint de synthèse contient déjà
+Le [contrôleur de reset](../../rtl/hdl/arty_reset.v) peut désormais libérer `rst_phy` avant les cinq resets du cœur. Le [générateur](../../rtl/src/bin/top_gen/board_reset.rs) relie ce port à la seule instance `arty_top_phy`. La remise en service du cœur attend une nouvelle confirmation RX et TX. Régénérer ensemble les trois fichiers Verilog de carte. Le [rapport CDC](../../docs/reports/cdc-20261230/README.md) détaille les essais avec une ou deux horloges arrêtées.
+
+Pour le diagnostic SFD, `GLAUCIDE_SERIAL_SYNTH=1` limite la synthèse à un processus et le parallélisme global à deux threads. Cette option ne limite pas la mémoire à elle seule. Un ancien checkpoint de synthèse contient déjà
 les répliques créées par l’ancien RTL. Pour comparer les deux stratégies,
 régénérer le RTL et refaire la synthèse.
 

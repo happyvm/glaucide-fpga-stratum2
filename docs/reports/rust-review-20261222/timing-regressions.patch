@@ -1,0 +1,287 @@
+--- a/rtl/tests/clock_filter.rs
++++ b/rtl/tests/clock_filter.rs
+@@ -821,6 +821,29 @@
+ }
+
+ #[test]
++fn review_repeated_winner_refreshes_uncertainty() {
++    // All four samples are in the live window. The oldest wins on delay.
++    // The three later offsets differ from it by precisely 1 second.
++    let events: Vec<_> = (0..4)
++        .map(|i| {
++            Ev::S(Smp::new(
++                0,
++                if i == 0 { 0 } else { SEC as i64 },
++                (i + 1) * MS,
++                256,
++                T0 + i * 16 * SEC,
++            ))
++        })
++        .collect();
++    let reports = run(&events, false, |_| true);
++    let s = &reports[3].stat;
++    assert_eq!((s.reach, s.t4, s.offset), (15, T0, 0));
++    assert!(s.disp < 3 * SEC / 2);
++    assert!(s.disp + SEC > 3 * SEC / 2);
++    assert_eq!(s.jitter, SEC, "RMS over all usable stages: {s:?}");
++}
++
++#[test]
+ fn retained_best_delay_reports_lower_dispersion_as_window_fills() {
+     let events: Vec<_> = (0..4)
+         .map(|i| Ev::S(Smp::new(0, 0, (i + 1) * MS, 0, T0 + i * SEC)))
+--- a/rtl/tests/client_sync.rs
++++ b/rtl/tests/client_sync.rs
+@@ -81,6 +81,21 @@
+     plan: impl IntoIterator<Item = (u8, u8)>,
+     metrics: impl Fn(u64, u8) -> (u32, i64, u32, u32),
+     after_round: u64,
++) -> Vec<Snapshot> {
++    simulate_timing::<C>(
++        plan, metrics, after_round, 4,
++        |round| ((round * POLL).wrapping_sub(9 * POLL) + SECOND / 4, SECOND / 100),
++        |_, _| {},
++    )
++}
++
++fn simulate_timing<C: ConfigSet>(
++    plan: impl IntoIterator<Item = (u8, u8)>,
++    metrics: impl Fn(u64, u8) -> (u32, i64, u32, u32),
++    after_round: u64,
++    poll: u8,
++    timing: impl Fn(u64) -> (u64, u64),
++    mut observe: impl FnMut(u64, bool),
+ ) -> Vec<Snapshot> {
+     const SETTLE: u64 = ntp_fpga::clock_filter::MAX_EVENT_CYCLES
+         + ntp_fpga::selection::MAX_EVENT_CYCLES as u64
+@@ -103,7 +118,7 @@
+         (
+             now,
+             tie(U::from(0xe8u8)),
+-            tie(U::from(4u8)),
++            tie(U::from(poll)),
+             samples,
+             misses,
+         ),
+@@ -113,7 +128,7 @@
+     let mut snapshots = Vec::new();
+     for (round, (responding, source_stratum)) in plan.into_iter().enumerate() {
+         let round = round as u64;
+-        let t4 = (round * POLL).wrapping_sub(9 * POLL) + SECOND / 4;
++        let (t4, sample_delay) = timing(round);
+         time.set(U::new(((t4 as u128) << 32) | 1));
+         for peer in 0..4u8 {
+             if !C::UPSTREAM[peer as usize].2 {
+@@ -126,7 +141,7 @@
+                     epoch: Bit::One,
+                     peer: U::from(peer),
+                     t4: U::from(t4),
+-                    delay: U::from(SECOND / 100),
++                    delay: U::from(sample_delay),
+                     disp: U::from(256u64),
+                     stratum: U::from(source_stratum),
+                     ref_id: U::from(ref_id),
+@@ -141,6 +156,7 @@
+             }
+             for _ in 0..SETTLE {
+                 sim.cycle();
++                observe(round, synced.get().to_bool());
+                 assert!(!step_en.get().to_bool(), "unexpected step in round {round}");
+             }
+             assert_eq!(
+@@ -167,6 +183,68 @@
+         ));
+     }
+     snapshots
++}
++
++#[test]
++fn review_repeated_winner_eligibility() {
++    // All four peers see the same four (delay,offset) pairs.
++    // The sample with the lowest delay has zero offset. All others
++    // are 1 s away. RMS jitter plus 0.9375 s of empty stages alone
++    // exceed MAXDIST, regardless of the ordering of these four pairs.
++    for winner in [3, 0] {
++        let trace = simulate_timing::<BoardFrance>(
++            [(15, 1); 4],
++            |round, _| {
++                (
++                    u32::from_be_bytes(*b"GPS\0"),
++                    if round == winner { 0 } else { SECOND as i64 },
++                    0,
++                    0,
++                )
++            },
++            0,
++            6,
++            |round| {
++                (
++                    (3_990_000_000 + 64 * round) * SECOND,
++                    (1 + (round + 4 - winner) % 4) * (SECOND / 1000),
++                )
++            },
++            |_, _| {},
++        );
++        assert_eq!(
++            (trace[3].0, trace[3].1),
++            (false, 16),
++            "winner {winner}: {trace:?}"
++        );
++    }
++}
++
++#[test]
++fn review_poll_boundary() {
++    // Inject T4 directly. No simulated clock advance while processing.
++    for poll in [6u8, 9, 10] {
++        for extra in [0, SECOND / 1000] {
++            let mut lost = 0;
++            let trace = simulate_timing::<ntp_fpga::config::BoardAconet>(
++                [(1, 1); 13],
++                |_, _| (u32::from_be_bytes(*b"GPS\0"), 0, 0, 0),
++                0,
++                poll,
++                |round| {
++                    let t4 = (3_990_000_000 + (round << poll)) * SECOND + SECOND / 4;
++                    (t4 + if round == 12 { extra } else { 0 }, SECOND / 100)
++                },
++                |round, sync| {
++                    if round == 12 && !sync {
++                        lost += 1;
++                    }
++                },
++            );
++            assert_eq!((trace[11].1, trace[12].1), (2, 2));
++            assert_eq!(lost, 0, "poll={poll}, extra={extra}");
++        }
++    }
+ }
+
+ // All four clocks report the same offset. With a full window and
+--- a/rtl/tests/sync_state.rs
++++ b/rtl/tests/sync_state.rs
+@@ -1036,3 +1036,42 @@
+     let v = crate::cosim::generated("sync_state", SyncState::verilog("sync_state"));
+     assert!(v.contains("module sync_state"));
+ }
++
++#[test]
++fn review_leap_belongs_to_the_advertised_selection() {
++    let mut b = bench_for_epoch::<true>();
++    let time = (3_644_697_600u64 - 600) << 32;
++    b.set_time(time);
++    b.corrected_at.set(U::from(time));
++    b.push(Selected {
++        t4: U::from(time),
++        ..sel()
++    });
++    b.run(32);
++    let initial = b.snap();
++    assert_eq!(
++        (initial.synced, initial.stratum, initial.leap),
++        (true, 2, 0)
++    );
++    b.push(Selected {
++        t4: U::from(time),
++        peer: U::from(1u8),
++        stratum: U::from(2u8),
++        leap: U::from(1u8),
++        ..sel()
++    });
++    let changes = (0..SETTLE)
++        .map(|_| {
++            b.run(1);
++            let s = b.snap();
++            (s.ref_id, s.stratum, s.leap)
++        })
++        .collect::<Vec<_>>();
++    let old = (REFS[0], 2, 0);
++    let new = (REFS[1], 3, 1);
++    assert_eq!(*changes.last().unwrap(), new);
++    assert!(
++        changes.iter().all(|s| *s == old || *s == new),
++        "mixed publication: {changes:?}"
++    );
++}
+--- a/rtl/tests/phy_init.rs
++++ b/rtl/tests/phy_init.rs
+@@ -453,3 +453,40 @@
+         );
+     }
+ }
++
++#[test]
++fn review_no_mdio_response_after_initialization_does_not_assert_link() {
++    // The device answers through the ID reads and the BMCR write.
++    // Subsequent reads see the pull-up, without a turnaround acknowledgement.
++    let (t, phy) = bench(1, 1, 80_000, |_, phy| {
++        if phy.frames.len() == 3 {
++            phy.chip = 2;
++        }
++    });
++    assert_eq!(phy.bmcr, 0x1200);
++    assert!(!phy.link);
++    assert!(t.iter().any(|p| p.ready && p.idok));
++    let poll = &phy.frames[3];
++    assert!(poll.read && poll.reg == 1 && poll.bits[47..].iter().all(|bit| bit.2));
++    let first = t.iter().position(|p| p.link);
++    assert_eq!(first, None, "no link indication without a BMSR reply");
++}
++
++#[test]
++fn review_latched_low_must_wait_for_current_bmsr_before_reporting_down() {
++    // A link flap finishes before a poll. The second BMSR read returns up.
++    let (t, phy) = bench(1, 1, 80_000, |c, phy| match c {
++        0 | 30_100 => phy.set_link(true),
++        30_000 => phy.set_link(false),
++        _ => {}
++    });
++    assert!(t[29_999].link && phy.link);
++    assert!(phy.frames[4..]
++        .windows(2)
++        .any(|p| { p[0].reg == 1 && p[1].reg == 1 && !p[0].bits[61].2 && p[1].bits[61].2 }));
++    let off = t[30_100..].iter().filter(|p| !p.link).count();
++    assert_eq!(
++        off, 0,
++        "link_up should reflect the current BMSR after the second read"
++    );
++}
+--- a/rtl/tests/ntp_client.rs
++++ b/rtl/tests/ntp_client.rs
+@@ -897,6 +897,36 @@
+     assert!(b.misses.is_empty());
+ }
+
++#[test]
++fn review_client_warm_reset() {
++    // Match iburst_then_regular, reset without disabling the upstream.
++    let mut b = bench();
++    b.slot(0, PEER4 as u128, false, true);
++    for pass in 0..2 {
++        if pass > 0 {
++            txhdl::comp::set_reset(true);
++            for _ in 0..16 {
++                b.sim.cycle();
++            }
++            txhdl::comp::set_reset(false);
++        }
++        let first = b.reqs.len();
++        b.set_ntp(0);
++        let mut answered = first;
++        for _ in 0..32 {
++            b.now += ((SEC / 4) as u128) << 32;
++            b.run(130);
++            while answered < b.reqs.len() {
++                let q = b.reqs[answered].clone();
++                b.feed(good_reply(&q, PEER4 as u128, 0));
++                answered += 1;
++            }
++        }
++        let secs: Vec<_> = b.reqs[first..].iter().map(|q| q.sec).collect();
++        assert_eq!(secs, vec![0, 2, 4, 6], "pass {pass}");
++    }
++}
++
+ /// Staggered schedule (T4.2c): four slots enabled together start their
+ /// iburst at `t0 + i * 2^-2` s, then 2, 4, 6 s later, then every 2^poll s
+ /// from their own previous start (poll 4: 16 s): the per-slot phases

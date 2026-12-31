@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Check the actual selection and servo control paths, then the 494-bit
+# Check the actual selection and servo control paths, then the 509-bit
 # registered stage. No arithmetic results or real packet traces are assumed.
 set -euo pipefail
 rtl=${1:?expected default split-clock arty_top.v}
@@ -9,17 +9,17 @@ trap 'rm -f "$work"/{selection,servo,state,stage}.v "$work"/check.{ys,log}; rmdi
 for unit in selection servo state; do
     sed -n "/^module arty_top_core_sync_engine_${unit}(/,/^endmodule$/p" "$rtl" > "$work/$unit.v"
 done
-test "$(grep -c '^  arty_top_txhdl_chan_selected #(.W(494)) ' "$rtl")" -eq 3
+test "$(grep -c '^  arty_top_txhdl_chan_selected #(.W(509)) ' "$rtl")" -eq 3
 sed -n '/^module arty_top_txhdl_chan_selected #(/,/^endmodule$/p' "$rtl" > "$work/stage.v"
 cd "$work"
 cat >>stage.v <<'EOF'
-module check(input clk, rst, offer, take, input [493:0] data, output ok);
+module check(input clk, rst, offer, take, input [508:0] data, output ok);
     wire ready, present;
-    wire [493:0] got;
-    arty_top_txhdl_chan_selected #(.W(494)) dut(clk,rst,data,offer,ready,got,present,take);
+    wire [508:0] got;
+    arty_top_txhdl_chan_selected #(.W(509)) dut(clk,rst,data,offer,ready,got,present,take);
     // Reference queue. If occupied, only a pop makes room for a push.
     reg full = 0;
-    reg [493:0] word = 0;
+    reg [508:0] word = 0;
     wire room = !full || take;
     always @(posedge clk) begin
         if (rst) begin

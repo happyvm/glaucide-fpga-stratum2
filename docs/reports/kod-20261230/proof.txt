@@ -1,0 +1,6 @@
+client PASS
+server PASS
+ignore-x client mutant rejected
+one-slot client mutant rejected
+stop-early client mutant rejected
+equal-rate server mutant rejected

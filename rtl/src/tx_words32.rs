@@ -8,7 +8,7 @@
 //! of payload packing. The physical MII remains a byte interface.
 use crate::clocks::ClkTx;
 use crate::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
-use txhdl::comp::{join2, mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
+use txhdl::comp::{join2, mux, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{assume, check, cover, lower, with, Trace, Transaction, Value};
 
@@ -40,14 +40,26 @@ pub fn peer_slot(ip: U<128>, ipv6: Bit) -> U<11> {
     plain_slot(v4 ^ mux(ipv6, high, U::<16>::from(0u8)), ipv6)
 }
 
-/// Nominal latency from the SFD strobe to the capture, in ns (see the
-/// module documentation).
+/// The registered strobe is taken a 40 ns TX period after launch.
+/// Two 100 MHz synchronizer stages add another 20 ns before capture.
 pub const TX_STAMP_BIAS_NS: u64 = 60;
 /// [`TX_STAMP_BIAS_NS`] in NTP units (2^-32 s), rounded.
 pub const TX_STAMP_BIAS: u64 = ((TX_STAMP_BIAS_NS << 32) + 500_000_000) / 1_000_000_000;
+/// With the launch strobe the synchronizer delay is the only fixed term.
+pub const TX_LAUNCH_BIAS_NS: u64 = 20;
+pub const TX_LAUNCH_BIAS: u64 = ((TX_LAUNCH_BIAS_NS << 32) + 500_000_000) / 1_000_000_000;
 /// `ClkTx` cycles after the SFD and the release of `last` before a frame
 /// is declared sent (an `underrun` pulse of the frame comes earlier).
 pub const RESOLVE_WAIT: u8 = 15;
+/// Split profile only. Include delayed commits for 4 us after TX resumes.
+/// The longest unstalled path observed from T3 through CMAC to commit is
+/// 3.54 us. Backpressure before commit can still exceed this budget.
+pub const TX_RECOVERY_CYCLES: u16 = 400;
+/// At 100 MHz allow up to 80 ns of cumulative MII delay. This is a
+/// cadence threshold, not an absolute error bound on the predicted T3.
+pub const TX_LAG_LIMIT: u8 = 9;
+/// Whole NTP units within 100 ns of the captured SFD.
+pub const TX_ERROR_LIMIT: u64 = (100u64 << 32) / 1_000_000_000;
 
 /// The transmit path, generic over the memory size (`ADDR`, `DEPTH =
 /// 1 << ADDR`, `PTRS = ADDR + 1`, all stated because const expressions
@@ -55,7 +67,10 @@ pub const RESOLVE_WAIT: u8 = 15;
 /// so that the tests can choose their periods and phases. The design uses
 /// [`TxPath`].
 #[derive(Trace)]
-pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, S: Clock, C: Clock, const TAGGED: bool = false>
+pub struct TxWords32G<
+    const ADDR: usize, const DEPTH: usize, const PTRS: usize, S: Clock, C: Clock,
+    const TAGGED: bool = false, const LAUNCH_SFD: bool = false,
+>
 {
     /// `{data[31:0], byte_count_minus_one[1:0], last}` fits a 1024x36 BRAM.
     /// One write port (`clk_sys`), one synchronous read port (`ClkTx`);
@@ -107,6 +122,37 @@ pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, 
     pub cookie_wr: Reg<U<7>, S>,
     pub cookie_rd: Reg<U<7>, S>,
     pub cookie_head: Reg<U<76>, S>,
+    /// NTP server reply (excluding RATE). T2 and slot may both be zero.
+    #[distributed]
+    pub replies: Mem<U<1>, 64, S>,
+    /// Observe the TX clock even when no frames are being sent.
+    #[async_reg]
+    pub phase1: Reg<U<2>, S>,
+    #[async_reg]
+    pub phase2: Reg<U<2>, S>,
+    pub phase3: Reg<U<2>, S>,
+    pub quiet: Reg<U<3>, S>,
+    /// Signed drift modulo 2^18. Compare two values at the same point
+    /// in a TX period, before accounting for that period's final edge.
+    pub lag: Reg<U<18>, S>,
+    pub last_tick_lag: Reg<U<18>, S>,
+    pub start_lag: Reg<U<18>, S>,
+    #[distributed]
+    pub baseline: Mem<U<18>, 64, S>,
+    pub lag_head: Reg<U<18>, S>,
+    /// The transmitted T3 is independent of the T2 used for the cache.
+    pub t3_hi: Reg<U<16>, S>,
+    pub t3_mid: Reg<U<32>, S>,
+    pub t3_lo: Reg<U<16>, S>,
+    #[distributed]
+    pub targets: Mem<U<65>, 64, S>,
+    pub target_head: Reg<U<65>, S>,
+    pub recovery: Reg<U<9>, S>,
+    /// Entries committed through the last TX stoppage and recovery.
+    /// Includes non-NTP entries which must still be sent normally.
+    pub stale: Reg<U<7>, S>,
+    pub launched: Reg<Bit, S>,
+    pub expire: Reg<Bit, S>,
     // The unaligned timestamp occupies the low half, a whole word and
     // the high half of three consecutive beats, respectively.
     pub cookie_hi: Reg<U<16>, S>,
@@ -125,6 +171,13 @@ pub struct TxWords32G<const ADDR: usize, const DEPTH: usize, const PTRS: usize, 
     pub ntp_reply: Reg<Bit, S>,
     pub completed_cookie: Reg<U<76>, S>,
     // ---- ClkTx ----
+    /// A single bit changes per edge. A single-bit toggle would alias
+    /// two TX edges per system cycle in the accelerated load fixtures.
+    pub phase: Reg<U<2>, C>,
+    #[async_reg]
+    pub cancel1: Reg<Bit, C>,
+    #[async_reg]
+    pub cancel2: Reg<Bit, C>,
     pub rptr: Reg<U<PTRS>, C>,
     pub readq: Reg<U<35>, C>,
     pub read_valid: Reg<Bit, C>,
@@ -165,8 +218,11 @@ pub type TxWords32 = TxWords32G<10, 1024, 11, DefaultClock, ClkTx>;
 /// The same logic with a 16-byte memory, for the formal proof.
 pub type TxWords32Formal = TxWords32G<4, 16, 5, DefaultClock, ClkTx>;
 
-impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const TAGGED: bool> Default
-    for TxWords32G<A, D, P, S, C, TAGGED>
+impl<
+        const A: usize, const D: usize, const P: usize, S: Clock, C: Clock,
+        const TAGGED: bool, const LAUNCH_SFD: bool,
+    > Default
+    for TxWords32G<A, D, P, S, C, TAGGED, LAUNCH_SFD>
 {
     fn default() -> Self {
         TxWords32G {
@@ -198,6 +254,28 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
             cookie_wr: Reg::default(),
             cookie_rd: Reg::default(),
             cookie_head: Reg::default(),
+            replies: Mem::default(),
+            phase1: Reg::default(),
+            phase2: Reg::default(),
+            phase3: Reg::default(),
+            quiet: Reg::default(),
+            lag: Reg::default(),
+            last_tick_lag: Reg::default(),
+            start_lag: Reg::default(),
+            baseline: Mem::default(),
+            lag_head: Reg::default(),
+            t3_hi: Reg::default(),
+            t3_mid: Reg::default(),
+            t3_lo: Reg::default(),
+            targets: Mem::default(),
+            target_head: Reg::default(),
+            recovery: Reg::default(),
+            stale: Reg::default(),
+            launched: Reg::default(),
+            expire: Reg::default(),
+            phase: Reg::default(),
+            cancel1: Reg::default(),
+            cancel2: Reg::default(),
             cookie_hi: Reg::default(),
             cookie_mid: Reg::default(),
             cookie_lo: Reg::default(),
@@ -241,16 +319,19 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
 }
 
 #[lower]
-impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const TAGGED: bool>
+impl<
+        const A: usize, const D: usize, const P: usize, S: Clock, C: Clock,
+        const TAGGED: bool, const LAUNCH_SFD: bool,
+    >
     Unit<
         (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (Tx<TxCompletion, S>, Tx<FrameWord32, C>),
-    > for TxWords32G<A, D, P, S, C, TAGGED>
+        (Tx<TxCompletion, S>, Tx<FrameWord32, C>, Out<Bit, C>),
+    > for TxWords32G<A, D, P, S, C, TAGGED, LAUNCH_SFD>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (stamps, tx_frames): (Tx<TxCompletion, S>, Tx<FrameWord32, C>),
+        (stamps, tx_frames, mute): (Tx<TxCompletion, S>, Tx<FrameWord32, C>, Out<Bit, C>),
     ) {
         join2(
             // ---------------- clk_sys ----------------
@@ -361,6 +442,45 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                     let sfd_e = self.sf2.get() ^ self.sf3.get();
                     let ok_e = self.ok2.get() ^ self.ok3.get();
                     let bad_e = self.bd2.get() ^ self.bd3.get();
+                    // At 100/25 MHz a transition normally arrives every four
+                    // system edges. Eight consecutive missing samples mark
+                    // the committed prefix, including commits during a stop.
+                    // The launched head remains valid if TX stops after SFD.
+                    let watch = if TAGGED && LAUNCH_SFD { Bit::One } else { Bit::Zero };
+                    let tick = Bit::from(self.phase2.get() != self.phase3.get());
+                    let quiet = self.quiet.get();
+                    let gap = watch & !tick & Bit::from(quiet == 7u8);
+                    let recovery = self.recovery.get();
+                    let recovering = Bit::from(recovery != 0u8);
+                    let quarantine = gap | recovering;
+                    let retire = ok_e | bad_e;
+                    let depth = cookie_wr - cookie_rd;
+                    let stale = self.stale.get();
+                    let pending = Bit::from(stale != 0u8);
+                    let reply = self.replies.read(cookie_rd.slice::<0, 6>()).bit(0);
+                    // Integrate SYS cycles minus four per TX edge. A short
+                    // and a long interval cancel, even across counter wrap.
+                    // A long stop has its own quarantine, so freeze at gap.
+                    let lag = self.lag.get();
+                    let anchor = mux(tick, lag, self.last_tick_lag.get());
+                    let drift = lag - self.lag_head.get();
+                    let late = !drift.bit(17) & Bit::from(drift >= TX_LAG_LIMIT);
+                    // SFD and phase traverse matching synchronizers. Decide
+                    // once at that edge, never during the payload.
+                    let timestamp = self.t3_hi.get().concat::<32,48>(self.t3_mid.get())
+                        .concat::<16,64>(self.t3_lo.get());
+                    let classic = ntp & !client & Bit::from(b.keep == 12u8) & lo.bit(0);
+                    // Prepare the lower edge including synchronizer bias.
+                    // Subtraction modulo 2^64 also covers an era boundary.
+                    let lower = timestamp - U::<64>::from(TX_ERROR_LIMIT - TX_LAUNCH_BIAS);
+                    let target = self.target_head.get();
+                    let elapsed = time.get().slice::<32,64>() - target.slice::<0,64>();
+                    let outside = Bit::from(elapsed > 2 * TX_ERROR_LIMIT);
+                    let missed = mux(target.bit(64), outside, late);
+                    let reject = watch & (pending | (sfd_e & missed)) & reply & !self.launched.get();
+                    check!(!watch | Bit::from(stale <= depth), "expiry stays within committed cookies");
+                    check!(!watch | !self.expire.get() | ((pending | self.launched.get()) & reply),
+                        "only a quarantined or launched NTP response can be cancelled");
                     check!(full == Bit::from(used == D), "TX wrap comparison matches occupancy");
                     check!(!tagged | Bit::from(cookie_full == Bit::from(cookie_wr - cookie_rd == 64u8)),
                         "cookie wrap comparison matches occupancy");
@@ -368,7 +488,12 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                         "one cookie entry per committed tagged-store frame");
                     check!(!tagged | !(ok_e | bad_e) | Bit::from(cookie_wr != cookie_rd),
                         "completion retires a committed cookie");
-                    let now = time.get().slice::<32, 64>() - TX_STAMP_BIAS;
+                    let bias = if LAUNCH_SFD {
+                        U::<64>::from(TX_LAUNCH_BIAS)
+                    } else {
+                        U::<64>::from(TX_STAMP_BIAS)
+                    };
+                    let now = time.get().slice::<32, 64>() - bias;
                     let capv = mux(sfd_e, now, self.cap.get());
                     let pend = self.pend.get();
                     let send = pend & stamps.ready();
@@ -480,6 +605,38 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                             bd3: self.bd2.get(),
                         },
                         sfd_e ? cap: now,
+                        watch ? {
+                            phase1: self.phase.get(),
+                            phase2: self.phase1.get(),
+                            phase3: self.phase2.get(),
+                        },
+                        watch & tick ? quiet: 0,
+                        watch & !tick & !gap ? quiet: quiet + 1u8,
+                        watch & tick ? { lag: lag - 3u8, last_tick_lag: lag },
+                        watch & !tick & !gap ? lag: lag + 1u8,
+                        // Anchor at the first accepted word. Aborted frames
+                        // consume no slot and the next first word replaces it.
+                        watch & wr & Bit::from(pos == 0u8) ? start_lag: anchor,
+                        watch & commit ? baseline.at(cookie_wr.slice::<0,6>()):
+                            mux(Bit::from(pos == 0u8), anchor, self.start_lag.get()),
+                        watch ? lag_head: self.baseline.read(cookie_rd.slice::<0,6>()),
+                        watch & wr & Bit::from(pos == first + 2u8) ? t3_hi: lo,
+                        watch & wr & Bit::from(pos == first + 3u8) ? t3_mid: b.data,
+                        watch & wr & Bit::from(pos == first + 4u8) ? t3_lo: hi,
+                        watch & commit ? targets.at(cookie_wr.slice::<0,6>()):
+                            classic.zext::<1>().concat::<64,65>(lower),
+                        watch ? target_head: self.targets.read(cookie_rd.slice::<0,6>()),
+                        // T3 may already be frozen while the CMAC and FCS
+                        // are still pending. Include such delayed commits.
+                        gap ? recovery: TX_RECOVERY_CYCLES,
+                        !gap & recovering ? recovery: recovery - 1u8,
+                        // Snapshot and retirement can share an edge.
+                        quarantine ? stale: depth + commit.zext::<7>() - retire.zext::<7>(),
+                        !quarantine & pending & retire ? stale: stale - 1u8,
+                        watch & commit ? replies.at(cookie_wr.slice::<0,6>()): (ntp & !client).zext::<1>(),
+                        watch & sfd_e ? launched: Bit::One,
+                        reject ? expire: Bit::One,
+                        retire ? { launched: Bit::Zero, expire: Bit::Zero },
                         tagged ? cookie_head: queued_cookie,
                         tagged & wr & !b.last & Bit::from(pos < 29u8) ? word_pos: pos + 1u8,
                         tagged & wr & Bit::from(pos == 3u8) ? {
@@ -566,9 +723,19 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                     let s = sfd.get();
                     let u = underrun.get();
                     let take_sfd = s & unres & !seen;
-                    let bad = u & unres;
+                    // Preserve the predicted MII slot even when the MAC
+                    // suppresses the pins. Retire once by the existing
+                    // failure handshake without publishing a timestamp.
+                    let invalid = self.cancel2.get() & unres;
+                    mute.set(invalid);
                     let armed = unres & seen & slast;
-                    let ok = armed & Bit::from(win == RESOLVE_WAIT) & !bad;
+                    let resolved = armed & Bit::from(win == RESOLVE_WAIT);
+                    let bad = (u & unres) | (resolved & invalid);
+                    let ok = resolved & !bad;
+                    check!(!invalid | !ok, "cancelled frames cannot produce successes");
+                    if TAGGED && LAUNCH_SFD {
+                        cover!(invalid & resolved, "a stale reply consumes its slot without success");
+                    }
 
                     // ---- properties (ClkTx) ----
                     let cptr = self.cptr.get();
@@ -624,10 +791,16 @@ impl<const A: usize, const D: usize, const P: usize, S: Clock, C: Clock, const T
                     cover!(start, "a frame is released");
                     cover!(snd & hlast & Bit::from(self.g_rel.get() == 2), "two frames go out");
                     cover!(ok, "a frame is resolved as sent");
-                    cover!(bad, "a frame is resolved as truncated (underrun)");
+                    cover!(u & bad, "a frame is resolved as truncated (underrun)");
                     cover!(snd & busy & hlast, "a frame of two bytes or more is released complete");
 
                     with!(self <= {
+                        Bit::from(TAGGED) & Bit::from(LAUNCH_SFD) ? {
+                            phase: (!self.phase.get().bit(0)).zext::<1>()
+                                .concat::<1,2>(self.phase.get().slice::<1,1>()),
+                            cancel1: self.expire.get(),
+                            cancel2: self.cancel1.get(),
+                        },
                         readq: self.mem.read(read_at.slice::<0,A>()),
                         read_valid: Bit::One,
                         hq_e ? cpt: self.cx.get(),

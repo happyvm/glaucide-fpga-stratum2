@@ -212,6 +212,7 @@ impl<const V6: bool> Unit<Rx<IpDesc32>, Tx<Meta>> for DatagramMeta32<V6> {
                     len: m.len,
                     eth_src: m.eth_src,
                     rx_ts: m.rx_ts,
+                    rx_epoch: m.rx_epoch,
                 });
             }
         }

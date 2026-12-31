@@ -20,7 +20,7 @@ use ntp_fpga::ipv6_rx::Ip6Meta;
 use rx_adapters::V6 as Ipv6Rx;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
 use tx_adapters::Ip6 as Ipv6Tx;
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp};
 use tx_adapters::Arb as TxArb;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
@@ -107,7 +107,7 @@ fn chain(
     let (rs_t, rs_r) = chan::<U<128>, DefaultClock>();
     let (ln_t, ln_r) = chan::<NdLearn, DefaultClock>();
     // One receive stamp per input frame (T1.13); the values are not used here.
-    let (st_t, st_r) = chan::<Ts, DefaultClock>();
+    let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (mut d_eth, mut d_rx, mut d_icmp, mut d_tx, mut d_arb) = (
         EthRx::default(),
         Ipv6Rx::default(),
@@ -147,7 +147,7 @@ fn chain(
     let total = q.len() * 6 + 3000;
     for t in 0..total {
         if next_st < frames.len() && st_t.ready().to_bool() {
-            st_t.send(Ts::from(next_st as u64 + 1));
+            st_t.send(RxStamp::from(next_st as u64 + 1));
             next_st += 1;
         }
         if next < q.len() {

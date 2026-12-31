@@ -224,7 +224,23 @@ fn check_wire_burst_spacing<C: ConfigSet + 'static>(v6: bool, signed: bool) {
         queue_upstream_kod(&mut board, &first, *b"INIT");
     }
     assert!(board.run(800).is_empty());
-    assert!(!board.p.out(usize::from(v6)), "unprocessed INIT");
+    let slot = usize::from(v6);
+    assert!(board.p.out(slot), "INIT consumed the poll");
+    assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+    // Complete the original poll before measuring the next SFD. Neither
+    // INIT nor the valid response should move the start of the interval.
+    const REF: u32 = u32::from_be_bytes(*b"GPS\0");
+    let t = board.up_time(first.sfd_tick, 0);
+    let reply = build_reply(1, REF, nonce, t, t);
+    let payload = if signed {
+        signed_request(&reply, CMAC_ID, CMAC_KEY)
+    } else {
+        reply
+    };
+    board.send(&client_upstream_frame(v6, &payload), 12);
+    assert!(board.run(2_000).is_empty());
+    assert!(!board.p.out(slot));
+    check_upstream_sample(&board.p, v6, REF);
     let second = next_upstream_poll(&mut board, v6, 25_000);
     let elapsed = board.up_time(second.sfd_tick, 0) - board.up_time(first.sfd_tick, 0);
     let second_q32 = 1u64 << 32;
@@ -1168,10 +1184,21 @@ fn rfc9769_s2_rate_reply_leaves_the_confirmed_cookie_available() {
     const LIMIT: usize = Test::RATE_LIMIT_PER_S as usize;
     const CLIENT_RX: u64 = 0x1122_3344_5500_0000;
     const NONCE: u64 = 0x6234_5678_aabb_0000;
+    // Request transmit nonce and the two opaque RATE fields on the wire.
+    const RATES: [(u64, u64, u64); 3] = [
+        (0, 2, 3),
+        (u64::MAX, u64::MAX - 1, u64::MAX),
+        (NONCE + 0x1235, NONCE + 0x1236, NONCE + 0x1237),
+    ];
     for v6 in [false, true] {
         for signed in [false, true] {
-            let make = |index: usize, cookie: u64, gap: usize| {
-                let mut h = build_request(6, 0xec, NONCE + index as u64);
+            let make = |index: usize, cookie: u64, gap: usize, rate: usize| {
+                let nonce = if index >= LIMIT && rate < RATES.len() {
+                    RATES[rate].0
+                } else {
+                    NONCE + index as u64
+                };
+                let mut h = build_request(6, 0xec, nonce);
                 if cookie != 0 {
                     h[24..32].copy_from_slice(&cookie.to_be_bytes());
                     h[32..40].copy_from_slice(&CLIENT_RX.to_be_bytes());
@@ -1185,9 +1212,9 @@ fn rfc9769_s2_rate_reply_leaves_the_confirmed_cookie_available() {
             };
             let mut replies = 0usize;
             let mut latest = (0, 0);
-            let mut saw_rate = false;
+            let mut rates = 0usize;
             let seen = clocks_with_keys::<Rx40b, Tx40b, Mixed, WarpClock<1_000>>(
-                &[make(0, 0, 24)],
+                &[make(0, 0, 24, 0)],
                 750_000,
                 &[U::from(CMAC_KEY)],
                 |frame, sfd, times, _| {
@@ -1206,36 +1233,41 @@ fn rfc9769_s2_rate_reply_leaves_the_confirmed_cookie_available() {
                     }
                     let t2 = be64(&p[32..40]);
                     let t3 = be64(&p[40..48]);
-                    if saw_rate {
+                    assert_ne!(t2, 0);
+                    assert_ne!(t3, 0);
+                    assert_ne!(t2, t3);
+                    if rates == RATES.len() {
                         assert_ne!(p[1], 0);
                         assert_eq!(be64(&p[24..32]), CLIENT_RX);
-                        assert_ne!(t2, t3);
                         // Compare the unwarped timestamp to the SFD
-                        // of the last time reply, before the RATE.
+                        // of the last time reply, before the final RATE.
                         assert!(diff_ns(times.confirmed_t1(t3), ntp_at(latest.1)).abs() <= 45.0);
                         (vec![], true)
                     } else if p[1] == 0 {
                         assert!(index >= LIMIT, "RATE before exhausting the quota");
                         assert_eq!(&p[12..16], b"RATE");
-                        assert_eq!(be64(&p[24..32]), NONCE + index as u64);
-                        saw_rate = true;
-                        // Pause by more than one accelerated second so
-                        // the same source regains its normal time quota.
-                        (vec![make(replies, latest.0, 30_000)], false)
+                        assert_eq!((be64(&p[24..32]), t2, t3), RATES[rates]);
+                        rates += 1;
+                        // Keep presenting the last confirmed cookie. Restore
+                        // the normal time quota only after the final RATE.
+                        let gap = if rates == RATES.len() { 30_000 } else { 24 };
+                        (vec![make(replies, latest.0, gap, rates)], false)
                     } else {
                         // Some over-limit requests are intentionally
-                        // allowed by the limiter's probabilistic leak.
-                        assert!(replies <= LIMIT + 8, "quota never produced RATE");
+                        // allowed by the limiter's probabilistic leak. Retry
+                        // the same RATE case with the new confirmed cookie.
+                        assert!(replies <= LIMIT + rates + 8, "quota never produced RATE");
                         if index < LIMIT {
                             assert_eq!(be64(&p[24..32]), NONCE + index as u64);
                         }
                         latest = (t2, sfd);
                         let next_cookie = if replies >= LIMIT { t2 } else { 0 };
-                        (vec![make(replies, next_cookie, 24)], false)
+                        (vec![make(replies, next_cookie, 24, rates)], false)
                     }
                 },
             );
-            assert!(saw_rate && replies >= LIMIT + 2);
+            assert_eq!(rates, RATES.len());
+            assert!(replies >= LIMIT + RATES.len() + 1);
             assert_eq!(seen.len(), replies);
         }
     }

@@ -149,7 +149,7 @@ class AcceptTest(unittest.TestCase):
             (dict(vn=2), dict(), client.R_VERSION, False),
             (dict(vn=5), dict(), client.R_VERSION, False),
             (dict(org=T1 + 1), dict(), client.R_ORIGIN, False),
-            (dict(stratum=0), dict(), client.R_KOD, True),
+            (dict(stratum=0), dict(), client.R_KOD, False),
             (dict(stratum=16), dict(), client.R_STRATUM, True),
             (dict(li=3), dict(), client.R_LEAP, True),
         ]
@@ -190,15 +190,17 @@ class AcceptTest(unittest.TestCase):
                              Reject(client.R_ORIGIN), bit)
 
     def test_kod_kinds(self):
-        """F9: an authentic KoD is a miss; RATE and DENY / RSTR are told apart."""
+        """Only RATE, DENY and RSTR consume a poll at stratum zero."""
         t4 = T1 + SEC // 50
-        for rid, reason in [(client.KOD_RATE, client.R_KOD_RATE),
-                            (client.KOD_DENY, client.R_KOD_DENY),
-                            (client.KOD_RSTR, client.R_KOD_DENY),
-                            (int.from_bytes(b"INIT", "big"), client.R_KOD),
-                            (0x47505300, client.R_KOD)]:
+        for rid, reason, miss in [(client.KOD_RATE, client.R_KOD_RATE, True),
+                                  (client.KOD_DENY, client.R_KOD_DENY, True),
+                                  (client.KOD_RSTR, client.R_KOD_DENY, True),
+                                  (int.from_bytes(b"INIT", "big"), client.R_KOD, False),
+                                  (int.from_bytes(b"STEP", "big"), client.R_KOD, False),
+                                  (int.from_bytes(b"XATE", "big"), client.R_KOD, False),
+                                  (0x47505300, client.R_KOD, False)]:
             r = make_sample(0, self.req4, good(stratum=0, ref_id=rid, li=3), t4)
-            self.assertEqual(r, Reject(reason, True), hex(rid))
+            self.assertEqual(r, Reject(reason, miss), hex(rid))
             # with a wrong Origin it is nothing at all
             r = make_sample(0, self.req4, good(stratum=0, ref_id=rid, org=T1 ^ 4), t4)
             self.assertEqual(r, Reject(client.R_ORIGIN, False))

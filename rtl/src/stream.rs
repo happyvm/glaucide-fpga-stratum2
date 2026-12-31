@@ -47,10 +47,9 @@
 //!
 //! [`Ts`] is NTP time, 32.32 fixed point seconds since 1900 (RFC 5905 §6),
 //! i.e. `acc >> 32` of [`crate::clock::NtpClock`]. The MAC captures one
-//! timestamp per frame at the SFD, on a channel `Tx<Ts>` separate from the
-//! byte stream: exactly one `Ts` per frame, delivered no later than the
-//! frame's first byte reaches the filter (RX), or after the frame's last
-//! byte has been accepted by the MAC transmitter (TX).
+//! timestamp per frame at the SFD. RX carries it together with its clock
+//! generation on the separate [`RxStamp`] channel before the first word
+//! reaches the filter. TX reports the wire time on completion.
 //!
 //! # Packet metadata
 //!
@@ -67,6 +66,11 @@ pub const MAX_FRAME: usize = 1514;
 
 /// NTP time: 32.32 fixed point seconds since 1900-01-01.
 pub type Ts = U<64>;
+
+/// Bits 79..64 carry the generation and its sticky exhaustion flag.
+/// Bits 63..0 are the full NTP T2.
+/// Both travel in one FIFO entry, including across clock domains.
+pub type RxStamp = U<80>;
 
 /// One byte of a frame; see the module documentation for the contract.
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
@@ -110,6 +114,8 @@ pub struct Meta {
     pub eth_src: U<48>,
     /// Hardware receive timestamp of the frame that carried the packet.
     pub rx_ts: U<64>,
+    /// Clock generation captured with this timestamp at RX SFD.
+    pub rx_epoch: U<16>,
 }
 
 /// Example consumer: counts the bytes of each frame and reports the length

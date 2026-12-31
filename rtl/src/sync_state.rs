@@ -18,9 +18,14 @@
 //! system peer: `refid_ipv4(addr)` or `refid_ipv6(addr)` of
 //! `ConfigSet::UPSTREAM[i]`, computed at synthesis; not the peer's own
 //! `Selected.ref_id`, which is unused).
-//! Outputs, all wires driven by registers every cycle: `synced: Out<Bit>`,
+//! Outputs: `synced: Out<Bit>`,
 //! `stratum: Out<U<8>>`, `ref_id: Out<U<32>>`, `ref_ts: Out<U<64>>`,
 //! `root_delay: Out<U<32>>`, `root_disp: Out<U<32>>`, `leap: Out<U<2>>`.
+//! `leap_boundary: Out<U<32>>` is the next UTC day boundary in NTP seconds.
+//! `clock_leap: Out<U<2>>` uses the latest vote, gated by the same published
+//! sync flag as `leap`. Clock control can also see a still valid insertion
+//! on the first snapshot at midnight, when the public warning has closed.
+//! In the tagged path bit 5 of the internal stratum byte inhibits NTP TX.
 //!
 //! # The last `Selected` (state `S`)
 //!
@@ -31,7 +36,7 @@
 //! (time `now_pop = time >> 32` of that edge):
 //! * `v <= usable` (an invalid selection clears the raw selection validity);
 //! * if `usable`: `peer, stratum, root_delay, root_disp, delay, disp,
-//!   offset, jitter, t4` are sampled together. Reselection can refresh the peer's
+//!   offset, jitter, t4, leap` are sampled together. Reselection can refresh the peer's
 //!   dispersion without causing a new clock correction.
 //!
 //! Fields of an unusable value are NOT copied: `S` keeps the last usable
@@ -57,7 +62,8 @@
 //! Let `age = max(0, now - S.t4)` (64-bit, 32.32 seconds).
 //! * `synced = ok`; a qualified leap vote is published only on the last UTC
 //!   day of a month. LI is 3 while out of sync. The calendar unfolds NTP
-//!   seconds relative to 2000, including the 2036 era rollover.
+//!   seconds from 2000-01-01 up to (excluding) 2136-02-07 06:28:16 UTC,
+//!   including the 2036 era rollover.
 //! * `stratum = S.stratum + 1` (2..=15 by `usable`) if `ok`, else 16. The
 //!   `+ 1` is fixed by the protocol (RFC 5905 §7.3: a server is one stratum
 //!   above its source), not a setting: there is no `STRATUM_OFFSET` in
@@ -114,7 +120,10 @@
 //! `servo_synced`, `precision`, `peer_ref*`); the `age` is thus measured at
 //! `E+1`, and for the steady state `out(c) = f(S(c-3), inputs(c-2))`.
 //! `servo_synced` dropping, or `S` changing, reaches `synced` three edges
-//! later.
+//! later. The leap vote follows the same pipeline as the stratum. Its
+//! UTC window is gated by the current second, so it closes at midnight
+//! even while the calendar recomputes. The separate `clock_leap` output
+//! retains the immediate vote for arming and cancelling a clock adjustment.
 use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Unit};
 use super::ntp_types::{Selected, PHI_Q32};
 use txhdl::types::{Bit, U};
@@ -219,7 +228,8 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub calendar_mask: Reg<U<11>>,
     pub calendar_boundary: Reg<U<32>>,
     pub calendar_window: Reg<Bit>,
-    pub stored_epoch: Reg<Bit>,
+    pub tx_guard: Reg<U<5>>,
+    pub stored_epoch: Reg<U<16>>,
     // ---- S: the last usable Selected ----
     pub v: Reg<Bit>,
     pub selection_pending: Reg<Bit>,
@@ -239,6 +249,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub p1_rdl: Reg<U<32>>,
     pub p1_rds: Reg<U<32>>,
     pub p1_st: Reg<U<8>>,
+    pub p1_vote: Reg<U<2>>,
     pub p1_rid: Reg<U<32>>,
     pub p1_upd: Reg<U<64>>,
     // ---- stage 2 ----
@@ -249,11 +260,13 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub p2_rdl: Reg<U<32>>,
     pub p2_rds: Reg<U<32>>,
     pub p2_st: Reg<U<8>>,
+    pub p2_vote: Reg<U<2>>,
     pub p2_rid: Reg<U<32>>,
     pub p2_upd: Reg<U<64>>,
     // ---- output registers ----
     pub o_ok: Reg<Bit>,
     pub o_st: Reg<U<8>>,
+    pub o_vote: Reg<U<2>>,
     pub o_rid: Reg<U<32>>,
     pub o_rts: Reg<U<64>>,
     pub o_rdl: Reg<U<32>>,
@@ -266,6 +279,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub ms_ever: Reg<Bit>,
     pub ms_peer: Reg<U<2>>,
     pub ms_st: Reg<U<8>>,
+    pub ms_vote: Reg<U<2>>,
     pub ms_rdl: Reg<U<32>>,
     pub ms_rds: Reg<U<32>>,
     pub ms_delay: Reg<U<64>>,
@@ -277,6 +291,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     // from the module header, then delayed as the pipeline (x1, x2, x3).
     pub x1_ok: Reg<Bit>,
     pub x1_sst: Reg<U<8>>,
+    pub x1_vote: Reg<U<2>>,
     pub x1_pst: Reg<U<8>>,
     pub x1_srdl: Reg<U<32>>,
     pub x1_srds: Reg<U<32>>,
@@ -287,6 +302,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub x1_dj: Reg<U<66>>,
     pub x2_ok: Reg<Bit>,
     pub x2_sst: Reg<U<8>>,
+    pub x2_vote: Reg<U<2>>,
     pub x2_pst: Reg<U<8>>,
     pub x2_srdl: Reg<U<32>>,
     pub x2_srds: Reg<U<32>>,
@@ -298,6 +314,7 @@ pub struct SyncStateOf<const TAGGED: bool> {
     pub x2_dj: Reg<U<66>>,
     pub x3_ok: Reg<Bit>,
     pub x3_sst: Reg<U<8>>,
+    pub x3_vote: Reg<U<2>>,
     pub x3_pst: Reg<U<8>>,
     pub x3_srdl: Reg<U<32>>,
     pub x3_srds: Reg<U<32>>,
@@ -332,6 +349,7 @@ impl<const TAGGED: bool>
             Out<U<32>>,
             Out<U<2>>,
             Out<U<32>>,
+            Out<U<2>>,
         ),
     > for SyncStateOf<TAGGED>
 {
@@ -348,7 +366,7 @@ impl<const TAGGED: bool>
             In<U<32>>,
             In<U<32>>,
         ),
-        (synced, stratum, ref_id, ref_ts, root_delay, root_disp, leap, leap_boundary): (
+        (synced, stratum, ref_id, ref_ts, root_delay, root_disp, leap, leap_boundary, clock_leap): (
             Out<Bit>,
             Out<U<8>>,
             Out<U<32>>,
@@ -357,6 +375,7 @@ impl<const TAGGED: bool>
             Out<U<32>>,
             Out<U<2>>,
             Out<U<32>>,
+            Out<U<2>>,
         ),
     ) {
         loop {
@@ -367,9 +386,14 @@ impl<const TAGGED: bool>
             let have = Bit::from(sel.peek().is_some());
             let _ = sel.recv_if(have);
             let s = sel.head();
-            let epoch = Bit::from(TAGGED) & time.get().bit(0);
-            let pop = have & (!Bit::from(TAGGED) | Bit::from(s.epoch == epoch));
-            let in_epoch = !Bit::from(TAGGED) | Bit::from(self.stored_epoch.get() == epoch);
+            // Drain old selections without publishing them or starting grace.
+            // Compare the generation carried from the request through the
+            // filter and selection, including steps skipped by this domain.
+            let epoch = time.get().slice::<0, 16>();
+            let pop = have & (!Bit::from(TAGGED)
+                | (!epoch.bit(15) & Bit::from(s.epoch == epoch)));
+            let in_epoch = !Bit::from(TAGGED)
+                | (!epoch.bit(15) & Bit::from(self.stored_epoch.get() == epoch));
             let usable = s.valid
                 & Bit::from(s.stratum >= U::<8>::from(1u8))
                 & Bit::from(s.stratum <= U::<8>::from(MAX_SRC_STRATUM));
@@ -507,8 +531,10 @@ impl<const TAGGED: bool>
             // 2000–2136. Gregorian 2100 omits the otherwise expected February 29.
             let seconds = now.slice::<32, 32>();
             let since_2000 = seconds - U::<32>::from(3155673600u32);
-            let calendar_input = since_2000 + mux(since_2000 >= 3160771200u32,
-                U::<32>::from(86400u32), U::<32>::from(0u8));
+            // From 2100-02-28, shift by one day within each 1461-day cycle.
+            // Subtracting 1460 days keeps the last 86400 inputs in range.
+            let calendar_input = since_2000 - mux(since_2000 >= 3160771200u32,
+                U::<32>::from(126144000u32), U::<32>::from(0u8));
             let new_calendar = !self.calendar_valid.get() | Bit::from(seconds != self.calendar_second.get());
             let calendar_stage = self.calendar_stage.get();
             let calendar_busy = self.calendar_valid.get() & Bit::from(calendar_stage != 31u8);
@@ -572,7 +598,21 @@ impl<const TAGGED: bool>
             let until_boundary = self.calendar_boundary.get() - seconds;
             let window = self.calendar_window.get()
                 & Bit::from(until_boundary != 0u8) & Bit::from(until_boundary <= 86400u32);
-            let o_leap = mux(o_ok, mux(window, self.leap_vote.get(), U::<2>::from(0u8)), U::<2>::from(3u8));
+            // The clock must still see withdrawals immediately. Only the status
+            // sent to the server waits for the matching peer and stratum.
+            let vote = self.o_vote.get();
+            let publish = window & Bit::from(vote != 3u8);
+            let o_leap = mux(o_ok, mux(publish, vote, U::<2>::from(0u8)), U::<2>::from(3u8));
+            let insertion_edge = new_calendar & self.calendar_window.get()
+                & Bit::from(until_boundary == 0u8) & Bit::from(self.leap_vote.get() == 1u8);
+            let clock_li = mux(o_ok, mux(window | insertion_edge, self.leap_vote.get(), U::<2>::from(0u8)), U::<2>::from(3u8));
+            // A vote can arrive after a reply has already entered the MAC.
+            // Drain ahead of both possible month-end steps, even with LI=0.
+            // Keep the guard across command transfer and epoch propagation.
+            let closing = Bit::from(TAGGED) & self.calendar_window.get()
+                & (Bit::from(until_boundary == 1u8) | Bit::from(until_boundary == 2u8))
+                & Bit::from(now.slice::<26, 6>() == 63u8);
+            let inhibit = Bit::from(TAGGED) & Bit::from(self.tx_guard.get() != 0u8);
             let x1_ok = self.x1_ok.get();
             let x2_ok = self.x2_ok.get();
             let x3_ok = self.x3_ok.get();
@@ -587,6 +627,14 @@ impl<const TAGGED: bool>
                 & Bit::from(self.selection_lost_at.get() == self.ms_lost_at.get()),
                 "selection grace follows the first empty result and is never renewed by another empty result");
             check!(
+                !pending | (!ms_v & self.ms_ever.get() & Bit::from(ms_st >= 1) & Bit::from(ms_st <= 14)),
+                "grace holds a previously usable source after loss of selection"
+            );
+            check!(
+                !(pending | ms_v) | Bit::from(self.leap_vote.get() == self.ms_vote.get()),
+                "a valid or held selection retains its vote"
+            );
+            check!(
                 Bit::from(self.peer.get() == mp)
                     & Bit::from(self.s_st.get() == ms_st)
                     & Bit::from(self.s_rdl.get() == self.ms_rdl.get())
@@ -599,6 +647,12 @@ impl<const TAGGED: bool>
                 "a usable source was popped and has stratum 1..=14"
             );
             // Each pipeline stage holds the expected snapshot.
+            check!(
+                (!x1_ok | Bit::from(self.p1_vote.get() == self.x1_vote.get()))
+                    & (!x2_ok | Bit::from(self.p2_vote.get() == self.x2_vote.get()))
+                    & (!x3_ok | Bit::from(self.o_vote.get() == self.x3_vote.get())),
+                "each valid stage carries its own leap vote"
+            );
             check!(!(self.p1_ok.get() ^ x1_ok) & Bit::from(self.p1_st.get() == self.x1_pst.get()) & Bit::from(self.p1_rid.get() == self.x1_rid.get()) & Bit::from(self.p1_rdl.get() == self.x1_rdl.get()) & Bit::from((self.p1_upd.get() & fmask) == self.x1_rts.get()), "stage 1 holds ok, stratum + 1, our ref id, the root delay and the update time expected");
             check!(Bit::from(self.p1_rds.get() == self.x1_srds.get()) & Bit::from(self.p1_age.get() == x1_age) & Bit::from(self.p1_dj.get() == self.x1_dj.get()), "stage 1 holds source root dispersion, age, disp + abs(offset) + max(jitter, 2^precision)");
             check!(!(self.p2_ok.get() ^ x2_ok) & Bit::from(self.p2_st.get() == self.x2_pst.get()) & Bit::from(self.p2_rid.get() == self.x2_rid.get()) & Bit::from(self.p2_rdl.get() == self.x2_rdl.get()) & Bit::from((self.p2_upd.get() & fmask) == self.x2_rts.get()), "stage 2 holds ok, stratum + 1, our ref id, the root delay and the update time expected");
@@ -662,11 +716,17 @@ impl<const TAGGED: bool>
                         & Bit::from(o_stratum >= 2)
                         & Bit::from(o_stratum <= 15)
                         & Bit::from(o_leap != 3)),
-                "synced: stratum = stratum of the source + 1, in 2..=15, LI 0"
+                "synced: stratum = stratum of the source + 1, in 2..=15, LI 0..=2"
             );
             check!(
                 o_ok | (Bit::from(o_stratum == 16) & Bit::from(o_leap == 3)),
                 "not synced: stratum 16 and LI 3"
+            );
+            let expected_vote = self.x3_vote.get();
+            let warning = Bit::from(expected_vote == 1u8) | Bit::from(expected_vote == 2u8);
+            check!(
+                !o_ok | Bit::from(o_leap == mux(window & warning, expected_vote, U::<2>::from(0u8))),
+                "synced: LI uses the vote of the same selection as the published reference id"
             );
             check!(
                 !o_ok | Bit::from(self.o_rid.get() == self.x3_rid.get()),
@@ -698,6 +758,10 @@ impl<const TAGGED: bool>
                 "synchronised to a stratum 1 source"
             );
             cover!(
+                o_ok & Bit::from(o_leap == 2u8) & Bit::from(clock_li == 0u8),
+                "a withdrawn vote reaches clock control before the new status is published"
+            );
+            cover!(
                 o_ok & Bit::from(o_stratum == 15),
                 "synchronised to a stratum 14 source"
             );
@@ -717,6 +781,8 @@ impl<const TAGGED: bool>
                 pop & usable ? leap_vote: s.leap,
                 !(pop & usable) & ((pop & !start_grace & (!empty | !hold_selection))
                     | (pending & clear_grace)) ? leap_vote: U::<2>::from(0u8),
+                closing ? tx_guard: U::<5>::from(31u8),
+                !closing & inhibit ? tx_guard: self.tx_guard.get() - 1u8,
                 new_calendar ? {
                     calendar_second: seconds, calendar_valid: Bit::One,
                     calendar_stage: U::<5>::from(16u8),
@@ -736,7 +802,7 @@ impl<const TAGGED: bool>
                     calendar_window: month_end,
                 },
                 pop & usable ? {
-                    stored_epoch: s.epoch,
+                    stored_epoch: epoch,
                     peer: s.peer,
                     s_st: s.stratum,
                     s_rdl: s.root_delay,
@@ -748,6 +814,7 @@ impl<const TAGGED: bool>
                 },
                 Bit::One ? {
                     p1_age: age,
+                    p1_vote: self.leap_vote.get(),
                     p1_ok: ok1,
                     p1_dj: dj,
                     p1_rdl: rdl,
@@ -757,6 +824,7 @@ impl<const TAGGED: bool>
                     p1_upd: upd,
                     p2_plo: self.p1_age.get().slice::<0, 32>().zext::<48>() * U::<48>::from(PHI_Q32),
                     p2_phi: self.p1_age.get().slice::<32, 32>().zext::<48>() * U::<48>::from(PHI_Q32),
+                    p2_vote: self.p1_vote.get(),
                     p2_ok: self.p1_ok.get(),
                     p2_dj: increment,
                     p2_rdl: self.p1_rdl.get(),
@@ -764,6 +832,7 @@ impl<const TAGGED: bool>
                     p2_st: self.p1_st.get(),
                     p2_rid: self.p1_rid.get(),
                     p2_upd: self.p1_upd.get(),
+                    o_vote: self.p2_vote.get(),
                     o_ok: ok2,
                     o_st: self.p2_st.get(),
                 },
@@ -781,6 +850,7 @@ impl<const TAGGED: bool>
                     ms_ever: Bit::One,
                     ms_peer: s.peer,
                     ms_st: s.stratum,
+                    ms_vote: s.leap,
                     ms_rdl: s.root_delay,
                     ms_rds: s.root_disp,
                     ms_delay: s.delay,
@@ -790,6 +860,7 @@ impl<const TAGGED: bool>
                     ms_t4: s.t4,
                 },
                 Bit::One ? {
+                    x1_vote: self.ms_vote.get(),
                     x1_ok: e_ok,
                     x1_sst: ms_st,
                     x1_pst: ms_st + U::<8>::from(1u8),
@@ -800,6 +871,7 @@ impl<const TAGGED: bool>
                     x1_rdl: e_rdl,
                     x1_age: m_age,
                     x1_dj: m_dj,
+                    x2_vote: self.x1_vote.get(),
                     x2_ok: x1_ok,
                     x2_sst: self.x1_sst.get(),
                     x2_pst: self.x1_pst.get(),
@@ -811,6 +883,7 @@ impl<const TAGGED: bool>
                     x2_plo: e_plo,
                     x2_phi: e_phi,
                     x2_dj: m_increment,
+                    x3_vote: self.x2_vote.get(),
                     x3_ok: x2_ok,
                     x3_sst: self.x2_sst.get(),
                     x3_pst: self.x2_pst.get(),
@@ -824,12 +897,13 @@ impl<const TAGGED: bool>
             });
 
             synced.set(o_ok);
-            stratum.set(o_stratum);
+            stratum.set(o_stratum | mux(inhibit, U::<8>::from(crate::ntp_types::TX_GUARD), U::<8>::from(0u8)));
             ref_id.set(self.o_rid.get());
             ref_ts.set(self.o_rts.get());
             root_delay.set(self.o_rdl.get());
             root_disp.set(self.o_rds.get());
             leap.set(o_leap);
+            clock_leap.set(clock_li);
             leap_boundary.set(self.calendar_boundary.get());
         }
     }

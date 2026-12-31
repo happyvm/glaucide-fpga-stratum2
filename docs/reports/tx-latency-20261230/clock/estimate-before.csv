@@ -1,0 +1,8 @@
+module,lut,ff,dsp,carry4,reg_model_ns,port_model_ns
+lat,64,0,0,32,0,3.3
+route,8,2,0,0,2.2,2.2
+arb4,151,2,0,0,2.2,2.2
+arb6,383,2,0,0,2.2,2.2
+uarb4,175,2,0,0,2.2,2.2
+uarb6,399,2,0,0,2.2,2.2
+eth_tx_fcs,971,87,0,12,6.4,6.8

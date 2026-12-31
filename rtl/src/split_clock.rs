@@ -3,7 +3,7 @@
 //! 25MHz discipline domains. A step is an event, never a stretched level.
 use crate::clocks::{ClkNet50 as N, ClkSync25 as S};
 use crate::config::ConfigSet;
-use crate::ntp_types::Sample;
+use crate::ntp_types::{PollMiss, Sample};
 use txhdl::comp::{
     chan, join2, mux, signal, tie, Clock, DefaultClock as F, In, Out, Reg, Rx, Tx, Unit,
 };
@@ -112,11 +112,14 @@ impl<T: Transaction + Value, W: Clock, R: Clock>
     }
 }
 
-/// Keep the clock generation in the lowest, unused bit of the exported
-/// time snapshot. Wire timestamps use the most significant 64 bits.
+/// Never reuse a valid generation while an RX timestamp may still exist.
+/// Bits 14..0 count applied steps. Bit 15 latches exhaustion until the
+/// common reset also flushes the queues. Bit 0 keeps tracking parity for
+/// the existing UART records even after exhaustion. Wire timestamps
+/// use only the most significant 64 bits of the snapshot.
 #[derive(Trace, Default)]
 pub struct EpochTime {
-    pub epoch: Reg<Bit, F>,
+    pub epoch: Reg<U<16>, F>,
 }
 
 #[lower]
@@ -128,9 +131,10 @@ impl Unit<(In<U<96>, F>, In<Bit, F>), Out<U<96>, F>> for EpochTime {
     ) {
         loop {
             F::rising().await;
-            let epoch = self.epoch.get() ^ stepped.get();
+            let old = self.epoch.get();
+            let epoch = (old + stepped.get().zext::<16>()) | (old & U::<16>::from(0x8000u16));
             self.epoch.set(epoch);
-            snapshot.set(time.get().slice::<1, 95>().concat::<1, 96>(epoch.zext::<1>()));
+            snapshot.set(time.get().slice::<16, 80>().concat::<16, 96>(epoch));
         }
     }
 }
@@ -143,6 +147,8 @@ pub struct ClockCommand {
 }
 #[derive(Transaction, Value, Clone, Copy, Default, Debug)]
 pub struct SyncStatus {
+    /// Clock generation used to qualify this snapshot in SyncState.
+    pub epoch: U<16>,
     pub synced: Bit,
     pub stratum: U<8>,
     pub rid: U<32>,
@@ -246,7 +252,11 @@ impl<D: Clock, const DIV: u8> Unit<In<U<96>, F>, Out<U<96>, D>> for TimeFeed<D, 
 }
 
 #[derive(Trace, Default)]
-pub struct StatusSend {}
+pub struct StatusSend {
+    /// Match SyncState's p1_ok, p2_ok and o_ok on every discipline edge,
+    /// including cycles skipped by the backpressured event channel.
+    pub epochs: Reg<U<48>, S>,
+}
 #[lower]
 impl
     Unit<
@@ -258,13 +268,14 @@ impl
             In<U<64>, S>,
             In<U<32>, S>,
             In<U<32>, S>,
+            In<U<96>, S>,
         ),
         Tx<SyncStatus, S>,
     > for StatusSend
 {
     async fn run(
         &mut self,
-        (sy, st, id, id6, ts, dl, ds): (
+        (sy, st, id, id6, ts, dl, ds, time): (
             In<Bit, S>,
             In<U<8>, S>,
             In<U<32>, S>,
@@ -272,13 +283,17 @@ impl
             In<U<64>, S>,
             In<U<32>, S>,
             In<U<32>, S>,
+            In<U<96>, S>,
         ),
         out: Tx<SyncStatus, S>,
     ) {
         loop {
             S::rising().await;
+            let epochs = self.epochs.get();
+            self.epochs.set((epochs << 16u32) | time.get().slice::<0, 16>().zext::<48>());
             if out.ready().to_bool() {
                 out.send(SyncStatus {
+                    epoch: epochs.slice::<32, 16>(),
                     synced: sy.get(),
                     stratum: st.get(),
                     rid: id.get(),
@@ -293,6 +308,7 @@ impl
 }
 #[derive(Trace, Default)]
 pub struct StatusReceive {
+    pub epoch: Reg<U<16>, N>,
     pub sy: Reg<Bit, N>,
     pub st: Reg<U<8>, N>,
     pub id: Reg<U<32>, N>,
@@ -304,7 +320,7 @@ pub struct StatusReceive {
 #[lower]
 impl
     Unit<
-        Rx<SyncStatus, N>,
+        (Rx<SyncStatus, N>, In<U<96>, N>),
         (
             Out<Bit, N>,
             Out<U<8>, N>,
@@ -318,7 +334,7 @@ impl
 {
     async fn run(
         &mut self,
-        inp: Rx<SyncStatus, N>,
+        (inp, time): (Rx<SyncStatus, N>, In<U<96>, N>),
         (out_sy, out_st, out_id, out_id6, out_ts, out_dl, out_ds): (
             Out<Bit, N>,
             Out<U<8>, N>,
@@ -334,9 +350,21 @@ impl
             let v = inp.head();
             let pop = Bit::from(inp.peek().is_some());
             let _ = inp.recv_if(pop);
-            with!(self<={pop ? {sy:v.synced,st:v.stratum,id:v.rid,id6:v.rid6,ts:v.rts,dl:v.rdl,ds:v.rds}});
-            out_sy.set(self.sy.get());
-            out_st.set(self.st.get());
+            with!(self <= {
+                pop ? {
+                    epoch: v.epoch, sy: v.synced, st: v.stratum,
+                    id: v.rid, id6: v.rid6, ts: v.rts, dl: v.rdl, ds: v.rds,
+                },
+            });
+            // The time feed can report a step before the discipline sees it.
+            // Gate the held status and any old snapshots still in flight.
+            let epoch = time.get().slice::<0, 16>();
+            let current = !epoch.bit(15) & Bit::from(self.epoch.get() == epoch);
+            out_sy.set(current & self.sy.get());
+            // Mask the old LI and stratum, but keep the drain request until
+            // the slow domain publishes the end of the guard.
+            let guard = self.st.get() & U::<8>::from(crate::ntp_types::TX_GUARD);
+            out_st.set(mux(current, self.st.get(), U::<8>::from(16u8) | guard));
             out_id.set(self.id.get());
             out_id6.set(self.id6.get());
             out_ts.set(self.ts.get());
@@ -450,7 +478,7 @@ impl<const MASK_STEP: bool> Unit<Rx<ClockCommand, F>, (Out<U<32>, F>, Out<U<96>,
 pub struct SlowDiscipline<C: ConfigSet> {
     pub engine: crate::sync25::client_sync::ClientSync<C, true>,
     pub samples: EventCross<Sample, N, S>,
-    pub misses: EventCross<U<2>, N, S>,
+    pub misses: EventCross<PollMiss, N, S>,
     pub status_send: StatusSend,
     pub status_cross: EventCross<SyncStatus, S, N>,
     pub status_receive: StatusReceive,
@@ -472,7 +500,7 @@ impl<C: ConfigSet> Default for SlowDiscipline<C> {
 #[lower]
 impl<C: ConfigSet>
     Unit<
-        (In<U<96>, S>, Rx<Sample, N>, Rx<U<2>, N>),
+        (In<U<96>, S>, Rx<Sample, N>, Rx<PollMiss, N>, In<U<96>, N>),
         (
             Out<Bit, N>,
             Out<U<8>, N>,
@@ -487,7 +515,7 @@ impl<C: ConfigSet>
 {
     async fn run(
         &mut self,
-        (time, samples, miss): (In<U<96>, S>, Rx<Sample, N>, Rx<U<2>, N>),
+        (time, samples, miss, net_time): (In<U<96>, S>, Rx<Sample, N>, Rx<PollMiss, N>, In<U<96>, N>),
         (sy, st, id, id6, ts, dl, ds, commands): (
             Out<Bit, N>,
             Out<U<8>, N>,
@@ -500,7 +528,7 @@ impl<C: ConfigSet>
         ),
     ) {
         let (a, b) = chan::<Sample, S>();
-        let (c, d) = chan::<U<2>, S>();
+        let (c, d) = chan::<PollMiss, S>();
         let (e, f) = chan::<SyncStatus, S>();
         let (g, h) = chan::<SyncStatus, N>();
         let (so, si) = signal::<Bit, S>();
@@ -513,6 +541,7 @@ impl<C: ConfigSet>
         let (trmo, trmi) = signal::<U<32>, S>();
         let (steo, stei) = signal::<U<96>, S>();
         let (eno, eni) = signal::<Bit, S>();
+        let status_time = time.clone();
         join2(
             join2(self.samples.run(samples, a), self.misses.run(miss, c)),
             join2(
@@ -531,11 +560,11 @@ impl<C: ConfigSet>
                 join2(
                     join2(
                         self.status_send
-                            .run((si, slow_st_i, ii, i6i, ti, slow_dl_i, slow_ds_i), e),
+                            .run((si, slow_st_i, ii, i6i, ti, slow_dl_i, slow_ds_i, status_time), e),
                         self.status_cross.run(f, g),
                     ),
                     join2(
-                        self.status_receive.run(h, (sy, st, id, id6, ts, dl, ds)),
+                        self.status_receive.run((h, net_time), (sy, st, id, id6, ts, dl, ds)),
                         self.command_send.run((trmi, stei, eni), commands),
                     ),
                 ),

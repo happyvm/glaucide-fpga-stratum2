@@ -22,16 +22,14 @@ fn check_poll_sequences<const TAGGED: bool>(v6: bool, base: u8) {
             if TAGGED {
                 b.confirm(q.t1(), t1);
             }
-            match case >> (2 * i) & 3 {
+            let outcome = case >> (2 * i) & 3;
+            match outcome {
                 0 => {
                     b.feed(rfc_time_reply(&q, t1));
                     samples += 1;
                 }
-                1 => { /* Deadline is checked before starting the next poll. */ }
-                2 => {
-                    b.feed(kod_reply(&q, peer, b"INIT"));
-                    misses += 1;
-                }
+                1 => {}
+                2 => b.feed(kod_reply(&q, peer, b"INIT")),
                 3 => {
                     b.feed(kod_reply(&q, peer, b"RATE"));
                     misses += 1;
@@ -47,9 +45,23 @@ fn check_poll_sequences<const TAGGED: bool>(v6: bool, base: u8) {
             } else {
                 2 * SEC
             };
-            expect_next_poll(&mut b, interval);
-            if case >> (2 * i) & 3 == 1 {
+            // INIT and silence both leave the poll open. Their only miss
+            // occurs at the deadline, even when RATE has delayed the retry.
+            if matches!(outcome, 1 | 2) {
+                let deadline = u64::from(DEADLINE_S) * SEC;
+                b.advance(deadline - POLL_TICK, 1, 300);
+                assert_eq!(b.reqs.len(), i + 1);
+                assert_eq!(b.misses.len(), misses, "early miss, pattern {case:08b}, poll {i}");
+                b.advance(POLL_TICK, 1, 300);
                 misses += 1;
+                assert_eq!(b.misses.len(), misses, "deadline, pattern {case:08b}, poll {i}");
+                if interval > deadline {
+                    assert_eq!(b.reqs.len(), i + 1);
+                    expect_next_poll(&mut b, interval - deadline);
+                }
+                assert_eq!(b.reqs.len(), i + 2);
+            } else {
+                expect_next_poll(&mut b, interval);
             }
             assert_eq!(
                 b.misses.len(),
@@ -71,6 +83,7 @@ fn rfc5905_s13_2_every_four_poll_outcome_sequence_paces_legacy_peers() {
 fn rfc5905_s13_2_every_four_poll_outcome_sequence_paces_native_peers() {
     for v6 in [false, true] {
         check_poll_sequences::<false>(v6, 6);
+        check_poll_sequences::<true>(v6, 6);
     }
 }
 
@@ -122,7 +135,6 @@ fn rfc5905_s7_4_disabled_association_forgets_rate_deny_and_restrict() {
     for v6 in [false, true] {
         for code in [b"RATE", b"DENY", b"RSTR"] {
             for phase in 0..8 {
-                check_reopen_after_kiss::<false>(v6, code, phase);
                 check_reopen_after_kiss::<false>(v6, code, phase);
                 check_reopen_after_kiss::<true>(v6, code, phase);
             }

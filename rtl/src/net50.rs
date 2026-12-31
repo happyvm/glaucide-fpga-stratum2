@@ -94,6 +94,8 @@ pub mod udp6_tx32;
 pub mod udp_arb32;
 #[path = "udp_rx32.rs"]
 pub mod udp_rx32;
+#[path = "tx_schedule.rs"]
+pub mod tx_schedule;
 pub mod config {
     pub use super::config_clocked::Config;
     pub use crate::config::*;

@@ -1,0 +1,24 @@
+[tasks]
+cover
+bmc
+
+[options]
+multiclock on
+cover: mode cover
+cover: depth 28
+bmc: mode bmc
+bmc: depth 15
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal -sv -noautowire stage.sv
+hierarchy -top arty_top_core_rx_path_data
+proc
+delete -output w:*
+opt_clean -purge
+prep -top arty_top_core_rx_path_data
+
+[files]
+stage.sv

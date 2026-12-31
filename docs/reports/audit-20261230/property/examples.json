@@ -1,0 +1,5 @@
+{
+  "atomic_vote": [31, -1, 0, 1, 1],
+  "grace_expiry_vote": [13209, -1, 1, 0],
+  "grace_lock_vote": [13209, -1, 1, 0]
+}

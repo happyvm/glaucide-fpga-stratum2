@@ -13,7 +13,7 @@ use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::config::{Board, BoardFrance, ConfigSet};
 use ntp_fpga::ntp_client32::{NtpClient32 as NtpClient, DEADLINE_S, RES_TRIES};
 use ntp_fpga::ntp_client32::NtpClient32Of;
-use ntp_fpga::ntp_types::{Sample, PHI_Q32};
+use ntp_fpga::ntp_types::{PollMiss, Sample, PHI_Q32};
 use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use ntp_fpga::udp4_tx::UdpTxReq;
@@ -113,12 +113,14 @@ struct Bench<F: Future<Output = ()>> {
     req6: Rx<Udp6TxReq>,
     pay6: Rx<FrameByte>,
     samples: Rx<Sample>,
-    miss: Rx<U<2>>,
+    miss: Rx<PollMiss>,
     // ---- test side state
     t: usize,
     /// Driven `time` (96 bits); `tick` is added after every cycle.
     now: u128,
     tick: u128,
+    /// Simulate a T4 captured before a clock correction, still in the RX queue.
+    rx_epoch_override: Option<u16>,
     /// Neighbor tables (IPv4 keys zero extended).
     tab4: HashMap<u128, u64>,
     tab6: HashMap<u128, u64>,
@@ -126,14 +128,18 @@ struct Bench<F: Future<Output = ()>> {
     all_found: bool,
     /// A resolve teaches its address at once.
     learn: bool,
+    /// Delay ARP / ND acknowledgements while a poll is in progress.
+    hold_lookup: bool,
     rsp4: VecDeque<ArpEntry>,
     rsp6: VecDeque<ArpEntry>,
     lookups: Vec<(bool, u128, usize)>,
     resolves: Vec<(bool, u128, usize)>,
+    signed_slots: bool,
     open: [VecDeque<ReqOut>; 2],
     reqs: Vec<ReqOut>,
     samples_got: Vec<(Sample, usize)>,
     misses: Vec<(u8, usize)>,
+    withdrawals: Vec<(u8, u16)>,
     /// Replies to feed: (meta sent?, reply, next byte).
     inq: VecDeque<(bool, Reply, usize)>,
     /// `pay4`/`pay6` are not read while set.
@@ -199,7 +205,7 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
     let (q6_t, req6) = chan::<Udp6TxReq, DefaultClock>();
     let (p6_t, pay6) = chan::<FrameByte, DefaultClock>();
     let (s_t, samples) = chan::<Sample, DefaultClock>();
-    let (m_t, miss) = chan::<U<2>, DefaultClock>();
+    let (m_t, miss) = chan::<PollMiss, DefaultClock>();
     let mut it = up_in.into_iter();
     let (a0, v0, e0) = it.next().unwrap();
     let (a1, v1, e1) = it.next().unwrap();
@@ -272,18 +278,22 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
         t: 0,
         now: (T0 as u128) << 32,
         tick: 0,
+        rx_epoch_override: None,
         tab4: HashMap::new(),
         tab6: HashMap::new(),
         all_found: true,
         learn: false,
+        hold_lookup: false,
         rsp4: VecDeque::new(),
         rsp6: VecDeque::new(),
         lookups: vec![],
         resolves: vec![],
+        signed_slots: C::UPSTREAM_CMAC.iter().any(|&(id, _)| id != 0),
         open: Default::default(),
         reqs: vec![],
         samples_got: vec![],
         misses: vec![],
+        withdrawals: vec![],
         inq: VecDeque::new(),
         hold_pay: false,
         hold_miss: false,
@@ -412,7 +422,8 @@ impl<F: Future<Output = ()>> Bench<F> {
                     }
                     o.bytes.push(b.data.raw() as u8);
                     let last = b.last.to_bool();
-                    assert_eq!(last, o.bytes.len() == 48, "last on byte 47 only");
+                    assert!(o.len == 48 || (self.signed_slots && o.len == 68));
+                    assert_eq!(last, o.bytes.len() == usize::from(o.len), "last at declared length");
                     if last {
                         self.reqs.push(self.open[v6 as usize].pop_front().unwrap());
                     }
@@ -426,18 +437,21 @@ impl<F: Future<Output = ()>> Bench<F> {
         }
         if !self.hold_miss {
             if let Some(m) = self.miss.recv() {
-                self.misses.push((m.raw() as u8, t));
+                self.misses.push((m.peer.raw() as u8, t));
+                if m.demobilize.to_bool() {
+                    self.withdrawals.push((m.peer.raw() as u8, m.epoch.raw() as u16));
+                }
             }
         }
         // ---- inputs
         if let Some(r) = self.rsp4.front() {
-            if self.arp_rsp_t.ready().to_bool() {
+            if !self.hold_lookup && self.arp_rsp_t.ready().to_bool() {
                 self.arp_rsp_t.send(*r);
                 self.rsp4.pop_front();
             }
         }
         if let Some(r) = self.rsp6.front() {
-            if self.nd_rsp_t.ready().to_bool() {
+            if !self.hold_lookup && self.nd_rsp_t.ready().to_bool() {
                 self.nd_rsp_t.send(*r);
                 self.rsp6.pop_front();
             }
@@ -446,6 +460,7 @@ impl<F: Future<Output = ()>> Bench<F> {
             if !*sent {
                 if self.meta_t.ready().to_bool() {
                     self.meta_t.send(Meta {
+                        rx_epoch: U::from(self.rx_epoch_override.unwrap_or(self.now as u16)),
                         family: Bit::from_bool(r.v6),
                         src: U::<128>::new(r.src),
                         dst: U::<128>::new(if r.v6 { GUA } else { LOCAL4 as u128 }),
@@ -1270,6 +1285,7 @@ fn check_invalid_replies() {
         // KoD with a wrong origin
         let mut r = g.clone();
         r.pay[1] = 0;
+        r.pay[12..16].copy_from_slice(b"DENY");
         r.pay[24..32].copy_from_slice(&(t1 ^ 0x100).to_be_bytes());
         bad.push(r);
         // short (47 bytes)
@@ -1297,7 +1313,7 @@ fn native_spoofed_replies_dropped() {
     check_invalid_replies();
 }
 
-/// Authentic but unusable replies (KoD, stratum 16, leap 3): no sample, one
+/// Authentic but unusable replies (RATE, stratum 16, leap 3): no sample, one
 /// miss at once, the request is closed.
 #[test]
 fn unusable_replies_are_misses() {
@@ -1306,12 +1322,15 @@ fn unusable_replies_are_misses() {
         let mut r = good_reply(&q, peer, 0);
         r.pay[0] = (li << 6) | (4 << 3) | 4;
         r.pay[1] = st;
+        if st == 0 {
+            r.pay[12..16].copy_from_slice(b"RATE");
+        }
         b.feed(r);
         assert!(b.samples_got.is_empty());
         assert_eq!(b.misses.iter().map(|m| m.0).collect::<Vec<_>>(), vec![0]);
         b.feed(good_reply(&q, peer, 0));
         assert!(b.samples_got.is_empty(), "request closed");
-        b.advance(SEC + SEC / 2, 3, 50);
+        b.advance(2 * SEC, 4, 100);
         assert_eq!(b.misses.len(), 1, "no deadline miss after it");
     }
 }
@@ -1327,14 +1346,22 @@ fn classify_leap_and_stratum() {
                     reply.pay[1] = stratum;
                     b.feed(reply.clone());
                     let usable = (1..=15).contains(&stratum) && leap != 3;
+                    // The fixture uses GPS\0 as RefID. At stratum zero it
+                    // carries no action, even with the alarm bits set.
+                    let ignored = stratum == 0;
+                    let missed = !usable && !ignored;
                     assert_eq!(b.samples_got.len(), usize::from(usable));
-                    assert_eq!(b.misses.len(), usize::from(!usable));
+                    assert_eq!(b.misses.len(), usize::from(missed));
                     if usable {
                         check_good(&b.samples_got[0].0, &poll, &reply, 0);
                     }
-                    b.feed(good_reply(&poll, peer, 0));
-                    assert_eq!(b.samples_got.len(), usize::from(usable));
-                    assert_eq!(b.misses.len(), usize::from(!usable));
+                    let follow_up = good_reply(&poll, peer, 0);
+                    b.feed(follow_up.clone());
+                    assert_eq!(b.samples_got.len(), usize::from(usable || ignored));
+                    assert_eq!(b.misses.len(), usize::from(missed));
+                    if ignored {
+                        check_good(&b.samples_got[0].0, &poll, &follow_up, 0);
+                    }
                 }
             }
         }
@@ -1791,6 +1818,8 @@ include!("support/ntp_rfc_exchange.rs");
 include!("support/ntp_rfc_poll.rs");
 include!("support/ntp_rfc_fields.rs");
 include!("support/ntp_rfc_poll_matrix.rs");
+include!("support/ntp_kod.rs");
+include!("support/ntp_kod_policy.rs");
 
 // ------------------------------------------------------------ F9: KoD
 
@@ -1878,8 +1907,8 @@ fn kod_rate_backs_off() {
 
 /// DENY / RSTR (F9): one miss, then the slot sends no more requests; each
 /// later poll start (every 2^poll s) is a miss at once, so the clock filter
-/// ages the peer out. Another kiss code ("INIT") changes nothing: one miss
-/// and the iburst continues.
+/// sees the withdrawal first and silence thereafter. With only INIT, the
+/// outstanding poll expires at its ordinary deadline and iburst continues.
 #[test]
 fn kod_deny_and_rstr_kill_the_slot() {
     for code in [b"DENY", b"RSTR"] {
@@ -1898,7 +1927,7 @@ fn kod_deny_and_rstr_kill_the_slot() {
         })
     });
     assert_eq!(secs, vec![0, 2, 4, 6, 22], "{secs:?}");
-    assert_eq!(misses.len(), 1);
+    assert_eq!(misses, [DEADLINE_S]);
 }
 
 /// A KoD with a wrong Origin is nothing (no back-off, no kill); disabling
@@ -2229,8 +2258,8 @@ fn native_corrupt_and_short_kisses_do_not_close_a_poll() {
     check_corrupt_and_short_kisses();
 }
 
-fn next_poll_after_stalled_miss(code: &[u8; 4]) -> u32 {
-    let mut b = bench();
+fn next_poll_after_stalled_miss<const TAGGED: bool>(code: &[u8; 4]) -> u32 {
+    let mut b = bench_profile::<TAGGED>();
     b.poll.set(U::from(4u8));
     for (slot, (peer, v6)) in [(PEER4 as u128, false), (PEER6, true), (PEER6_LL, true)]
         .into_iter()
@@ -2240,9 +2269,28 @@ fn next_poll_after_stalled_miss(code: &[u8; 4]) -> u32 {
     }
     b.wait_reqs(3);
     b.hold_miss = true;
-    for (peer, code) in [(PEER4 as u128, b"INIT"), (PEER6, b"INIT"), (PEER6_LL, code)] {
-        let request = b.reqs.iter().find(|q| q.dst_ip == peer).unwrap().clone();
-        b.feed(kod_reply(&request, peer, code));
+    for (slot, q) in b.reqs.clone().into_iter().enumerate() {
+        if TAGGED {
+            b.confirm(q.t1(), q.t1());
+        }
+        // Fill both entries with an alarm and an unsynchronised response.
+        // The third real miss must wait until the consumer resumes.
+        if slot == 2 {
+            assert!(b.miss.peek().is_some());
+            b.feed(kod_reply(&q, q.dst_ip, code));
+            if code == b"RATE" {
+                continue;
+            }
+            // An informational kiss cannot block RX even with the miss
+            // queue full. The following stratum-16 response closes the poll.
+        }
+        let mut alarm = good_reply(&q, q.dst_ip, 0);
+        if slot == 0 {
+            alarm.pay[0] |= 3 << 6;
+        } else {
+            alarm.pay[1] = 16;
+        }
+        b.feed(alarm);
     }
     b.run(250);
     assert!(b.misses.is_empty() && b.samples_got.is_empty());
@@ -2265,22 +2313,24 @@ fn next_poll_after_stalled_miss(code: &[u8; 4]) -> u32 {
 
 #[test]
 fn unknown_kiss_preserves_iburst_after_a_stalled_miss() {
-    assert_eq!(next_poll_after_stalled_miss(b"INIT"), 2);
+    assert_eq!(next_poll_after_stalled_miss::<false>(b"INIT"), 2);
 }
 
 #[test]
 fn native_unknown_kiss_preserves_iburst_after_a_stalled_miss() {
-    assert_eq!(next_poll_after_stalled_miss(b"INIT"), 2);
+    for code in [b"INIT", b"STEP", b"NOPE"] {
+        assert_eq!(next_poll_after_stalled_miss::<true>(code), 2);
+    }
 }
 
 #[test]
 fn rate_backs_off_once_when_miss_output_is_blocked() {
-    assert_eq!(next_poll_after_stalled_miss(b"RATE"), 32);
+    assert_eq!(next_poll_after_stalled_miss::<false>(b"RATE"), 32);
 }
 
 #[test]
 fn native_rate_backs_off_once_when_miss_output_is_blocked() {
-    assert_eq!(next_poll_after_stalled_miss(b"RATE"), 32);
+    assert_eq!(next_poll_after_stalled_miss::<true>(b"RATE"), 32);
 }
 
 #[test]
@@ -2397,7 +2447,7 @@ fn client_discards_a_pre_step_poll_even_if_the_stamp_arrives_late() {
     b.slot(0, PEER4 as u128, false, true);
     b.until_reqs(1, 300);
     let q = b.reqs[0].clone();
-    b.now ^= 1; // generation carried in the low bit of the clock snapshot
+    b.now += 1;
     b.confirm(q.t1(), q.t1() + 91);
     b.feed(good_reply(&q, PEER4 as u128, 0));
     assert!(b.samples_got.is_empty());
@@ -2427,8 +2477,8 @@ fn acquisition_step_retires_old_requests_and_restarts_the_burst_only_once() {
         assert_eq!(b.samples_got.len(), i);
     }
     // Further changes of epoch cannot reopen the burst.
-    for _ in 0..2 {
-        b.now ^= 1;
+    for steps in [2, 4] {
+        b.now += steps;
         b.run(100);
     }
     b.advance(63 * SEC, 1, 300);
@@ -2456,10 +2506,215 @@ fn acquisition_step_preserves_rate_at_the_cap_and_disabled_peers() {
             b.set_ntp(4_006_358_000 * SEC);
             b.now |= 1;
             b.run(300);
+            b.now += 4;
+            b.run(100);
             b.advance((wait_s - 1) * SEC, 1, 300);
             assert_eq!(b.reqs.len(), 1);
             b.advance(SEC, 1, 300);
             assert_eq!(b.reqs.len(), if code == b"RATE" { 2 } else { 1 });
+        }
+    }
+}
+
+#[test]
+fn client_generation_retries_an_interrupted_last_burst_lookup_after_two_seconds() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for poll in [6u8, 10] {
+            let mut b = bench_profile::<true>();
+            b.now |= 1; // Acquisition has already rebased this association.
+            b.poll.set(U::from(poll));
+            b.slot(0, peer, v6, true);
+            for i in 0..3 {
+                if i != 0 {
+                    b.advance(2 * SEC, 1, 200);
+                }
+                b.until_reqs(i + 1, 300);
+                let q = b.reqs[i].clone();
+                b.confirm(q.t1(), q.t1());
+                b.feed(good_reply(&q, peer, 0));
+            }
+            let regular = SEC << poll;
+            let backoff = (2 * regular).min(1024 * SEC);
+            // Interrupt the final iburst poll, the first regular poll and
+            // the next poll under RATE backoff.
+            for (i, interval) in [2 * SEC, regular, backoff].into_iter().enumerate() {
+                let sent = 3 + i;
+                // Also cancel a final negative acknowledgement that would
+                // otherwise exhaust resolution and report a spurious miss.
+                let last_try = poll == 10 && i == 0;
+                if last_try {
+                    b.all_found = false;
+                    b.advance(interval, 1, 200);
+                    for _ in 1..RES_TRIES - 1 {
+                        b.advance(SEC / 32, 1, 100);
+                    }
+                    assert_eq!(b.resolves.len(), usize::from(RES_TRIES - 1));
+                }
+                let lookups = b.lookups.len();
+                b.hold_lookup = true;
+                b.advance(if last_try { SEC / 32 } else { interval }, 1, 200);
+                assert_eq!(b.lookups.len(), lookups + 1);
+                assert_eq!(b.rsp4.len() + b.rsp6.len(), 1);
+                assert_eq!(b.reqs.len(), sent);
+                b.now += 4;
+                b.run(20);
+                b.all_found = true;
+                b.hold_lookup = false;
+                b.run(100);
+                assert!(b.rsp4.is_empty() && b.rsp6.is_empty());
+                assert_eq!(b.misses.len(), usize::from(i == 2));
+                b.advance(interval - SEC / 64, 1, 200);
+                assert_eq!(b.lookups.len(), lookups + 1, "early retry of poll {sent}");
+                assert_eq!(b.reqs.len(), sent);
+                b.advance(SEC / 64, 1, 200);
+                assert_eq!(b.reqs.len(), sent + 1, "missing poll {} after rebase", sent + 1);
+                let q = b.reqs[sent].clone();
+                b.confirm(q.t1(), q.t1());
+                if i == 1 {
+                    b.feed(kod_reply(&q, peer, b"RATE"));
+                } else {
+                    b.feed(good_reply(&q, peer, 0));
+                }
+            }
+            assert_eq!(b.samples_got.len(), 5);
+            assert_eq!(b.misses.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn client_generation_rebases_all_slots_after_unobserved_steps() {
+    let peers = [(PEER4 as u128, false), (PEER6, true), (PEER4_OFF as u128, false), (PEER6_LL, true)];
+    for steps in [2u16, 4, 0x4000] {
+        let mut b = bench_profile::<true>();
+        b.rnd_seq = true;
+        for (slot, (ip, v6)) in peers.into_iter().enumerate() {
+            b.slot(slot, ip, v6, true);
+        }
+        b.wait_reqs(4);
+        // The network sees only the final snapshot of the corrected clock.
+        b.set_ntp(T0 - 10 * SEC);
+        b.now |= u128::from(steps);
+        for q in b.reqs.clone() {
+            b.confirm(q.t1(), T0);
+            b.feed(rfc_time_reply(&q, T0));
+        }
+        assert!(b.samples_got.is_empty() && b.misses.is_empty());
+        b.advance(2 * SEC - SEC / 64, 1, 100);
+        assert_eq!(b.reqs.len(), 4);
+        for slot in 0..4 {
+            b.advance(if slot == 0 { SEC / 64 } else { SEC / 4 }, 1, 200);
+            assert_eq!(b.reqs.len(), 5 + slot);
+            let fresh = b.reqs[4 + slot].clone();
+            let stamp = b.ntp();
+            b.confirm(fresh.t1(), stamp);
+            b.feed(rfc_time_reply(&fresh, stamp));
+            assert_eq!(b.samples_got.len(), slot + 1);
+            assert_eq!(b.samples_got[slot].0.peer.raw(), slot as u128);
+            assert_eq!(b.samples_got[slot].0.epoch, U::from(steps));
+        }
+        assert!(b.misses.is_empty());
+    }
+}
+
+#[test]
+fn client_generation_checks_the_rx_stamp_and_exhausted_tags() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for generation in [0x4005u16, 0x8000, 0xffff] {
+            let mut b = bench_profile::<true>();
+            b.now |= u128::from(generation);
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let q = b.reqs[0].clone();
+            b.confirm(q.t1(), T0);
+            let reply = rfc_time_reply(&q, T0);
+            for change in [2, 4, 0x4000, 0x8000] {
+                b.rx_epoch_override = Some(generation ^ change);
+                b.feed(reply.clone());
+                assert!(b.samples_got.is_empty());
+            }
+            b.rx_epoch_override = None;
+            b.feed(reply);
+            assert_eq!(b.samples_got.len(), usize::from(generation < 0x8000));
+            assert!(b.misses.is_empty());
+        }
+    }
+}
+
+#[test]
+fn client_generation_preserves_queued_samples_but_discards_stalled_work() {
+    let mut b = bench_profile::<true>();
+    b.slot(0, PEER4 as u128, false, true);
+    b.slot(1, PEER6, true, true);
+    b.slot(2, PEER4_OFF as u128, false, true);
+    b.wait_reqs(3);
+    b.hold_samples = true;
+    for q in b.reqs.clone() {
+        b.confirm(q.t1(), q.t1());
+        b.feed(rfc_time_reply(&q, q.t1()));
+    }
+    // Two accepted samples are in the channel. The third is still private.
+    assert!(b.samples.peek().is_some());
+    b.now += 4;
+    b.run(100);
+    b.hold_samples = false;
+    b.run(100);
+    assert_eq!(b.samples_got.len(), 2);
+    for (i, (s, _)) in b.samples_got.iter().enumerate() {
+        assert_eq!(s.peer.raw(), i as u128);
+        assert_eq!(s.epoch.raw(), 0);
+    }
+    b.advance(2 * SEC, 1, 200);
+    let fresh = b.reqs[3].clone();
+    b.confirm(fresh.t1(), fresh.t1());
+    b.feed(rfc_time_reply(&fresh, fresh.t1()));
+    assert_eq!(b.samples_got.len(), 3);
+    assert_eq!(b.samples_got[2].0.epoch.raw(), 4);
+}
+
+#[test]
+fn client_generation_invalidates_xleave_history_before_and_during_retry() {
+    for (peer, v6) in [(PEER4 as u128, false), (PEER6, true)] {
+        for mid_packet in [false, true] {
+            let mut b = bench_config::<true, InterleavedPeer>();
+            b.now |= 1; // acquisition already handled
+            b.slot(0, peer, v6, true);
+            b.until_reqs(1, 300);
+            let first = b.reqs[0].clone();
+            b.confirm(first.t1(), T0);
+            b.feed(rfc_time_reply(&first, T0));
+            assert_eq!(b.samples_got.len(), 1);
+            if mid_packet {
+                b.hold_pay = true;
+                b.advance(2 * SEC, 1, 150);
+                assert!(!b.open[usize::from(v6)].is_empty());
+            }
+            b.now += 4;
+            b.hold_pay = false;
+            b.run(150);
+            if mid_packet {
+                let crossing = b.reqs[1].clone();
+                assert_ne!(&crossing.bytes[24..40], &[0; 16]);
+                b.confirm(crossing.t1(), b.ntp());
+                b.feed(rfc_time_reply(&crossing, b.ntp()));
+                assert_eq!(b.samples_got.len(), 1);
+            }
+            // The first classic request after the step is lost. Replacing
+            // its nonce must never revive the previous generation's cookie.
+            let before = 1 + usize::from(mid_packet);
+            b.advance(2 * SEC, 1, 200);
+            assert_eq!(b.reqs.len(), before + 1);
+            let lost = b.reqs[before].clone();
+            assert_eq!(&lost.bytes[24..40], &[0; 16]);
+            b.confirm(lost.t1(), b.ntp());
+            b.advance(2 * SEC, 1, 200);
+            assert_eq!(b.misses.len(), 1);
+            let retry = b.reqs[before + 1].clone();
+            assert_eq!(&retry.bytes[24..40], &[0; 16]);
+            b.confirm(retry.t1(), b.ntp());
+            b.feed(rfc_time_reply(&retry, b.ntp()));
+            assert_eq!(b.samples_got.len(), 2);
+            assert_eq!(b.samples_got[1].0.epoch.raw(), 5);
         }
     }
 }
@@ -2496,4 +2751,32 @@ fn ambiguous_tx_nonce_cannot_supply_a_stamp_to_either_peer() {
 fn lowers_to_verilog() {
     let v = crate::cosim::generated("ntp_client", NtpClient::verilog("ntp_client"));
     assert!(v.contains("module ntp_client"));
+}
+
+#[test]
+fn stalled_miss_retains_the_generation_of_the_decision() {
+    let mut b = bench_profile::<true>();
+    b.slot(0, PEER4 as u128, false, true);
+    b.slot(1, PEER6, true, true);
+    b.slot(2, PEER4_OFF as u128, false, true);
+    b.wait_reqs(3);
+    b.hold_miss = true;
+    for q in b.reqs.clone() {
+        b.confirm(q.t1(), q.t1());
+        b.feed(kod_reply(&q, q.dst_ip, b"RATE"));
+    }
+    b.run(250);
+    // Two losses have been sent. The third is still inside S_MISS.
+    assert!(b.miss.peek().is_some());
+    b.now += 4;
+    b.run(100);
+    let mut received = Vec::new();
+    for _ in 0..100 {
+        if let Some(m) = b.miss.recv() {
+            received.push((m.peer.raw(), m.epoch.raw()));
+        }
+        b.run(1);
+    }
+    assert_eq!(received, [(0, 0), (1, 0), (2, 0)]);
+    assert!(b.samples_got.is_empty());
 }

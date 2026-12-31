@@ -74,7 +74,7 @@
 use ntp_fpga::clock::INCR;
 use ntp_fpga::clocks::{ClkRx25, ClkTx25};
 use ntp_fpga::config::ConfigSet;
-use ntp_fpga::ntp_types::Sample;
+use ntp_fpga::ntp_types::{PollMiss, Sample};
 use ntp_fpga::phy_init;
 use ntp_fpga::top::{
     ArtyTopClk, SyncSource, GOLDEN_REF_ID, GOLDEN_REF_ID6, GOLDEN_REF_TS, GOLDEN_ROOT_DELAY,
@@ -175,10 +175,10 @@ type Outs = (
     Out<Bit>,
 );
 
-impl Unit<(In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>), Outs> for BridgeSync {
+impl Unit<(In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>), Outs> for BridgeSync {
     async fn run(
         &mut self,
-        (time, _precision, _poll, samples, miss): (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
+        (time, _precision, _poll, samples, miss): (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>),
         (synced, stratum, ref_id, ref_id6, ref_ts, root_delay, root_disp, trim, step, step_en): Outs,
     ) {
         loop {
@@ -323,7 +323,12 @@ fn parse_sent(raw: &[u8]) -> Sent {
     if et != 0x0800 {
         return Sent::Other(format!("ethertype {et:04x}"));
     }
+    // The minimum Ethernet body above leaves at least 46 bytes here.
+    // This bridge handles only the fixed 20-byte IPv4 header.
     let ip = &body[14..];
+    if ip[0] != 0x45 {
+        return Sent::Other("unsupported IPv4 version or IHL".into());
+    }
     if fold(sum16(0, &ip[..20])) != 0xffff {
         return Sent::Other("bad IPv4 header checksum".into());
     }
@@ -331,6 +336,10 @@ fn parse_sent(raw: &[u8]) -> Sent {
         return Sent::Other(format!("IPv4 protocol {}", ip[9]));
     }
     let tl = u16::from_be_bytes([ip[2], ip[3]]) as usize;
+    // Require a complete UDP header and allow Ethernet padding after IP.
+    if !(28..=ip.len()).contains(&tl) {
+        return Sent::Other("bad IPv4 length".into());
+    }
     let u = &ip[20..tl];
     let len = u16::from_be_bytes([u[4], u[5]]) as usize;
     if len != u.len() {
@@ -360,6 +369,17 @@ fn be64(b: &[u8]) -> u64 {
     u64::from_be_bytes(b[..8].try_into().unwrap())
 }
 
+/// Consume a pending request only when origin, T2 and T3 are all present.
+fn match_reply<T>(
+    pending: &mut HashMap<(u16, u64), T>,
+    dport: u16,
+    payload: &[u8],
+) -> Option<(T, u64, u64)> {
+    let header = payload.get(..48)?;
+    let request = pending.remove(&(dport, be64(&header[24..32])))?;
+    Some((request, be64(&header[32..40]), be64(&header[40..48])))
+}
+
 // ------------------------------------------------------------ time
 
 /// NTP 32.32 of a Unix time in ns.
@@ -374,6 +394,8 @@ fn diff_ns(a: u64, b: u64) -> f64 {
 
 // ------------------------------------------------------------ shared page
 
+const SHM_BYTES: usize = 4096;
+const SHM_WORDS: usize = SHM_BYTES / std::mem::size_of::<AtomicU64>();
 const VT_MAGIC: u64 = 0x5654_4d43_4852_4e59;
 const W_MAGIC: usize = 0;
 const W_VT_NS: usize = 1;
@@ -389,12 +411,12 @@ extern "C" {
 }
 
 /// The page shared with `vtime_shim.so` (a 4096-byte file, mmap'ed).
-struct Shm {
-    p: *const AtomicU64,
+struct Shm<'a> {
+    words: &'a [AtomicU64; SHM_WORDS],
 }
 
-impl Shm {
-    fn create(path: &str, t0: u64) -> Shm {
+impl Shm<'_> {
+    fn create(path: &str, t0: u64) -> Shm<'static> {
         let f = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -402,27 +424,25 @@ impl Shm {
             .truncate(true)
             .open(path)
             .unwrap_or_else(|e| panic!("{path}: {e}"));
-        f.set_len(4096).unwrap();
-        // SAFETY: a fresh 4096-byte shared mapping of a file we own; it is
-        // never unmapped (lives until exit), accessed only through atomics.
-        let p = unsafe { mmap(std::ptr::null_mut(), 4096, 3, 1, f.as_raw_fd(), 0) };
+        f.set_len(SHM_BYTES as u64).unwrap();
+        // SAFETY: map the fresh file at a system-selected address.
+        let p = unsafe { mmap(std::ptr::null_mut(), SHM_BYTES, 3, 1, f.as_raw_fd(), 0) };
         assert!(!p.is_null() && p as isize != -1, "mmap of {path} failed");
-        let s = Shm { p: p as *const AtomicU64 };
+        // SAFETY: the page-aligned mapping contains SHM_WORDS zero-initialized
+        // words, stays mapped until exit and is accessed only through atomics.
+        let words = unsafe { &*p.cast::<[AtomicU64; SHM_WORDS]>() };
+        let s = Shm { words };
         s.st(W_VT_NS, t0);
         s.st(W_T0_NS, t0);
         s.st(W_DEADLINE, NONE_DEADLINE);
         s.st(W_MAGIC, VT_MAGIC);
         s
     }
-    fn w(&self, i: usize) -> &AtomicU64 {
-        // SAFETY: i < 512 words of the live 4096-byte mapping.
-        unsafe { &*self.p.add(i) }
-    }
     fn ld(&self, i: usize) -> u64 {
-        self.w(i).load(Ordering::SeqCst)
+        self.words[i].load(Ordering::SeqCst)
     }
     fn st(&self, i: usize, v: u64) {
-        self.w(i).store(v, Ordering::SeqCst)
+        self.words[i].store(v, Ordering::SeqCst)
     }
 }
 
@@ -814,7 +834,6 @@ fn run<C: ConfigSet + 'static>(o: &Opts) {
                             if src == OUR_IP4 && dst == CLI_IP4 && mac == CLI_MAC =>
                         {
                             n_rep += 1;
-                            let origin = if pay.len() >= 48 { be64(&pay[24..32]) } else { 0 };
                             if o.hexdump {
                                 eprintln!(
                                     "rep  #{} at {:.9} to :{} ({} bytes): {}",
@@ -825,9 +844,9 @@ fn run<C: ConfigSet + 'static>(o: &Opts) {
                                     hex(&pay)
                                 );
                             }
-                            if let Some((idx, p, req)) = pending.remove(&(dport, origin)) {
-                                let t2 = be64(&pay[32..40]);
-                                let t3 = be64(&pay[40..48]);
+                            if let Some(((idx, p, req), t2, t3)) =
+                                match_reply(&mut pending, dport, &pay)
+                            {
                                 let rx_sfd = p.rx_sfd_ns.unwrap_or(0);
                                 let e2 = diff_ns(t2, ntp_of_ns(rx_sfd));
                                 let e3 = diff_ns(t3, ntp_of_ns(tx_sfd_ns));
@@ -933,4 +952,79 @@ fn run<C: ConfigSet + 'static>(o: &Opts) {
         if n_rep > 0 { clk_err_max } else { f64::NAN }
     );
     drop(sim);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Keep both checksums valid even when testing inconsistent IPv4 fields.
+    fn reply(payload: &[u8], version_ihl: u8, total: u16) -> Vec<u8> {
+        let udp = udp4(OUR_IP4, CLI_IP4, 123, 49152, payload);
+        let mut ip = ipv4_hdr(OUR_IP4, CLI_IP4, 17, 1, udp.len());
+        ip[0] = version_ihl;
+        ip[2..4].copy_from_slice(&total.to_be_bytes());
+        ip[10..12].fill(0);
+        let checksum = !fold(sum16(0, &ip));
+        ip[10..12].copy_from_slice(&checksum.to_be_bytes());
+        ip.extend_from_slice(&udp);
+        let mut frame = eth(CLI_MAC, OUR_MAC, 0x0800, &ip);
+        frame.extend_from_slice(&crc32(&frame).to_le_bytes());
+        frame
+    }
+
+    #[test]
+    fn valid_udp_preserves_payload_without_ethernet_padding() {
+        for size in [0u8, 1, 18, 47, 48, 68] {
+            let payload: Vec<_> = (0..size).collect();
+            let raw = reply(&payload, 0x45, 28 + u16::from(size));
+            let Sent::Udp4(OUR_IP4, CLI_IP4, 123, 49152, decoded, CLI_MAC) = parse_sent(&raw)
+            else {
+                panic!("unexpected UDP result for {size} bytes");
+            };
+            assert_eq!(decoded, payload);
+        }
+    }
+
+    #[test]
+    fn rejects_inconsistent_ipv4_headers_and_truncated_frames() {
+        let payload = [0; 48];
+        for total in [19, 20, 27, 77, u16::MAX] {
+            let raw = reply(&payload, 0x45, total);
+            assert!(matches!(parse_sent(&raw), Sent::Other(why) if why == "bad IPv4 length"));
+        }
+        for version_ihl in [0x44, 0x46, 0x65] {
+            let raw = reply(&payload, version_ihl, 76);
+            assert!(
+                matches!(parse_sent(&raw), Sent::Other(why) if why == "unsupported IPv4 version or IHL")
+            );
+        }
+        let raw = reply(&payload, 0x45, 76);
+        for len in 0..raw.len() {
+            assert!(matches!(parse_sent(&raw[..len]), Sent::Other(_)));
+        }
+    }
+
+    #[test]
+    fn short_ntp_reply_keeps_pending_zero_origin() {
+        let mut pending = HashMap::from([((49152, 0), 42)]);
+        let mut payload = [0; 48];
+        payload[32..40].copy_from_slice(&1u64.to_be_bytes());
+        payload[40..48].copy_from_slice(&2u64.to_be_bytes());
+        for len in 0..48 {
+            assert_eq!(match_reply(&mut pending, 49152, &payload[..len]), None);
+        }
+        assert_eq!(match_reply(&mut pending, 49152, &payload), Some((42, 1, 2)));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn shared_page_checks_read_and_write_bounds() {
+        let words = [const { AtomicU64::new(0) }; SHM_WORDS];
+        let page = Shm { words: &words };
+        page.st(511, 123);
+        assert_eq!(page.ld(511), 123);
+        assert!(std::panic::catch_unwind(|| page.ld(512)).is_err());
+        assert!(std::panic::catch_unwind(|| page.st(512, 0)).is_err());
+    }
 }

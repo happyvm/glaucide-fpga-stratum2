@@ -1,0 +1,13 @@
+codes client PASS
+codes consume client mutant rejected
+commit client PASS
+commit partial client mutant rejected
+commit step client mutant rejected
+gate client PASS
+gate fire client mutant rejected
+gate retry client mutant rejected
+gate turn client mutant rejected
+refresh client PASS
+refresh stamp client mutant rejected
+fixed client PASS
+fixed shadow client mutant rejected

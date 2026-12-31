@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Four-byte Ethernet CRC, FCS removal and padding/FCS generation.
-use super::comp::{mux, Clock, DefaultClock, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::crc32::{INIT, RESIDUE};
 use super::crc32_parallel::{crc1, crc2, crc3, crc4};
-use super::stream::Ts;
+use super::stream::RxStamp;
 use super::stream32::{word_bytes, word_keep, word_keep_valid, FrameWord32};
 use txhdl::types::{Bit, U};
 use txhdl::{assume, check, cover, lower, with, Trace};
@@ -53,18 +53,18 @@ pub struct FcsCheck32 {
     pub held: Reg<Bit>,
     pub data: Reg<U<32>>,
     pub crc: Reg<U<32>>,
-    pub ts: Reg<Ts>,
+    pub ts: Reg<RxStamp>,
     pub first_out: Reg<Bit>,
     pub m_raw_bytes: Reg<U<12>>,
     pub m_out_bytes: Reg<U<12>>,
     pub m_previous: Reg<U<32>>,
 }
 #[lower]
-impl Unit<(Rx<FrameWord32>, Rx<Ts>), (Tx<FrameWord32>, Tx<Ts>)> for FcsCheck32 {
+impl Unit<(Rx<FrameWord32>, Rx<RxStamp>), (Tx<FrameWord32>, Tx<RxStamp>)> for FcsCheck32 {
     async fn run(
         &mut self,
-        (inp, stamps): (Rx<FrameWord32>, Rx<Ts>),
-        (out, ots): (Tx<FrameWord32>, Tx<Ts>),
+        (inp, stamps): (Rx<FrameWord32>, Rx<RxStamp>),
+        (out, ots): (Tx<FrameWord32>, Tx<RxStamp>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -125,8 +125,8 @@ pub struct FcsAppend32 {
     pub error: Reg<Bit>,
 }
 #[lower]
-impl Unit<Rx<FrameWord32>, Tx<FrameWord32>> for FcsAppend32 {
-    async fn run(&mut self, inp: Rx<FrameWord32>, out: Tx<FrameWord32>) {
+impl Unit<(Rx<FrameWord32>, In<Bit>, In<Bit>), (Tx<FrameWord32>, Out<U<16>>, Out<Bit>)> for FcsAppend32 {
+    async fn run(&mut self, (inp, compare_t3, real_time): (Rx<FrameWord32>, In<Bit>, In<Bit>), (out, body_len, finished): (Tx<FrameWord32>, Out<U<16>>, Out<Bit>)) {
         loop {
             DefaultClock::rising().await;
             let st = self.st.get();
@@ -160,7 +160,11 @@ impl Unit<Rx<FrameWord32>, Tx<FrameWord32>> for FcsAppend32 {
                     f >> 8u32,
                     mux(n2, f >> 16u32, mux(n3, f >> 24u32, U::<32>::from(0u8))),
                 );
-            let rest = mux(n1, f << 24u32, mux(n2, f << 16u32, mux(n3, f << 8u32, f)));
+            // Every locally generated NTP reply ends with keep=1100.
+            // Carry its mode in a discarded lane after computing the CRC.
+            // The final word may remain buffered across the next response.
+            let mark = (real_time.get() & compare_t3.get() & !self.error.get()).zext::<32>();
+            let rest = mux(n1, f << 24u32, mux(n2, (f << 16u32) | mark, mux(n3, f << 8u32, f)));
             let data = mux(
                 pass,
                 mux(pad, masked, w.data),
@@ -183,6 +187,11 @@ impl Unit<Rx<FrameWord32>, Tx<FrameWord32>> for FcsAppend32 {
                     ),
                 ),
             );
+            // One pulse per accepted, non-aborted frame. Count includes padding,
+            // excludes FCS and the wire-only preamble and interframe gap.
+            body_len.set(mux((fcs | tail1) & !self.error.get(), count, U::<16>::from(0u8)));
+            // A rolled-back frame releases its credit without occupying the wire.
+            finished.set(fcs | tail1 | abort);
             let send = pass | padding | tail0 | fcs | tail1 | abort;
             if send.to_bool() {
                 out.send(FrameWord32 {

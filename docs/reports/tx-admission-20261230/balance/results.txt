@@ -1,0 +1,13 @@
+feasible sat
+capacity unsat
+no_empty_retirement unsat
+conservation unsat
+simultaneous sat
+omit_arp sat
+omit_terminal sat
+france_service_feasible sat
+france_decrease unsat
+france_equal_rate sat
+all_ports_service_feasible sat
+all_ports_decrease unsat
+all_ports_equal_rate sat

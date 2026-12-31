@@ -106,7 +106,7 @@ impl
             Rx<FrameByte>,
             In<U<48>>,
             In<U<24>>,
-            Rx<ntp_fpga::stream::Ts>,
+            Rx<ntp_fpga::stream::RxStamp>,
         ),
         (
             Tx<EthMeta>,
@@ -124,7 +124,7 @@ impl
             Rx<FrameByte>,
             In<U<48>>,
             In<U<24>>,
-            Rx<ntp_fpga::stream::Ts>,
+            Rx<ntp_fpga::stream::RxStamp>,
         ),
         (am, ap, vm, vp, sm, sp): (
             Tx<EthMeta>,

@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+multiclock on
+prove: mode prove
+prove: aigsmt z3
+cover: mode cover
+cover: depth 795
+
+[engines]
+prove: abc pdr
+cover: smtbmc z3
+
+[script]
+prove: read -formal -sv reset.sv
+cover: read -formal -sv -DREACH reset.sv
+prep -top arty_reset
+
+[files]
+reset.sv

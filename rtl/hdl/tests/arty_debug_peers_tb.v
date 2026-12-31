@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 `timescale 1ns/1ps
 module arty_debug_peers_tb;
-    reg clk=0, rst=1, epoch=0;
+    reg clk=0, rst=1;
+    reg [15:0] epoch=0;
     reg sample_fire=0, stat_fire=0, select_fire=0;
-    reg [364:0] sample_data=0;
-    reg [437:0] stat_data=0;
-    reg [493:0] select_data=0;
+    reg [379:0] sample_data=0;
+    reg [452:0] stat_data=0;
+    reg [508:0] select_data=0;
     wire [287:0] snapshot;
     always #1 clk=~clk;
     arty_debug_peers #(.CLOCK_HZ(4)) dut (
@@ -46,6 +47,28 @@ module arty_debug_peers_tb;
         @(negedge clk);
         if (snapshot[127:96] !== 32'hffffffff || snapshot[31:0] !== 8)
             $fatal(1,"epoch did not invalidate telemetry");
+        epoch=5;
+        sample_data[379:364]=1;
+        stat_data[452:437]=1;
+        select_data[508:493]=1;
+        stat_data[434]=1;
+        sample_fire=1; stat_fire=1; select_fire=1;
+        repeat (2) @(negedge clk);
+        if (snapshot[127:96] !== 32'hffffffff || snapshot[146] || snapshot[31:0] !== 8)
+            $fatal(1,"old sample with the same parity republished");
+        sample_data[379:364]=5;
+        stat_data[452:437]=5;
+        select_data[508:493]=5;
+        @(negedge clk);
+        if (snapshot[127:96] !== 0 || !snapshot[146] || snapshot[31:0] !== 14)
+            $fatal(1,"current generation not visible");
+        epoch=16'h8001;
+        sample_data[379:364]=epoch;
+        stat_data[452:437]=epoch;
+        select_data[508:493]=epoch;
+        repeat (2) @(negedge clk);
+        if (snapshot[127:96] !== 32'hffffffff || snapshot[146] || snapshot[31:0] !== 8)
+            $fatal(1,"exhausted generation republished");
         $display("PASS");
         $finish;
     end

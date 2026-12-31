@@ -6,14 +6,16 @@ use super::selection::Selection;
 use super::servo::ServoOf;
 use super::sync_state::SyncStateOf;
 use crate::config::{eui64_link_local, ConfigSet};
-use crate::ntp_types::{PeerStat, Sample, Selected};
+use crate::ntp_types::{PeerStat, PollMiss, Sample, Selected};
 use crate::refid::refid_ipv6;
 use crate::top::{n_enabled, peer_ref};
 use std::marker::PhantomData;
 use txhdl::types::{Bit, U};
-use txhdl::{lower, with, Trace};
+use txhdl::{check, lower, with, Trace};
 /// Apply a qualified leap once at its UTC boundary. LI occupies the upper
-/// two bits of the internal stratum/status byte; it is decoded by the server.
+/// two bits of the internal stratum/status byte. The server sees the vote
+/// aligned with its stratum (`li`). Clock control uses the latest vote
+/// (`clock_li`), even during those three cycles of publication latency.
 #[derive(Trace, Default)]
 pub struct LeapApply<const ENABLE: bool> {
     pub armed: Reg<U<2>>,
@@ -23,36 +25,49 @@ pub struct LeapApply<const ENABLE: bool> {
 }
 
 #[lower]
-impl<const ENABLE: bool> Unit<(In<U<96>>, In<U<8>>, In<U<2>>, In<U<32>>, In<U<96>>, In<Bit>),
-    (Out<U<8>>, Out<U<96>>, Out<Bit>)> for LeapApply<ENABLE> {
-    async fn run(&mut self, (time, stratum, li, boundary, servo_step, servo_pulse):
-        (In<U<96>>, In<U<8>>, In<U<2>>, In<U<32>>, In<U<96>>, In<Bit>),
-        (status, step, pulse): (Out<U<8>>, Out<U<96>>, Out<Bit>)) {
+impl<const ENABLE: bool> Unit<(In<U<96>>, In<U<8>>, In<U<2>>, In<U<2>>, In<U<32>>, In<U<96>>, In<Bit>),
+    (Out<U<8>>, Out<U<96>>, Out<Bit>, Tx<U<16>>)> for LeapApply<ENABLE> {
+    async fn run(&mut self, (time, stratum, li, clock_li, boundary, servo_step, servo_pulse):
+        (In<U<96>>, In<U<8>>, In<U<2>>, In<U<2>>, In<U<32>>, In<U<96>>, In<Bit>),
+        (status, step, pulse, leaps): (Out<U<8>>, Out<U<96>>, Out<Bit>, Tx<U<16>>)) {
         loop {
             DefaultClock::rising().await;
             let seconds = time.get().slice::<64, 32>();
             let armed = self.armed.get();
             let at = self.armed_boundary.get();
-            let warning = li.get();
-            let available = Bit::from_bool(ENABLE) & (Bit::from(warning == 1u8) | Bit::from(warning == 2u8))
+            let warning = clock_li.get();
+            let enabled = Bit::from_bool(ENABLE)
                 & (!self.consumed.get() | Bit::from(boundary.get() != self.consumed_boundary.get()));
+            // Only a previously armed vote can fire on entry to the target
+            // second. A late vote, withdrawal, alarm or competing servo step
+            // must not start a leap part way through that second.
+            let midnight = Bit::from(seconds == boundary.get());
+            let deletion = Bit::from(seconds == boundary.get() - 1u8);
+            let available = enabled & !midnight
+                & (Bit::from(warning == 1u8) | (Bit::from(warning == 2u8) & !deletion));
             let target = at - Bit::from(armed == 2u8).zext::<32>();
             let due = Bit::from(armed != 0u8) & Bit::from(seconds == target)
-                & !servo_pulse.get()
-                & (Bit::from(warning == armed) | (Bit::from(armed == 1u8) & Bit::from(warning == 0u8)));
-            let withdrawn = Bit::from(warning == 3u8)
-                | (Bit::from(warning == 0u8) & Bit::from(seconds != target));
+                & Bit::from(boundary.get() == at) & !servo_pulse.get() & Bit::from(warning == armed);
             with!(self <= {
                 available ? { armed: warning, armed_boundary: boundary.get() },
-                withdrawn & !available ? armed: U::<2>::from(0u8),
+                !available ? armed: U::<2>::from(0u8),
                 due ? { armed: U::<2>::from(0u8), consumed: Bit::One, consumed_boundary: at },
             });
             let delta = mux(armed == 1u8, U::<96>::from(0xffff_ffff_0000_0000_0000_0000u128),
                 U::<96>::from(1u128 << 64));
             step.set(mux(due, delta, servo_step.get()));
             pulse.set(due | servo_pulse.get());
-            let announce = available & !due;
-            status.set(stratum.get() | (mux(announce, warning, U::<2>::from(0u8)).zext::<8>() << 6u32));
+            // The servo drains this registered channel on every edge.
+            // Report the issuing epoch without a combinational loop back
+            // from clock control through the servo and status publisher.
+            check!(!due | leaps.ready(), "a leap command must reach the servo");
+            if due.to_bool() {
+                leaps.send(time.get().slice::<0, 16>());
+            }
+            let published = li.get();
+            let announce = enabled & !due & !midnight
+                & (Bit::from(published == 1u8) | (Bit::from(published == 2u8) & !deletion));
+            status.set(stratum.get() | (mux(announce, published, U::<2>::from(0u8)).zext::<8>() << 6u32));
         }
     }
 }
@@ -153,6 +168,26 @@ impl<C: ConfigSet, const TAGGED: bool> Default for ClientSync<C, TAGGED> {
 // Static identities for loop detection (RFC 5905 §7.3, A.5.5.3).
 // All IPv6 hashes are computed at build time. For a disabled GUA,
 // duplicate the link-local ID instead of reserving a sentinel value.
+// Likewise, hide unused upstream slots from dependency matching. A
+// disabled address, including zero, is not a potential missing source.
+const fn dependency_ids<C: ConfigSet>() -> u128 {
+    let mut first = 0;
+    while first < 4 && !C::UPSTREAM[first].2 {
+        first += 1;
+    }
+    if first == 4 {
+        return 0;
+    }
+    let mut ids = 0u128;
+    let mut i = 0;
+    while i < 4 {
+        let slot = if C::UPSTREAM[i].2 { i } else { first };
+        ids |= (peer_ref::<C>(slot) as u128) << (32 * i);
+        i += 1;
+    }
+    ids
+}
+
 impl<C: ConfigSet, const TAGGED: bool> ClientSync<C, TAGGED> {
     const LL_ID: u32 = refid_ipv6(eui64_link_local(C::LOCAL_MAC));
     const GUA_ID: u32 = if C::GUA_ENABLED {
@@ -163,16 +198,13 @@ impl<C: ConfigSet, const TAGGED: bool> ClientSync<C, TAGGED> {
     const LOCAL_IDS: u128 = C::LOCAL_IP4 as u128
         | ((Self::LL_ID as u128) << 32)
         | ((Self::GUA_ID as u128) << 64);
-    const PEER_IDS: u128 = peer_ref::<C>(0) as u128
-        | ((peer_ref::<C>(1) as u128) << 32)
-        | ((peer_ref::<C>(2) as u128) << 64)
-        | ((peer_ref::<C>(3) as u128) << 96);
+    const PEER_IDS: u128 = dependency_ids::<C>();
 }
 
 #[lower]
 impl<C: ConfigSet, const TAGGED: bool>
     Unit<
-        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
+        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>),
         (
             Out<Bit>,
             Out<U<8>>,
@@ -194,7 +226,7 @@ impl<C: ConfigSet, const TAGGED: bool>
             In<U<8>>,
             In<U<8>>,
             Rx<Sample>,
-            Rx<U<2>>,
+            Rx<PollMiss>,
         ),
         (synced, stratum, ref_id, ref_id6, ref_ts, root_delay, root_disp, trim, step, step_en): (
             Out<Bit>,
@@ -209,6 +241,7 @@ impl<C: ConfigSet, const TAGGED: bool>
             Out<Bit>,
         ),
     ) {
+        let (leaps_tx, leaps_rx) = chan::<U<16>, DefaultClock>();
         let (st_tx, st_rx) = chan::<PeerStat, DefaultClock>();
         let (sel_tx, sel_rx) = chan::<Selected, DefaultClock>();
         let (sv_tx, sv_rx) = chan::<Selected, DefaultClock>();
@@ -219,6 +252,7 @@ impl<C: ConfigSet, const TAGGED: bool>
         let (ssync_o, ssync) = signal::<Bit, DefaultClock>();
         let (corrected_o, corrected_at) = signal::<U<64>, DefaultClock>();
         let (leap_o, leap) = signal::<U<2>, DefaultClock>();
+        let (clock_li_o, clock_li) = signal::<U<2>, DefaultClock>();
         let (boundary_o, boundary) = signal::<U<32>, DefaultClock>();
         let (raw_stratum_o, raw_stratum) = signal::<U<8>, DefaultClock>();
         let (servo_step_o, servo_step) = signal::<U<96>, DefaultClock>();
@@ -233,7 +267,7 @@ impl<C: ConfigSet, const TAGGED: bool>
         join2(
             join2(
                 self.servo.run(
-                    (sv_rx, poll_log2, time_b),
+                    (sv_rx, poll_log2, time_b, leaps_rx),
                     (trim, servo_step_o, servo_pulse_o, state_o, ssync_o, corrected_o),
                 ),
                 self.state.run(
@@ -249,15 +283,15 @@ impl<C: ConfigSet, const TAGGED: bool>
                         tie(U::<32>::new(peer_ref::<C>(3) as u128)),
                     ),
                     (
-                        synced, raw_stratum_o, ref_o, ref_ts, root_delay, root_disp, leap_o, boundary_o,
+                        synced, raw_stratum_o, ref_o, ref_ts, root_delay, root_disp, leap_o, boundary_o, clock_li_o,
                     ),
                 ),
             ),
             join2(
                 join2(
                     self.glue.run((time, ref_i), (now_o, ref_id, ref_id6)),
-                    self.leap_apply.run((time_leap, raw_stratum, leap, boundary, servo_step, servo_pulse),
-                        (stratum, step, step_en)),
+                    self.leap_apply.run((time_leap, raw_stratum, leap, clock_li, boundary, servo_step, servo_pulse),
+                        (stratum, step, step_en, leaps_tx)),
                 ),
                 join2(
                     join2(

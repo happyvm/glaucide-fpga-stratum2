@@ -1,0 +1,42 @@
+top 58644945d0ba51d99688e6ef7edc785fcdf3f4b489a9d79966d94c7f117b89f3
+top 8e70a2308655278b5d41a146262274b1f178f3796a99df71d854f86413a802ee
+top 29898eda8a889f20991e215c9d5f39466176d0065b67aeaf7710478918d6540d
+queue PASS assert=24 cover=13
+  2 cover(readable && selected && bad_e && push && |cookie_head && |lag_head);
+  2 cover(readable && selected && ok_e && push && |cookie_head && |lag_head);
+  2 cover(readable && quarantine && push && pop && stale != 0);
+  2 cover(readable && !quarantine && stale == 1 && count > 1 && bad_e);
+  1 cover(rewound && !assembling && update && write_lag != first_lag);
+  1 cover(assembling && update && write_lag != anchor);
+  2 cover(readable && selected && expire && !cookie_head && bad_e);
+  2 cover(readable && !expire && pending && !reply && ok_e);
+  2 cover(readable && selected && sfd_e && !pending && late && reply && reject_w && !pop);
+  2 cover(readable && selected && !pending && rejected && after_launch && bad_e);
+  2 cover(readable && selected && late && reply && !pending && !sfd_e && !after_launch && !reject_w);
+  2 cover(quarantine && after_launch && !expire && pending && reply && !reject_w);
+  1 cover(sfd_e && selected && !readable && lag_head != baseline_ref && !pop);
+wrap PASS assert=0 cover=3
+  64 cover(cookie_full && stale == 64 && !commit && pop);
+  66 cover(cookie_wr == 65 && cookie_rd == 2 && stale == 62 && baseline_ref == 18'h20041);
+  129 cover(readable && selected && sampled && cookie_rd == 64 && stale == 0 && sample_ref == {76'd65,18'h20041});
+watchdog PASS assert=5 cover=3
+  7 cover(gap && !recovery);
+  8 cover(gap && recovery);
+  8 cover(quarantine && tick);
+recovery PASS assert=0 cover=2
+  407 cover(step == 407 && recovery == 1 && quarantine);
+  408 cover(step == 408 && !recovery && !quarantine);
+rotate PASS commits=192 reads=192 overlap=128 blocked_full=1
+threshold rejected
+shorten rejected
+window rejected
+stale_push rejected
+stale_pop rejected
+wrong_tag rejected
+wrong_write rejected
+wrong_read rejected
+no_capture rejected
+one_word rejected
+no_deadline rejected
+too_early rejected
+after_sfd rejected

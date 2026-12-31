@@ -1,0 +1,15 @@
+top ba3dc917547199dc9490a149d1ea79571d4eb6d3819cff82b6badd20ab07617e
+top 967d5ee7853bfd572b99aefdd4cf05c9b47ce0a7b20aae4d8cb7b6a5ab245efe
+top bbfa95e780cba9657c50a08b51e0f977fe58fab9963699bd66951d21aa1addbf
+present PASS assert=3 assume=0 cover=3
+  0 cover(!rst && check_step && depth == 0 && commit);
+  1 cover(!rst && check_step && depth == 1 && commit && retire);
+  2 cover(!rst && check_step && depth > 1 && !commit && retire);
+read PASS assert=6 assume=2 cover=4
+  10 cover(first_observed && sfd_e && !retire);
+  10 cover(sfd_e && bad_e);
+  22 cover(replaced && sfd_e);
+  10 cover(sfd_e && commit);
+raw_toggle rejected: assert(readable);
+no_ack rejected: assert(readable);
+no_commit rejected: assert(readable);

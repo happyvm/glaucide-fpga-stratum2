@@ -16,7 +16,7 @@ fn native_commit_store_sustains_one_word_per_cycle() {
     let (otx,orx)=chan::<FrameWord32,DefaultClock>();
     let (stx,_srx)=chan::<TxCompletion,DefaultClock>();
     let mut dut=TxWords32G::<10,1024,11,DefaultClock,DefaultClock>::default();
-    let mut sim=Running::new(crate::cosim::replay_run!(dut, (rx,tie(U::<96>::from(0u8)),tie(Bit::Zero),tie(Bit::Zero)),(stx,otx)));
+    let mut sim=Running::new(crate::cosim::replay_run!(dut, (rx,tie(U::<96>::from(0u8)),tie(Bit::Zero),tie(Bit::Zero)),(stx,otx,signal::<Bit,DefaultClock>().0)));
     let mut sent=0;let mut got=Vec::new();let mut input_cycles=Vec::new();
     for t in 0..500 {
         if sent<64 && tx.ready().to_bool() {
@@ -51,7 +51,7 @@ fn completion_type_and_cookie_follow_only_successful_frames() {
     let (bad, bad_i) = signal::<Bit, DefaultClock>();
     let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true>::default();
     let mut sim = Running::new(crate::cosim::replay_run!(dut,
-        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, bad_i), (stx, otx),
+        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, bad_i), (stx, otx, signal::<Bit, DefaultClock>().0),
     ));
     let mut input = std::collections::VecDeque::new();
     let mut underruns = std::collections::VecDeque::new();
@@ -167,6 +167,43 @@ fn tagged_frame(v6: bool, client: bool, cookie: u64) -> Vec<FrameWord32> {
 }
 
 #[test]
+fn split_stamps_remove_only_the_synchronizer_delay_across_wrap() {
+    // Use a known accumulator value so the check does not depend on
+    // constants exported by the RTL. 20 ns round to 86 NTP units.
+    for (v6, client, now) in [(true, false, 42u64), (false, true, 1u64 << 32)] {
+        let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+        let (otx, orx) = chan::<FrameWord32, DefaultClock>();
+        let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+        let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
+        let mut dut = TxWords32G::<5, 32, 6, DefaultClock, DefaultClock, true, true>::default();
+        let time = tie(U::<96>::new((now as u128) << 32));
+        let mut sim = Running::new(crate::cosim::replay_run!(
+            dut, (rx, time, sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0),
+        ));
+        let cookie = 0xfe01_2345_6789_abcd;
+        let input = tagged_frame(v6, client, cookie);
+        let mut sent = 0;
+        let mut output = 0;
+        let mut got = Vec::new();
+        for _ in 0..180 {
+            if sent < input.len() && tx.ready().to_bool() {
+                tx.send(input[sent]);
+                sent += 1;
+            }
+            let beat = orx.recv().is_some();
+            sfd.set(Bit::from_bool(beat && output == 0));
+            output += usize::from(beat);
+            if let Some(st) = srx.recv() {
+                got.push((st.client.to_bool(), st.cookie.raw() as u64, st.stamp.raw() as u64));
+            }
+            sim.cycle();
+        }
+        assert_eq!((sent, output), (input.len(), input.len()));
+        assert_eq!(got, [(client, cookie, now.wrapping_sub(86))]);
+    }
+}
+
+#[test]
 fn cookie_slices_survive_a_full_tx_store_on_each_beat() {
     for (v6, client, first_word) in [(false, false, 18), (false, true, 20),
                                      (true, false, 23), (true, true, 25)] {
@@ -178,7 +215,7 @@ fn cookie_slices_survive_a_full_tx_store_on_each_beat() {
             let mut dut = TxWords32G::<5, 32, 6, DefaultClock, DefaultClock, true>::default();
             let (wp, rp, pos) = (dut.wptr.clone(), dut.rb.clone(), dut.word_pos.clone());
             let mut sim = Running::new(crate::cosim::replay_run!(dut,
-                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx),
+                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0),
             ));
 
             // Two words can drain into the output channel before it stalls.
@@ -230,7 +267,7 @@ fn full_cookie_fifo_allows_abort_then_stalls_only_the_next_commit() {
     let (wp, rp) = (dut.cookie_wr.clone(), dut.cookie_rd.clone());
     let (commit, pos) = (dut.cptr.clone(), dut.word_pos.clone());
     let mut sim = Running::new(crate::cosim::replay_run!(dut,
-        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx),
+        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0),
     ));
 
     // Keep the first SFD pending until all 64 tag slots are occupied.
@@ -276,4 +313,225 @@ fn full_cookie_fifo_allows_abort_then_stalls_only_the_next_commit() {
     expected.push((false, cookie));
     assert_eq!(got, expected);
     assert_eq!(wp.get(), rp.get());
+}
+
+#[test]
+fn split_expiry_skips_only_server_replies_across_cookie_wrap() {
+    use txhdl::comp::{join2, Clock};
+    // Repeated TX gaps longer than the watchdog threshold, including
+    // while commits and retirements race at the head of the queue.
+    struct SlowTx;
+    impl Clock for SlowTx {
+        const NAME: &'static str = "clk_tx";
+        const PERIOD: u64 = 23;
+        const PHASE: u64 = 1;
+    }
+
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..132u64 {
+        let v6 = i & 1 != 0;
+        let client = i % 8 < 2;
+        let rate = i % 8 == 2 || i % 8 == 3;
+        let cookie = if i < 8 { 0 } else { i };
+        let mut words = tagged_frame(v6, client, cookie);
+        if rate {
+            let hdr = &mut words[if v6 { 15 } else { 10 }];
+            hdr.data = hdr.data & U::<32>::from(0xffff_ff00u32);
+        }
+        if client || rate {
+            expected.push((client, if client { cookie } else { 0 }));
+        }
+        input.extend(words);
+    }
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+    let (otx, orx) = chan::<FrameWord32, SlowTx>();
+    let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+    let (sfd, sfd_i) = signal::<Bit, SlowTx>();
+    let (mute, mute_i) = signal::<Bit, SlowTx>();
+    let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, SlowTx, true, true>::default();
+    let (wp, rp) = (dut.cookie_wr, dut.cookie_rd);
+    let (ok, bad) = (dut.g_ok, dut.g_bad);
+    let mut sim = Running::new(join2(
+        // Drive SFD before the store samples it at this TX edge.
+        async {
+            let mut first = true;
+            let mut index = 0;
+            loop {
+                SlowTx::rising().await;
+                sfd.set(Bit::Zero);
+                if let Some(word) = orx.recv() {
+                    sfd.set(Bit::from_bool(first));
+                    if word.last.to_bool() {
+                        assert_eq!(mute_i.get().to_bool(), index % 8 >= 4, "frame {index}");
+                        index += 1;
+                    }
+                    first = word.last.to_bool();
+                }
+            }
+        },
+        crate::cosim::replay_run!(dut,
+            (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, mute),
+        ),
+    ));
+    let mut sent = 0;
+    let mut got = Vec::new();
+    for cycle in 0..100_000 {
+        if sent < input.len() && tx.ready().to_bool() {
+            tx.send(input[sent]);
+            sent += 1;
+        }
+        if cycle % 23 == 0 {
+            if let Some(st) = srx.recv() {
+                got.push((st.client.to_bool(), st.cookie.raw() as u64));
+            }
+        }
+        sim.cycle();
+        if sent == input.len() && got.len() == expected.len() && wp.get() == rp.get() {
+            break;
+        }
+    }
+    assert_eq!(sent, input.len());
+    assert_eq!((ok.get().raw(), bad.get().raw()), (68, 64));
+    assert_eq!((wp.get().raw(), rp.get().raw()), (4, 4));
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn split_cumulative_delay_is_checked_only_at_launch() {
+    use txhdl::comp::{join2, Clock};
+    // Alternating four and five SYS samples per edge. No single interval
+    // trips the eight-sample watchdog. Move the SFD later (one
+    // additional sample of accumulated drift), leaving the input unchanged.
+    struct SlowMii;
+    impl Clock for SlowMii {
+        const NAME: &'static str = "clk_tx";
+        const PERIOD: u64 = 9;
+        const PHASE: u64 = 1;
+    }
+    for (at, expected_lag, cancelled) in [(5, 8, false), (8, 9, true)] {
+        let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+        let (otx, orx) = chan::<FrameWord32, SlowMii>();
+        let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+        let (sfd, sfd_i) = signal::<Bit, SlowMii>();
+        let (mute, mute_i) = signal::<Bit, SlowMii>();
+        let mut dut = TxWords32G::<5, 32, 6, DefaultClock, SlowMii, true, true>::default();
+        let (lag, baseline, sf2, sf3) = (dut.lag, dut.lag_head, dut.sf2, dut.sf3);
+        let (recovery, ok, bad) = (dut.recovery, dut.g_ok, dut.g_bad);
+        let mut sim = Running::new(join2(
+            async {
+                let mut n = 0;
+                loop {
+                    SlowMii::rising().await;
+                    sfd.set(Bit::Zero);
+                    if let Some(word) = orx.recv() {
+                        n += 1;
+                        sfd.set(Bit::from_bool(n == at));
+                        if word.last.to_bool() {
+                            assert_eq!(mute_i.get().to_bool(), cancelled);
+                        }
+                    }
+                }
+            },
+            crate::cosim::replay_run!(dut,
+                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, mute),
+            ),
+        ));
+        let input = tagged_frame(false, false, 77);
+        let mut sent = 0;
+        let mut samples = Vec::new();
+        for _ in 0..60 {
+            sim.cycle();
+        }
+        let mut stamps = Vec::new();
+        for _ in 0..600 {
+            if sent < input.len() && tx.ready().to_bool() {
+                tx.send(input[sent]);
+                sent += 1;
+            }
+            if sf2.get() != sf3.get() {
+                samples.push((lag.get() - baseline.get()).raw());
+            }
+            assert_eq!(recovery.get().raw(), 0);
+            if let Some(st) = srx.recv() {
+                stamps.push(st.cookie.raw());
+            }
+            sim.cycle();
+        }
+        assert_eq!(samples, [expected_lag]);
+        assert_eq!(ok.get().raw(), u128::from(!cancelled));
+        assert_eq!(bad.get().raw(), u128::from(cancelled));
+        assert_eq!(stamps, if cancelled { vec![] } else { vec![77] });
+    }
+}
+
+#[test]
+fn split_classic_deadline_uses_wire_t3_and_keeps_interleaved_history() {
+    // At capture, 93 minus the two SYS synchronizers gives 7 NTP units.
+    // Test both sides of the 100 ns window, an era wrap, large whole
+    // second differences, and an interleaved reply using an older stamp.
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    let mut results = Vec::new();
+    for v6 in [false, true] {
+        for (error, classic, keep) in [
+            (-430i64, true, false), (-429, true, true), (429, true, true),
+            (430, true, false), (1 << 32, true, false), (-(1 << 32), true, false),
+            (-(1 << 32), false, true), (0, true, true),
+        ] {
+            let cookie = results.len() as u64 + 0xface_0102_0304_0506;
+            let mut words = tagged_frame(v6, false, cookie);
+            let start = if v6 { 25 } else { 20 };
+            let t3 = 7u64.wrapping_add_signed(error);
+            words[start].data = (words[start].data & U::from(0xffff_0000u32))
+                | U::from((t3 >> 48) as u16);
+            words[start + 1].data = U::from((t3 >> 16) as u32);
+            words[start + 2].data = (words[start + 2].data & U::from(0xffffu32))
+                | U::from((t3 as u32) << 16);
+            let last = words.last_mut().unwrap();
+            assert_eq!(last.keep.raw(), 12);
+            last.data = last.data | U::from(u8::from(classic));
+            if keep {
+                expected.push((cookie, 7u64));
+            }
+            results.push(keep);
+            input.extend(words);
+        }
+    }
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+    let (otx, orx) = chan::<FrameWord32, DefaultClock>();
+    let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+    let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
+    let (mute, mute_i) = signal::<Bit, DefaultClock>();
+    let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true, true>::default();
+    let (ok, bad) = (dut.g_ok, dut.g_bad);
+    let mut sim = Running::new(crate::cosim::replay_run!(dut,
+        (rx, tie(U::<96>::new(93u128 << 32)), sfd_i, tie(Bit::Zero)), (stx, otx, mute),
+    ));
+    let mut sent = 0;
+    let mut done = 0;
+    let mut first = true;
+    let mut got = Vec::new();
+    for _ in 0..1800 {
+        if sent < input.len() && tx.ready().to_bool() {
+            tx.send(input[sent]);
+            sent += 1;
+        }
+        sfd.set(Bit::Zero);
+        if let Some(word) = orx.recv() {
+            sfd.set(Bit::from_bool(first));
+            if word.last.to_bool() {
+                assert_eq!(mute_i.get().to_bool(), !results[done], "frame {done}");
+                done += 1;
+            }
+            first = word.last.to_bool();
+        }
+        if let Some(st) = srx.recv() {
+            got.push((st.cookie.raw() as u64, st.stamp.raw() as u64));
+        }
+        sim.cycle();
+    }
+    assert_eq!((sent, done), (input.len(), results.len()));
+    assert_eq!((ok.get().raw(), bad.get().raw()), (8, 8));
+    assert_eq!(got, expected);
 }

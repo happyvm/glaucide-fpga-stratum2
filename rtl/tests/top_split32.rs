@@ -8,6 +8,10 @@ type CoreW<R, T, C, K> = ntp_fpga::top_split32::ArtyCoreSplit32<R, T, C, K>;
 include!("support/split_client_cases.rs");
 include!("support/client_recovery_cases.rs");
 include!("support/ntp_rfc_ports_and_modes.rs");
+// This accelerated byte model has no 100 Mb/s MII calendar. The board
+// specialization and the real-clock throughput regression keep admission on.
+type GigaCoreW<C, K> = ntp_fpga::top_split32::ArtyCoreSplit32<GigaRx, GigaTx, C, K, false>;
+const SERVER_XLEAVE: bool = true;
 include!("support/native_gigabit_cases.rs");
 
 crate::cosim::replay_combination!(round_column, ntp_fpga::ntp_cmac::round_column, (state: U<128>, key: U<128>, i: U<2>, last: Bit) -> U<32>);
@@ -429,6 +433,9 @@ fn server_t3_error_during_mixed_icmp_burst_at_mii_100mbit() {
             let max = errors.iter().copied().reduce(f64::max).unwrap();
             format!("[{min:+.1}, {max:+.1}] ns ({} samples)", errors.len())
         };
+        for &(error, _) in &samples {
+            assert!(error.abs() <= 100.0, "{label} T3 error {error:+.1} ns during burst");
+        }
         let burst = summarize(samples.iter().map(|&(error, _)| error).collect());
         let overlap = summarize(samples.iter().filter_map(|&(error, overlap)| overlap.then_some(error)).collect());
         println!("{label}: T3 - TX SFD for whole burst {burst}; echo active at RX end {overlap}");
@@ -537,6 +544,7 @@ fn server_xleave_uses_confirmed_tx_sfd_under_icmp_load() {
             xleave_icmp::<Rx40a, Tx40a>(v6, signed),
             xleave_icmp::<Rx40b, Tx40b>(v6, signed),
         ] {
+            assert!(basic.abs() <= 100.0, "initial classic T3 error {basic:+.1} ns");
             println!(
                 "IPv{} {}: basic T3 error {basic:+.1} ns, xleave T3 errors {interleaved:?} ns",
                 if v6 { 6 } else { 4 },
@@ -550,6 +558,40 @@ include!("support/xleave_cases.rs");
 include!("support/ntp_cmac_cases.rs");
 include!("support/ntp_rfc_auth.rs");
 include!("support/ntp_rfc_wire.rs");
+
+#[test]
+fn split_mii_admission_keeps_wire_rate_and_t3_for_alternating_families() {
+    // At 100 Mb/s, use the board's admission path, real MII clock ratios,
+    // a 12-byte IFG and no upstream traffic. frame_acts adds two idle
+    // nibbles itself. Check actual spacing instead of trusting the driver.
+    const COUNT: usize = 128;
+    let requests = giga_requests(&[false, true], COUNT);
+    let inputs: Vec<_> = requests.iter().cloned().map(|q| (q, 22)).collect();
+    let mut replies = Vec::new();
+    let mut worst = 0.0_f64;
+    let rx = clocks::<Rx40a, Tx40a, GigaCfg<false>, DisciplinedClock>(
+        &inputs, 280_000, |frame, sfd, _, _| {
+            let (id, ntp) = giga_reply(frame, &requests);
+            assert_eq!(id, replies.len(), "missing, reordered or duplicate reply");
+            assert_eq!(ntp[1], 16);
+            worst = worst.max(diff_ns(be64(&ntp[40..48]), ntp_at(sfd)).abs());
+            replies.push(sfd);
+            (vec![], false)
+        },
+    );
+    assert_eq!(rx.len(), COUNT);
+    assert_eq!(replies.len(), COUNT);
+    for (i, request) in requests.iter().take(COUNT - 1).enumerate() {
+        let wire_ticks = (request.len() as u64 + 24) * 16;
+        assert_eq!(rx[i + 1] - rx[i], wire_ticks);
+        assert!(replies[i + 1] - replies[i] >= wire_ticks, "short TX IFG");
+    }
+    let excess = (replies[COUNT - 1] - replies[0]) - (rx[COUNT - 1] - rx[0]);
+    println!("{COUNT} replies at MII line rate, extra span {} ns, peak T3 error {worst:.3} ns", excess * 5);
+    // Allow one change from the shorter to the longer frame and phase alignment.
+    assert!(excess * 5 <= 2_000);
+    assert!(worst <= 100.0);
+}
 
 #[test]
 fn split_clock_preserves_distinct_off_subnet_ipv4_load_clients() {

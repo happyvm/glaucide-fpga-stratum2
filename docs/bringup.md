@@ -6,15 +6,12 @@ les réponses du serveur, la synchronisation en stratum 2, puis mesurer la préc
 Pour le bitstream d'essai à horloges séparées, voir le
 [diagnostic USB-série](bringup-debug.md).
 
-**Avertissement : rien de ce document n'a été exécuté sur une carte.** Le projet est simulé de bout en
-bout ; le script Vivado, le timing à 100 MHz, les croisements d'horloge, le comportement du PHY et les
-mesures de précision n'ont jamais été vérifiés. Les « observations attendues » viennent de la simulation et de
-la lecture du code ; chaque point non vérifié est marqué **NON VÉRIFIÉ** ou « à vérifier ». Lorsqu'un
-résultat réel diffère de celui annoncé ici, c'est le document qui a tort : corrigez-le.
+Ce guide conserve la procédure du profil de base. Pour l’image scindée,
+consulter les [mesures réalisées](status.md), les [marges de timing par image](timing.md)
+et la [revue de sécurité](security.md). Chaque nouveau candidat doit être vérifié
+avec ses propres contraintes. Les essais matériels exigent un banc autorisé.
 
-Lecture préalable : [user-guide.md](user-guide.md) (construction), [config-guide.md](config-guide.md) (adresses),
-[status.md](status.md) (limites). La revue de timing (T5.3, `docs/timing.md`) et la revue de sécurité (T5.5,
-`docs/security.md`) sont **à venir** ; ne présumez pas de leur contenu.
+Lecture préalable — [construction](user-guide.md), [configuration réseau](config-guide.md).
 
 ## 0. Matériel et préparation
 
@@ -81,19 +78,10 @@ Sorties dans `out/vivado/` : `arty_ntp.bit`, `post_synth.dcp`, `post_route.dcp`,
    `eth_rx_clk`/`eth_tx_clk`, deux `BUFGCE`).
 8. `io.rpt` : placement des broches contre le XDC.
 
-### Points NON VÉRIFIÉS à regarder au premier passage
+### Contrôles à renouveler par candidat
 
-Ce sont les hypothèses du projet que Vivado n'a jamais confrontées à la réalité (liste de
-`tools/vivado/README.md` et de [status.md](status.md)) :
-
-- **Croisements d'horloge** : tous les passages sont censés être dans `rx_path`, `tx_path` et les
-  synchroniseurs de l'enveloppe. Rien ne l'a jamais confirmé par `report_cdc`.
-- **BUFG et BUFGCE sur les horloges du PHY** : `eth_rx_clk` (F15) et `eth_tx_clk` (H16) alimentent chacune un
-  `BUFG` (copie libre, uniquement pour deux bascules de synchronisation) et un `BUFGCE` (l'horloge du domaine
-  MII, coupée autour de la levée du reset). Cette structure n'a pas été placée ; une erreur de placement liée
-  au chemin d'horloge dédié (propriété `CLOCK_DEDICATED_ROUTE`) ou au `BUFGCE` est possible. L'argument de
-  sûreté du reset ([../rtl/hdl/arty_top_board.v](../rtl/hdl/arty_top_board.v), en-tête) est un raisonnement, pas un résultat
-  d'outil.
+- **Croisements d’horloge**. Examiner `report_cdc`, les chemins de données et de commande et la levée des resets. Le profil scindé inclut les domaines réseau et discipline en plus des horloges MII et de l’horodatage.
+- **Distribution des horloges du PHY**. Vérifier les tampons utilisés et les contraintes de routage sur l’enveloppe réellement générée. Les rapports du [profil SFD](reports/sfd-latency-20261219/README.md) concernent uniquement cette image.
 - **`IOB TRUE`** : sur les entrées MII, `mii_rx` n'a pas de bascule directement sur les broches ; Vivado
   signalera vraisemblablement que la propriété ne peut pas être honorée. Les sorties `eth_txd`/`eth_tx_en` sont des
   registres de `mii_tx` sans autre charge et devraient être placées en IOB : à vérifier dans `io.rpt` ou dans le
@@ -105,7 +93,7 @@ Ce sont les hypothèses du projet que Vivado n'a jamais confrontées à la réal
   reçue ou toutes ont un FCS faux, alors que la réception fonctionne.
 - **Chemins larges** : somme `pseudo_v6` d'`icmpv6` (19 additions enchaînées), sommes de contrôle 128 bits,
   comparateurs 64 bits et multiplieurs de `ntp_server`, `selection`, `servo`.
-- Le fichier XDC lui-même n'a jamais été lu par Vivado (syntaxe vérifiée seulement par relecture).
+- Confirmer la prise en compte des fichiers XDC du profil et l’absence de chemins non contraints.
 
 ### Que faire si le timing échoue
 
@@ -230,9 +218,9 @@ a été envoyée. L'« offset » affiché par `ntpdate` n'a pas de sens : l'horl
   restent sans réponse : c'est normal, ce n'est pas une panne.
 - Pas de réponse à un ping vers l'adresse de diffusion, ni aux trames non conformes (ARP à destination d'une autre
   adresse, etc.) : le modèle de référence `tools/golden/` énumère les règles ([../tools/golden/README.md](../tools/golden/README.md)).
-- **Limiteur de débit** : 8 réponses par seconde et par source (`RATE_LIMIT_PER_S`). Au-delà, **silence** (le KoD
-  est désactivé). Pour le vérifier : `for i in $(seq 20); do sntp -t 1 192.0.2.10; done` doit montrer des
-  réponses puis des délais d'attente dans la même seconde (comportement de la simulation ; NON MESURÉ sur carte).
+- **Limiteur de débit**. Au-delà des huit admissions par compteur et par seconde NTP,
+  les profils de carte peuvent encore envoyer des réponses horaires ou des KoD `RATE`.
+  [Politique et paramètres](config-guide.md#8-pièges).
 
 ## 5. Mesure de la précision
 
@@ -344,9 +332,8 @@ réels** à ces adresses, ou changer la configuration. Pour un essai en laborato
 chrony, `local stratum 1` et `allow 192.0.2.0/24` dans `chrony.conf` (l'heure n'est alors pas une référence
 réelle : c'est un essai de fonctionnement, pas de précision). Autorisez UDP 123 dans le pare-feu de l'hôte. L'amont IPv6 par défaut (`2001:db8::1`) n'est pas l'adresse de
 l'hôte de la section 0 (`2001:db8:0:1::1`) : l'amont IPv4 suffit pour un premier essai, ou adaptez la configuration.
-Ne pointez pas la carte vers un serveur public sans son accord : le client n'applique **aucun recul** sur KoD
-(il compte seulement la requête comme manquée) et interroge toutes les 2^`POLL_LOG2` secondes après sa
-salve initiale.
+Utiliser uniquement des amonts autorisés. Le client natif augmente sa période après
+un KoD `RATE` reconnu et désactive l’association après `DENY` ou `RSTR`.
 
 **Boucle de référence** : n'utilisez pas l'hôte qui sert d'amont comme client de la carte (la carte annonce
 l'identifiant de l'amont comme Reference ID, et un client NTP rejette une source dont la référence est lui-même). Pour
@@ -403,7 +390,7 @@ jour à 64 s) sont de l'ordre de quatre à cinq minutes d'après l'en-tête du s
 | Requêtes ARP/NS répétées, aucune requête NTP | passerelle ou amont muet à l'ARP/NS (jusqu'à 8 essais, 15,6 à 31,3 ms d'écart, par interrogation) ; adresse hors masque mais passerelle fausse |
 | Requêtes NTP sans réponse | amont injoignable, pare-feu, adresse d'amont erronée |
 | Réponses reçues mais la carte reste en stratum 16, LI 3 | la réponse est **rejetée** : stratum 0 (KoD), 16 ou LI 3 de l'amont (amont non synchronisé) ; adresse source de la réponse différente de l'adresse configurée (amont multi-adresses : le client n'accepte que l'adresse exacte et le port 123) ; mode ou version invalides ; champ *Origin* différent de la requête (anti-usurpation) |
-| Amont KoD (`RATE`, `DENY`) | la carte compte la requête comme manquée et continue au rythme normal : **réduisez la charge**, ne l'ignorez pas |
+| Amont KoD (`RATE`, `DENY`, `RSTR`) | Vérifier les autorisations et la cadence. Le client natif applique un recul ou désactive l’association selon le code. |
 | Pair non sélectionné | distance de racine ≥ 1,5 s (amont lointain ou imprécis) ; moins de quatre échantillons utiles |
 | Stratum 2 annoncé puis retour à 16 | plus d'échantillon valide depuis 1024 s (`SYNC_TIMEOUT_S`) ou plus de mise à jour récente du servo |
 | Après synchronisation, écart > 1000 s | le servo passe en PANIC et ne réajuste qu'en glissement ; **d'après l'en-tête du servo, il n'y a de saut qu'à partir de l'état NSET** : reprogrammez la carte pour la recaler d'un coup (NON VÉRIFIÉ sur carte) |
@@ -413,17 +400,11 @@ La carte ne garde pas l'heure : chaque reprogrammation ou reset redémarre à 0 
 
 ## 7. Sécurité
 
-**N'exposez pas la carte à Internet avant la revue de sécurité** (`docs/security.md`, **à venir**, T5.5). Points
-déjà connus, non revus :
-
-- **Réflexion** : le serveur répond à l'adresse source de la requête, qui peut être falsifiée. L'effet est borné :
-  réponse de 48 octets, jamais plus grande que la requête (au moins 48 octets), et limiteur de débit par source.
-- **Limiteur** : 8 réponses par seconde et par source par défaut, par IPv4 ou par préfixe IPv6 /64, dans une table à 64
-  entrées (des collisions limitent plus tôt, jamais plus tard) ; plafond global de 64 × la limite par seconde.
-  `RATE_LIMIT_PER_S = 0` le désactive. Les requêtes limitées restent sans réponse (KoD désactivé).
-- Pas d'authentification (NTS, MAC), pas de mode 6/7 (pas de `monlist`), pas d'extensions en sortie.
-- Ne mettez pas le client de la carte sur un serveur public sans autorisation (voir section 6).
-- Placez la carte sur un réseau de laboratoire pour les essais de ce document.
+Garder les essais sur un réseau de laboratoire autorisé. Le [profil mixte](server-cmac.md)
+accepte aussi les requêtes en clair. Le limiteur utilise 4 096 compteurs partagés.
+Les KoD et l’admission probabiliste empêchent de déduire du quota une borne
+globale du débit. Voir la [revue du profil scindé](security.md) avant déploiement.
+Conserver les fichiers de clés et les images générées dans un espace privé.
 
 ## 8. Tableau de résultats à remplir
 
@@ -438,7 +419,7 @@ Mesures de la mise en service :
 | Étape | Résultat attendu | Observé (date, valeur) |
 |---|---|---|
 | Vivado : WNS / WHS | ≥ 0 / ≥ 0 | |
-| `report_cdc` : passages hors `rx_path`/`tx_path`/enveloppe | aucun | |
+| `report_cdc` : passages dangereux ou inconnus | aucun | |
 | `Link detected` après programmation | oui, 100 Mb/s, duplex intégral | |
 | `arping`, `ping`, `ping -6`, `ndisc6` | 100 % de réponses | |
 | `ntpdate -q` (`ArtyBoard`) | stratum 16, LI 3 | |

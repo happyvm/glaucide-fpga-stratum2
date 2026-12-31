@@ -1,0 +1,51 @@
+selector,entry,sources,changed_to_73712ac,changed_locally,mode_b9d9c52,depth,solver,result_b9d9c52
+arp,rtl/src/bin/formal_gen.rs:11,rtl/src/arp32.rs,,rtl/src/arp32.rs,prove,20,bitwuzla,PASS
+cfg,rtl/src/bin/formal_gen.rs:15,rtl/src/config.rs rtl/src/config_clocked.rs,,,,,,
+clock_filter,rtl/src/bin/formal_gen.rs:27,rtl/src/clock_filter.rs,rtl/src/clock_filter.rs,rtl/src/clock_filter.rs,,,,
+crc_equiv,rtl/src/bin/formal_gen.rs:49,rtl/src/crc_equiv.rs,,,,,,
+crc_word32,rtl/src/bin/formal_gen.rs:32,rtl/src/crc_word_equiv32.rs,,,prove,12,bitwuzla,TIMEOUT
+csum,rtl/src/bin/formal_gen.rs:51,rtl/src/csum32.rs,,,bmc,20,bitwuzla,PASS
+csum16_equiv,rtl/src/bin/formal_gen.rs:53,rtl/src/csum32.rs,,,prove,12,bitwuzla,PASS
+csum32,rtl/src/bin/formal_gen.rs:52,rtl/src/csum32.rs,,,,,,
+disciplined_clock,rtl/src/bin/formal_gen.rs:71,rtl/src/clock.rs,,,,,,
+entropy,rtl/src/bin/formal_gen.rs:29,rtl/src/entropy.rs,,,,,,
+eth_rx,rtl/src/bin/formal_gen.rs:58,rtl/src/eth_rx32.rs rtl/src/prefix32.rs,,rtl/src/eth_rx32.rs,pdr,40,abc,PASS
+eth_tx,rtl/src/bin/formal_gen.rs:59,rtl/src/eth_tx32.rs rtl/src/fcs32.rs,,rtl/src/eth_tx32.rs rtl/src/fcs32.rs,pdr,40,abc,PASS
+fcs_check,rtl/src/bin/formal_gen.rs:60,rtl/src/fcs32.rs,,rtl/src/fcs32.rs,pdr,40,abc,PASS
+formal_smoke,rtl/src/bin/formal_gen.rs:48,rtl/src/formal_smoke.rs,,,,,,
+frame_crc,rtl/src/bin/formal_gen.rs:50,rtl/src/crc32.rs,,,pdr,40,abc,PASS
+icmp_echo,rtl/src/bin/formal_gen.rs:14,rtl/src/icmp_echo32.rs,,,pdr,40,abc,PASS
+icmpv6,rtl/src/bin/formal_gen.rs:23,rtl/src/icmpv6_32.rs,,,pdr,40,abc,PASS
+ip_arb4,rtl/src/bin/formal_gen.rs:41,rtl/src/ip_arb32.rs,,rtl/src/ip_arb32.rs,pdr,24,abc,PASS
+ip_arb6,rtl/src/bin/formal_gen.rs:42,rtl/src/ip_arb32.rs,,rtl/src/ip_arb32.rs,pdr,24,abc,PASS
+ipv4_hdr_equiv,rtl/src/bin/formal_gen.rs:36,rtl/src/ipv4_hdr_equiv.rs,,,prove,4,bitwuzla,PASS
+ipv4_rx,rtl/src/bin/formal_gen.rs:12,rtl/src/ip_rx32.rs rtl/src/prefix32.rs rtl/src/rx_layers32.rs,rtl/src/ip_rx32.rs,rtl/src/ip_rx32.rs rtl/src/rx_layers32.rs,pdr,40,abc,PASS
+ipv4_tx,rtl/src/bin/formal_gen.rs:13,rtl/src/ipv4_tx32.rs,,,bmc,18,bitwuzla,PASS
+ipv6_rx,rtl/src/bin/formal_gen.rs:21,rtl/src/ip_rx32.rs rtl/src/prefix32.rs rtl/src/rx_layers32.rs,rtl/src/ip_rx32.rs,rtl/src/ip_rx32.rs rtl/src/rx_layers32.rs,pdr,40,abc,PASS
+ipv6_tx,rtl/src/bin/formal_gen.rs:22,rtl/src/ipv6_tx32.rs,,,bmc,15,bitwuzla,PASS
+meta_arb,rtl/src/bin/formal_gen.rs:45,rtl/src/udp_arb32.rs,,rtl/src/udp_arb32.rs,pdr,24,abc,PASS
+mii_rx,rtl/src/bin/formal_gen.rs:56,rtl/src/mii_rx.rs,,,,,,
+mii_tx,rtl/src/bin/formal_gen.rs:57,rtl/src/mii_tx.rs,,rtl/src/mii_tx.rs,,,,
+nbr_cache,rtl/src/bin/formal_gen.rs:47,rtl/src/nbr_cache.rs,,rtl/src/nbr_cache.rs,,,,
+ntp_client,rtl/src/bin/formal_gen.rs:40,rtl/src/ntp_client32.rs,,rtl/src/ntp_client32.rs,pdr,24,abc,PASS
+ntp_demux,rtl/src/bin/formal_gen.rs:35,rtl/src/ntp_demux32.rs,,,pdr,24,abc,PASS
+ntp_reply_route,rtl/src/bin/formal_gen.rs:46,rtl/src/ntp_reply_route32.rs,,rtl/src/ntp_reply_route32.rs,pdr,24,abc,PASS
+ntp_server,rtl/src/bin/formal_gen.rs:24,rtl/src/ntp_server32.rs,rtl/src/ntp_server32.rs,rtl/src/ntp_server32.rs,bmc,32,bitwuzla,PASS
+pack32,rtl/src/bin/formal_gen.rs:55,rtl/src/stream32.rs,,,pdr,40,abc,PASS
+phy_init,rtl/src/bin/formal_gen.rs:67,rtl/src/phy_init.rs,,,,,,
+root_distance_equiv,rtl/src/bin/formal_gen.rs:31,rtl/src/root_distance.rs,,,,,,
+rx_egress,rtl/src/bin/formal_gen.rs:65,rtl/src/native_transport32.rs,,rtl/src/native_transport32.rs,pdr,40,abc,PASS
+rx_ingress,rtl/src/bin/formal_gen.rs:64,rtl/src/rx_path.rs,,,pdr,24,abc,PASS
+selection,rtl/src/bin/formal_gen.rs:30,rtl/src/selection.rs,,rtl/src/selection.rs,,,,
+servo,rtl/src/bin/formal_gen.rs:33,rtl/src/servo.rs,,rtl/src/servo.rs,,,,
+servo_thresholds,rtl/src/bin/formal_gen.rs:34,rtl/src/servo.rs,,rtl/src/servo.rs,,,,
+sync_state,rtl/src/bin/formal_gen.rs:28,rtl/src/sync_state.rs,,rtl/src/sync_state.rs,,,,
+tx_arb,rtl/src/bin/formal_gen.rs:61,rtl/src/tx_arb32.rs,,rtl/src/tx_arb32.rs,pdr,24,abc,PASS
+tx_path,rtl/src/bin/formal_gen.rs:63,rtl/src/tx_words32.rs,,rtl/src/tx_words32.rs,bmc,13,bitwuzla,PASS
+udp4_rx,rtl/src/bin/formal_gen.rs:19,rtl/src/csum32.rs rtl/src/rx_layers32.rs rtl/src/udp_rx32.rs,,rtl/src/rx_layers32.rs rtl/src/udp_rx32.rs,bmc,20,bitwuzla,PASS
+udp4_tx,rtl/src/bin/formal_gen.rs:20,rtl/src/udp4_tx32.rs,,,pdr,40,abc,PASS
+udp6_rx,rtl/src/bin/formal_gen.rs:25,rtl/src/csum32.rs rtl/src/udp_rx32.rs,,rtl/src/udp_rx32.rs,bmc,20,bitwuzla,PASS
+udp6_tx,rtl/src/bin/formal_gen.rs:26,rtl/src/udp6_tx32.rs,,,pdr,40,abc,PASS
+udp_arb4,rtl/src/bin/formal_gen.rs:43,rtl/src/udp_arb32.rs,,rtl/src/udp_arb32.rs,pdr,24,abc,PASS
+udp_arb6,rtl/src/bin/formal_gen.rs:44,rtl/src/udp_arb32.rs,,rtl/src/udp_arb32.rs,pdr,24,abc,PASS
+udp_rx32,rtl/src/bin/formal_gen.rs:54,rtl/src/csum32.rs rtl/src/udp_rx32.rs,,rtl/src/udp_rx32.rs,,,,

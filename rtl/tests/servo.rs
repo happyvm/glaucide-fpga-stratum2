@@ -80,6 +80,7 @@ struct Obs {
 
 struct Bench<F: Future<Output = ()>> {
     tx: Tx<Selected>,
+    leaps: Tx<U<16>>,
     poll: Out<U<8>>,
     time: Out<U<96>>,
     o_trim: In<U<32>>,
@@ -106,11 +107,13 @@ fn bench_profile<const TAGGED: bool, const DEDUP: bool>() -> Bench<impl Future<O
     let (sy_o, o_synced) = signal::<Bit, DefaultClock>();
     let (correction_o, corrected_at) = signal::<U<64>, DefaultClock>();
     let u: &'static mut ServoOf<TAGGED, DEDUP> = Box::leak(Box::default());
-    let sim = Running::new(cosim::replay_run!(u, (rx, poll_i, time_i), (t_o, s_o, e_o, st_o, sy_o, correction_o)));
+    let (leaps, notices) = chan::<U<16>, DefaultClock>();
+    let sim = Running::new(cosim::replay_run!(u, (rx, poll_i, time_i, notices), (t_o, s_o, e_o, st_o, sy_o, correction_o)));
     poll.set(U::<8>::from(6u8));
     time.set(U::<96>::from(0u32));
     Bench {
         tx,
+        leaps,
         poll,
         time,
         o_trim,
@@ -425,7 +428,7 @@ fn rfc5905_s7_3_step_includes_fractional_carry_before_rounding_the_second() {
 
 #[test]
 fn rfc5905_s11_2_3_backward_step_restarts_t4_ordering_only_in_the_new_epoch() {
-    // The local generation bit changes on a commanded step. Unlike a
+    // The local generation changes on a commanded step. Unlike a
     // natural era rollover, this permits a numerically earlier first T4.
     for now in [1000 * Q32, Q32] {
         let mut b = bench_profile::<true, true>();
@@ -447,7 +450,7 @@ fn rfc5905_s11_2_3_backward_step_restarts_t4_ordering_only_in_the_new_epoch() {
             assert_eq!(b.corrected_at.get().raw() as u64, expected);
         };
         let t4 = stepped.wrapping_add(Q32 / 4);
-        let first = Selected { epoch: Bit::One, t4: U::from(t4), ..sel(true, 0, 0) };
+        let first = Selected { epoch: U::from(1u16), t4: U::from(t4), ..sel(true, 0, 0) };
         push(t4, first, t4);
         // A delayed old-generation estimate looks newer but cannot
         // trigger a panic or prevent the next true update.
@@ -468,7 +471,7 @@ fn servo_waits_for_the_clock_step_and_rejects_delayed_old_estimates() {
     assert_eq!(step.iter().filter(|o| o.step_en).count(), 1);
     let stale = Selected { t4: U::from(now + 1), ..sel(true, 2000 * Q32, 0) };
     let new = Selected {
-        epoch: Bit::One,
+        epoch: U::from(1u16),
         t4: start.t4,
         ..sel(true, q32(0.001), 0)
     };
@@ -907,7 +910,7 @@ fn drives_the_disciplined_clock() {
         }
     };
     let mut sim = Running::new(join2(feedback, join2(
-        crate::cosim::replay_run!(s, (rx, poll_i, feedback_i), (trim_o, step_o, se_o, st_o, sy_o, corrected_o)),
+        crate::cosim::replay_run!(s, (rx, poll_i, feedback_i, chan::<U<16>, DefaultClock>().1), (trim_o, step_o, se_o, st_o, sy_o, corrected_o)),
         crate::cosim::replay_run!(c,
             (trim_i.clone(), step_i.clone(), se_i.clone()),
             (time_o, stepped_o),
@@ -996,4 +999,128 @@ fn drives_the_disciplined_clock() {
 fn lowers_to_verilog() {
     let v = crate::cosim::generated("servo", Servo::verilog("servo"));
     assert!(v.contains("module servo"), "{v}");
+}
+
+#[test]
+fn upstream_generations_skip_intermediate_steps_and_deduplicate_only_current_t4() {
+    for epoch in [2u16, 4, 256, 0x4000, 0x7fff, 0x8000, 0xffff] {
+        let mut b = bench_profile::<true, true>();
+        b.cycle();
+        let now = 1000 * Q32;
+        let start = Selected { t4: U::from(now), ..sel(true, 2 * Q32, 0) };
+        let trace = b.event(start, now, 4, SETTLE);
+        assert_eq!(trace.iter().filter(|o| o.step_en).count(), 1);
+        let mut expected = now + 2 * Q32;
+        for (i, tag) in [0, epoch, epoch].into_iter().enumerate() {
+            let time = now + (3 + i as u64) * Q32;
+            b.time.set(U::new(((time as u128) << 32) | u128::from(epoch)));
+            assert!(b.tx.ready().to_bool());
+            b.tx.send(Selected {
+                epoch: U::from(tag),
+                t4: U::from(if i == 0 { time } else { now }),
+                ..sel(true, if i == 0 { 2000 * Q32 } else { 0 }, 0)
+            });
+            for _ in 0..SETTLE {
+                let o = b.cycle();
+                assert!(!o.step_en && o.state == FREQ);
+            }
+            if epoch < 0x8000 && i == 1 { expected = time; }
+            assert_eq!(b.corrected_at.get().raw() as u64, expected, "epoch {epoch}, i={i}");
+        }
+    }
+}
+
+fn measured(now: u64, epoch: u16, offset: i64) -> Selected {
+    Selected {
+        epoch: U::from(epoch),
+        t4: U::from(now),
+        ..sel(true, offset as u64, Q32)
+    }
+}
+
+#[test]
+fn epoch_change_aborts_the_servo_at_every_busy_cycle() {
+    for poll in [4u8, 10] {
+        let duration = process_cycles(poll);
+        for at in 1..duration {
+            let mut b = bench_profile::<true, true>();
+            let now = 1000 * Q32;
+            b.cycle();
+            b.event(measured(now, 0, 0), now, poll, SETTLE);
+            let start = now + (Q32 << poll);
+            // The input is popped one cycle after send.
+            b.event(measured(start, 0, 1 << 21), start, poll, (at + 1) as usize);
+            let new_time = start - Q32;
+            b.time.set(U::new(((new_time as u128) << 32) | 4));
+            for _ in 0..SETTLE {
+                let out = b.cycle();
+                assert_eq!((out.trim, out.synced, out.step_en), (0, false, false), "{poll} {at}");
+            }
+            // A new epoch accepts a lower T4. No integral may span the step.
+            b.tx.send(measured(new_time, 4, -(1 << 21)));
+            let recovered = (0..SETTLE).map(|_| b.cycle()).last().unwrap();
+            let phase = (((1u64 << 21) * u64::from(CQ)) >> CS) >> (poll + 1);
+            assert!(recovered.synced);
+            assert_eq!(signed32(recovered.trim), -(phase as i64));
+        }
+    }
+}
+
+#[test]
+fn leap_on_fin2_never_publishes_the_provisional_trim() {
+    for command in [1, process_cycles(4) - 2, process_cycles(4) - 1, process_cycles(4)] {
+        let mut b = bench_profile::<true, true>();
+        let now = 1000 * Q32;
+        b.cycle();
+        b.event(measured(now, 0, 0), now, 4, SETTLE);
+        let start = now + 16 * Q32;
+        let offset = 1 << 21;
+        b.event(measured(start, 0, offset), start, 4, (command + 1) as usize);
+        b.leaps.send(U::from(0u16));
+        b.cycle(); // LI command. The registered notification arrives next cycle.
+        let expected = if command == process_cycles(4) {
+            (((offset as u64 * u64::from(CQ)) >> CS) >> 5) as u32
+        } else {
+            0
+        };
+        for i in 0..10 {
+            let out = b.cycle();
+            assert_eq!((out.trim, out.synced, out.step_en), (expected, false, false), "{command} {i}");
+            if i == 2 {
+                b.tx.send(measured(start + Q32, 0, 1 << 24));
+            }
+        }
+        assert_eq!(b.corrected_at.get().raw(), start as u128);
+        b.time.set(U::new((((start + Q32) as u128) << 32) | 1));
+        b.tx.send(measured(start + Q32, 1, 0));
+        for _ in 0..SETTLE {
+            let out = b.cycle();
+            assert_eq!(out.trim, expected);
+        }
+        assert!(b.o_synced.get().to_bool());
+    }
+}
+
+#[test]
+fn acquisition_waits_for_a_correction_in_the_new_generation() {
+    for offset in [-(Q32 as i64), Q32 as i64] {
+        let mut b = bench_profile::<true, true>();
+        let now = 1000 * Q32;
+        b.cycle();
+        let initial = b.event(measured(now, 0, offset), now, 4, SETTLE);
+        assert_eq!(initial.iter().filter(|o| o.step_en).count(), 1);
+        assert!(initial.iter().all(|o| !o.synced));
+        let next = now.wrapping_add_signed(offset);
+        b.time.set(U::new(((next as u128) << 32) | 1));
+        b.tx.send(measured(next, 0, 0));
+        for _ in 0..SETTLE {
+            let o = b.cycle();
+            assert!(!o.synced && !o.step_en);
+        }
+        b.tx.send(measured(next, 1, 0));
+        for _ in 0..SETTLE {
+            assert!(!b.cycle().step_en);
+        }
+        assert!(b.o_synced.get().to_bool());
+    }
 }

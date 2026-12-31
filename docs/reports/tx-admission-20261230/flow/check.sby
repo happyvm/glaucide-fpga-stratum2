@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+train
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth @DEPTH@
+train: mode cover
+train: depth 76
+train: skip 75
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal -sv checked.sv
+@PARAMETER@
+prove: prep -top @UNIT@
+cover: prep -top @UNIT@
+train: read_verilog -formal -sv train.sv
+train: chformal -cover -remove @UNIT@
+train: prep -top train -flatten
+
+[files]
+checked.sv
+train: train.sv

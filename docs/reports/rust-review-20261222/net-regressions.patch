@@ -1,0 +1,356 @@
+--- a/rtl/tests/client_sync.rs
++++ b/rtl/tests/client_sync.rs
+@@ -16,6 +16,121 @@
+
+ #[path = "support/ntp_refid_vectors.rs"]
+ mod ntp_refid_vectors;
++
++#[test]
++fn review_leap_rejoins_after_two_clock_steps() {
++    // All four upstreams agree on UTC. D may reply once at cold start,
++    // is silent until the leap, then returns as C goes away.
++    fn trial(first_d: bool) -> Vec<u8> {
++        let li = 1u8;
++        const SETTLE: u64 = ntp_fpga::clock_filter::MAX_EVENT_CYCLES
++            + ntp_fpga::selection::MAX_EVENT_CYCLES as u64
++            + 100;
++        const BOUNDARY: u64 = 3_644_697_600 * SECOND;
++        const DELTA: u64 = BOUNDARY - 520 * SECOND;
++        let (time, now) = signal::<U<96>, DefaultClock>();
++        let (sample, samples) = chan::<Sample, DefaultClock>();
++        let (miss, misses) = chan::<U<2>, DefaultClock>();
++        let (ok, _synced) = signal();
++        let (st, stratum) = signal();
++        let (id4, _reference4) = signal();
++        let (id6, _reference6) = signal();
++        let (ts, _reference_time) = signal();
++        let (delay, _delay) = signal();
++        let (disp, _dispersion) = signal();
++        let (trim, _trim) = signal();
++        let (step, delta) = signal();
++        let (en, pulse) = signal();
++        let mut dut = ClientSync::<BoardFrance, true>::default();
++        let mut sim = Running::new(crate::cosim::replay_run!(
++            dut,
++            (
++                now,
++                tie(U::from(0xe8u8)),
++                tie(U::from(6u8)),
++                samples,
++                misses
++            ),
++            (ok, st, id4, id6, ts, delay, disp, trim, step, en),
++        ));
++        let mut changes = vec![];
++        let mut epoch = false;
++        let mut advance = |mut t: u64, event: Option<(u8, bool, u64, u8)>| {
++            time.set(U::new(((t as u128) << 32) | epoch as u128));
++            if let Some((peer, present, offset, leap)) = event {
++                if present {
++                    assert!(sample.ready().to_bool());
++                    sample.send(Sample {
++                        epoch: Bit::from(epoch),
++                        peer: U::from(peer),
++                        t4: U::from(t),
++                        delay: U::from(SECOND / 100),
++                        disp: U::from(256u64),
++                        stratum: U::from(1u8),
++                        leap: U::from(leap),
++                        ref_id: U::from(u32::from_be_bytes(*b"GPS\0")),
++                        offset: U::from(offset),
++                        ..Sample::default()
++                    });
++                } else {
++                    assert!(miss.ready().to_bool());
++                    miss.send(U::from(peer));
++                }
++            }
++            for _ in 0..SETTLE {
++                sim.cycle();
++                if pulse.get().to_bool() {
++                    let adjustment = (delta.get().raw() >> 32) as u64;
++                    changes.push(adjustment);
++                    t = t.wrapping_add(adjustment);
++                    epoch = !epoch;
++                    time.set(U::new(((t as u128) << 32) | epoch as u128));
++                }
++            }
++            stratum.get().raw() as u8
++        };
++        // A, B and C provide the startup majority. D replies at most once.
++        for r in 0..4 {
++            for peer in 0..3 {
++                let t = 2 * r * SECOND + SECOND / 8 + u64::from(peer) * (SECOND / 4);
++                advance(t, Some((peer, true, DELTA, li)));
++            }
++            if r == 0 && first_d {
++                advance(7 * (SECOND / 8), Some((3, true, DELTA, li)));
++            }
++        }
++        // D misses eight complete polls in the intermediate epoch.
++        for r in 0..8 {
++            let t = BOUNDARY - 512 * SECOND + r * 64 * SECOND + SECOND / 4;
++            for peer in 0..4 {
++                advance(t, Some((peer, peer != 3, 0, li)));
++            }
++            let status = advance(t + ntp_fpga::sync_state::SELECTION_GRACE_Q32, None);
++            if r >= 3 {
++                assert_eq!(status, 2 | (li << 6));
++            }
++        }
++        let alarm = advance(BOUNDARY, None);
++        let mut out = vec![];
++        for r in 0..16 {
++            let t = BOUNDARY + r * 64 * SECOND + SECOND / 4;
++            let mask = 0b1011u8;
++            for peer in 0..4 {
++                advance(t, Some((peer, (mask & (1 << peer)) != 0, 0, 0)));
++            }
++            out.push(advance(t + ntp_fpga::sync_state::SELECTION_GRACE_Q32, None));
++        }
++        assert_eq!(alarm, 16);
++        assert_eq!(changes, [DELTA, 0u64.wrapping_sub(SECOND)]);
++        out
++    }
++    let control = trial(false);
++    let observed = trial(true);
++    eprintln!("No startup response from D: {control:?}");
++    eprintln!("One startup response from D: {observed:?}");
++    assert_eq!(&control[3..], &[2u8; 13]);
++    assert_eq!(observed, control);
++}
+
+ #[test]
+ fn rfc5905_s7_3_ipv6_refid_uses_all_address_bytes_in_network_order() {
+--- a/rtl/tests/clock_filter.rs
++++ b/rtl/tests/clock_filter.rs
+@@ -904,3 +904,25 @@
+     let v = crate::cosim::generated("clock_filter", ClockFilter::verilog("clock_filter"));
+     assert!(v.contains("module clock_filter"));
+ }
++
++#[test]
++fn review_rejoined_peer_replaces_an_old_cold_start_t4() {
++    // At cold start D had one sample, then missed every poll in epoch 1.
++    // The next UTC step returns the exported epoch bit to zero.
++    let cold = Smp::new(3, -100, MS, 256, 7 * (SEC / 8));
++    let mut evs = vec![Ev::S(cold)];
++    for i in 0..8 {
++        let mut peer_a = Smp::new(0, 0, MS, 256, T0 - (8 - i) * 64 * SEC);
++        peer_a.epoch = true;
++        evs.extend([Ev::S(peer_a), Ev::M(3)]);
++    }
++    for i in 0..8 {
++        evs.push(Ev::S(Smp::new(3, 0, MS, 256, T0 + i * 64 * SEC)));
++    }
++    let reports = run(&evs, false, |_| true);
++    assert_eq!(reports[16].stat.reach, 0);
++    let latest = &reports.last().unwrap().stat;
++    assert_eq!(latest.reach, 255);
++    assert!(latest.valid);
++    assert_eq!(latest.t4, T0 + 7 * 64 * SEC, "stale estimate {latest:?}");
++}
+--- a/rtl/tests/icmpv6.rs
++++ b/rtl/tests/icmpv6.rs
+@@ -808,3 +808,25 @@
+     let v = crate::cosim::generated("icmpv6", Icmpv6::verilog("icmpv6"));
+     assert!(v.contains("module icmpv6"), "icmpv6");
+ }
++
++#[test]
++fn review_echo_never_sends_to_unspecified_or_loopback() {
++    let input: Vec<_> = [0u128, 1, PEER]
++        .into_iter()
++        .map(|src| {
++            (
++                eth6(MAC, src, GUA, 64, &echo_msg(128, 5, 5, &[1, 2], src, GUA)),
++                false,
++            )
++        })
++        .collect();
++    let replies = chain(&input, 0, true, |_| true);
++    let dst: Vec<_> = replies
++        .iter()
++        .map(|r| {
++            assert!(!r.err());
++            u128::from_be_bytes(r.data()[24..40].try_into().unwrap())
++        })
++        .collect();
++    assert_eq!(dst, [PEER], "unexpected IPv6 reply destinations {dst:x?}");
++}
+--- a/rtl/tests/nd_client.rs
++++ b/rtl/tests/nd_client.rs
+@@ -866,3 +866,38 @@
+     assert!(crate::cosim::generated("icmpv6", Icmpv6::verilog("icmpv6")).contains("module icmpv6"));
+     assert!(crate::cosim::generated("nbr_cache", NbrCache::verilog("nbr_cache")).contains("module nbr_cache"));
+ }
++
++#[test]
++fn review_nd_cache_requires_a_usable_unicast_address() {
++    let mut cases = vec![];
++    for mac in [0u64, 0x333300000001, 0xffffffffffff, AA_MAC] {
++        let o = run(&Bench {
++            resolves: vec![(0, PEER)],
++            frames: vec![
++                (200, na_frame(PEER, &opt(2, mac), GUA)),
++                (500, na_frame(PEER, &opt(2, AA_MAC), GUA)),
++            ],
++            lookups: vec![(400, PEER), (700, PEER)],
++            cycles: 900,
++            ..Default::default()
++        });
++        let answers: Vec<_> = o
++            .rsp
++            .iter()
++            .map(|&(_, found, value)| (found, value))
++            .collect();
++        cases.push((mac, answers));
++    }
++    for (mac, answers) in &cases {
++        let expected = if *mac == AA_MAC {
++            (true, AA_MAC)
++        } else {
++            (false, 0)
++        };
++        assert_eq!(
++            *answers,
++            [expected, (true, AA_MAC)],
++            "cache responses {cases:?}"
++        );
++    }
++}
+--- a/rtl/tests/ntp_server_native32.rs
++++ b/rtl/tests/ntp_server_native32.rs
+@@ -857,6 +857,9 @@
+
+ #[derive(Clone, Copy)]
+ enum XlAction {
++    LoseSyncDuringRequest,
++    StepAfterHeader,
++    StepBeforeMeta(u64),
+     Reset {
+         late_completion: Option<(u64, u64)>,
+         wait_for_cache: bool,
+@@ -940,7 +943,29 @@
+         let mut flags = 0;
+         let stall = matches!(action, Some(XlAction::Stall | XlAction::ConfirmDuringStall(_)));
+         let mut injected = false;
++        // The RX SFD can precede the clock step even if metadata is
++        // offered after it. The lock status travels along another path.
++        if let Some(XlAction::StepBeforeMeta(clk)) = action {
++            time.set(U::new(((clk as u128) << 32) | epoch as u128));
++            for _ in 0..5 {
++                sim.cycle();
++            }
++        }
++        let mut stepped = false;
+         for cycle in 0..200 {
++            if matches!(action, Some(XlAction::LoseSyncDuringRequest | XlAction::StepBeforeMeta(_)))
++                && cycle == 6
++            {
++                assert!(sent && pos < h.len());
++                synced.set(Bit::Zero);
++            }
++            if matches!(action, Some(XlAction::StepAfterHeader)) && !stepped && response.len() >= 4 {
++                // A forward step toggles the epoch. The status crossing
++                // can still report lock when the network sees the step.
++                assert!(response.len() < 40);
++                time.set(U::new((((ts + SECOND) as u128) << 32) | (!epoch) as u128));
++                stepped = true;
++            }
+             if !sent && meta.ready().to_bool() {
+                 meta.send(Meta {
+                     family: Bit::from_bool(v6),
+@@ -996,6 +1021,13 @@
+         let org = u64::from_be_bytes(response[24..32].try_into().unwrap());
+         let t2 = u64::from_be_bytes(response[32..40].try_into().unwrap());
+         let t3 = u64::from_be_bytes(response[40..48].try_into().unwrap());
++        if matches!(action, Some(XlAction::LoseSyncDuringRequest | XlAction::StepBeforeMeta(_))) {
++            assert_eq!((response[0] >> 6, response[1]), (3, 16));
++        }
++        if matches!(action, Some(XlAction::StepAfterHeader)) {
++            assert!(stepped);
++            assert_eq!((response[0] >> 6, response[1]), (0, 2));
++        }
+         assert_eq!(org, if flags & 8 != 0 { CLIENT } else { ORIGIN });
+         stamp.set(U::new(
+             (u128::from(completion_cookie(t2)) << 64) | u128::from(sfd.unwrap_or(0)),
+@@ -1165,3 +1197,38 @@
+         }
+     }
+ }
++
++#[test]
++fn review_lose_sync_before_decision() {
++    with_xleave_control(LAT, false, |cookie| cookie, |poll, synced, next| {
++        let (first, _, _) = poll(IP, SECOND, 0, false, Some(SECOND + 55));
++        next.set(Some(XlAction::LoseSyncDuringRequest));
++        let (alarm, _, during) = poll(IP, 2 * SECOND, first, false, Some(2 * SECOND + 55));
++        synced.set(Bit::One);
++        let (_, _, after) = poll(IP, 3 * SECOND, alarm, false, None);
++        assert_eq!((during & 8, after & 8), (0, 0), "alarm reply must neither consume nor seed xleave");
++    });
++}
++
++#[test]
++fn review_step_after_decision() {
++    with_xleave_control(LAT, false, |cookie| cookie, |poll, _, next| {
++        next.set(Some(XlAction::StepAfterHeader));
++        let (t2, t3, _) = poll(IP, SECOND, 0, false, None);
++        assert!(t3.wrapping_sub(t2) < SECOND, "stratum 2 mixed clock epochs: T2={t2}, T3={t3}");
++    });
++}
++
++#[test]
++fn review_leap_cross_before_meta() {
++    with_xleave_control(LAT, false, |cookie| cookie, |poll, synced, next| {
++        let start = 0xeeee_f000 * SECOND;
++        poll(IP, start, 0, false, Some(start + 55));
++        let at = start + SECOND;
++        next.set(Some(XlAction::StepBeforeMeta(at + SECOND + 30000)));
++        let (cookie, _, _) = poll(IP, at - 30000, 0, true, Some(at + SECOND + 55000));
++        synced.set(Bit::One);
++        let (_, _, flags) = poll(IP, at + 100 * SECOND, cookie, true, None);
++        assert_eq!(flags & 8, 0, "a request spanning a step must not seed xleave");
++    });
++}
+--- a/rtl/tests/support/tx_path_cases.rs
++++ b/rtl/tests/support/tx_path_cases.rs
+@@ -525,12 +525,11 @@
+     assert_eq!(TX_STAMP_BIAS, 258); // 60e-9 * 2^32 = 257.7
+ }
+
+-#[test]
+-fn underrun_truncated_frame_gets_no_stamp() {
+-    // A 1600-byte frame is truncated by the transmitter at 1518 bytes
++fn check_truncated_timestamp(size: usize) {
++    // A frame exceeding MAX_WIRE is truncated by the transmitter at 1518 bytes
+     // (underrun pulse): no stamp for it; the frames around it are fine.
+     let a = pattern(64, 1);
+-    let long = pattern(1600, 2);
++    let long = pattern(size, 2);
+     let c = pattern(100, 3);
+     let mut items = frame(&a, false);
+     items.extend(frame(&long, false));
+@@ -549,6 +548,21 @@
+         let e = to_ns(*st as i64 - ntp(*e0) as i64);
+         assert!(e >= lo && e <= hi, "error {e}");
+     }
++}
++
++#[test]
++fn underrun_truncated_frame_gets_no_stamp() {
++    check_truncated_timestamp(1600);
++}
++
++#[test]
++fn review_truncated_by_one_byte() {
++    check_truncated_timestamp(1519);
++}
++
++#[test]
++fn review_truncated_by_three_bytes() {
++    check_truncated_timestamp(1521);
+ }
+
+ /// Latency from the last byte offered on `frames` to the SFD on the MII,

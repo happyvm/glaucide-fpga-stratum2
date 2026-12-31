@@ -1,0 +1,8 @@
+suite,test,result,traces
+fcs32,append_all_lengths_padding_tail_masks_and_independent_crc,PASS,1
+ntp_routing32,reply_route_keeps_the_address_ports_and_latency_of_each_family_during_stalls,PASS,1
+ntp_routing32,reservation_expires_even_if_no_payload_follows,PASS,5
+ntp_routing32,split_admission_counts_all_grants_and_reopens_after_the_terminal_word,PASS,1
+tx_arb,all_ready_round_robin,PASS,1
+tx_arb,downstream_backpressure,PASS,4
+tx_arb,payload_gaps_and_late_payload,PASS,2

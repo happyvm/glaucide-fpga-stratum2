@@ -343,6 +343,7 @@ fn run_rx_split(
             if !meta_sent {
                 if m_t.ready().to_bool() {
                     m_t.send(EthMeta {
+                        rx_epoch: U::from(0u8),
                         dst: U::<48>::from(0x0200_0000_0001u64),
                         src: U::<48>::from(f.src_mac),
                         ethertype: U::<16>::from(0x0800u16),

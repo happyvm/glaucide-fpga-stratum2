@@ -125,11 +125,11 @@ module arty_top_board (
   BUFG u_rx_bufg (.I(rx_clk_ibuf), .O(clk_rx));
   BUFG u_tx_bufg (.I(tx_clk_ibuf), .O(clk_tx));
 
-  wire rst, rst_rx, rst_tx, rst_net, rst_sync;
+  wire rst, rst_phy, rst_rx, rst_tx, rst_net, rst_sync;
   arty_reset u_reset (
     .clk_sys(clk_sys), .clk_net(clk_net), .clk_sync(clk_25),
     .clk_rx(clk_rx), .clk_tx(clk_tx), .locked(locked),
-    .rst_sys(rst), .rst_net(rst_net), .rst_sync(rst_sync), .rst_rx(rst_rx), .rst_tx(rst_tx)
+    .rst_phy(rst_phy), .rst_sys(rst), .rst_net(rst_net), .rst_sync(rst_sync), .rst_rx(rst_rx), .rst_tx(rst_tx)
   );
 
   // ------------------------------------------------------------------
@@ -154,6 +154,7 @@ module arty_top_board (
     .clk_net(clk_net),
     .clk_sync(clk_25),
     .rst(rst),
+    .rst_phy(rst_phy),
     .rst_net(rst_net),
     .rst_sync(rst_sync),
     .rst_rx(rst_rx),

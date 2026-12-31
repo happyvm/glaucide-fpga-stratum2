@@ -358,6 +358,7 @@ fn run_server_leak(reqs: &[UReq], rate: u16, kod: bool, leak: u16) -> Vec<(NtpRe
             if k == usize::MAX {
                 if mt.ready().to_bool() {
                     mt.send(Meta {
+                        rx_epoch: U::from(0u8),
                         family: Bit::from_bool(*v6),
                         src: U::<128>::new(*src),
                         dst: U::<128>::new(if *v6 { OUR_GUA } else { OUR_IP4 as u128 }),

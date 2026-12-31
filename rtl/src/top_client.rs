@@ -23,6 +23,8 @@ pub const ENTROPY_SEED: u64 = 0x6E74_705F_7365_6564;
 pub trait ClockSource:
     Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)> + Lower + Port + Traceable + Default
 {
+    /// Use the board's physical tick duration for TX accuracy checks.
+    const REAL_TIME: bool = true;
 }
 impl<const PIPE: bool, const MASKED: bool> ClockSource
     for crate::clock::DisciplinedClockOf<PIPE, MASKED>
@@ -78,6 +80,8 @@ impl<const A: u64> Unit<(In<U<32>>, In<U<96>>, In<Bit>), (Out<U<96>>, Out<Bit>)>
         .await;
     }
 }
-impl<const A: u64> ClockSource for WarpClock<A> {}
+impl<const A: u64> ClockSource for WarpClock<A> {
+    const REAL_TIME: bool = A == 1;
+}
 
 pub use crate::clocked_helpers::LatAdj;

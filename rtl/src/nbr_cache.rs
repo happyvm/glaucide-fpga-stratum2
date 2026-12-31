@@ -34,21 +34,34 @@
 //!   invalid and `rr` is cleared; it has priority over a `learn` of the same
 //!   cycle (that learn is lost); a lookup of that cycle still sees the old
 //!   contents.
-//! * **No aging in v1**: an entry lives until it is replaced or flushed;
-//!   `flush` is the escape hatch (the client or the top level pulses it, for
-//!   instance when the link goes down).
+//! * On the 128th one-second network clock tick after the write, the
+//!   mapping becomes stale. A lookup started on that edge still sees
+//!   the previous state. No autonomous resolution is generated. The
+//!   address remains allocated for an in-place update after the next
+//!   solicited advertisement. Lookups never extend the lifetime.
 //!
 //! # Integration
 //!
 //! Inputs and outputs on registered channels or FIFOs (never port to port).
-use super::arp::ArpEntry;
+use super::arp::{cache_age, ArpEntry, ArpTiming, Board};
+use std::marker::PhantomData;
 use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
 use super::icmpv6::NdLearn;
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
+pub type NbrCache = NbrCacheWith<Board>;
+
 #[derive(Trace, Default)]
-pub struct NbrCache {
+pub struct NbrCacheWith<T: ArpTiming> {
+    _timing: PhantomData<T>,
+    // Independent of the disciplined clock. An NTP step cannot make a
+    // stale mapping young again. The divider phase survives a cache flush.
+    pub age_div: Reg<U<27>>,
+    pub age0: Reg<U<8>>,
+    pub age1: Reg<U<8>>,
+    pub age2: Reg<U<8>>,
+    pub age3: Reg<U<8>>,
     pub v0: Reg<Bit>,
     pub v1: Reg<Bit>,
     pub v2: Reg<Bit>,
@@ -70,7 +83,7 @@ pub struct NbrCache {
 }
 
 #[lower]
-impl Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for NbrCache {
+impl<T: ArpTiming> Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for NbrCacheWith<T> {
     async fn run(
         &mut self,
         (learn, lookup, flush): (Rx<NdLearn>, Rx<U<128>>, In<Bit>),
@@ -83,6 +96,12 @@ impl Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for NbrCache {
             let v1 = self.v1.get();
             let v2 = self.v2.get();
             let v3 = self.v3.get();
+            let age_div = self.age_div.get();
+            let age_tick = Bit::from(age_div == T::AGE_CYCLES - 1);
+            let fresh0 = v0 & !self.age0.get().bit(7);
+            let fresh1 = v1 & !self.age1.get().bit(7);
+            let fresh2 = v2 & !self.age2.get().bit(7);
+            let fresh3 = v3 & !self.age3.get().bit(7);
             let ip0 = self.ip0.get();
             let ip1 = self.ip1.get();
             let ip2 = self.ip2.get();
@@ -112,10 +131,10 @@ impl Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for NbrCache {
             let lip = lookup.head();
             let lk_take = lk_v & rsp.ready();
             let _ = lookup.recv_if(lk_take);
-            let k0 = v0 & Bit::from(ip0 == lip);
-            let k1 = v1 & Bit::from(ip1 == lip);
-            let k2 = v2 & Bit::from(ip2 == lip);
-            let k3 = v3 & Bit::from(ip3 == lip);
+            let k0 = fresh0 & Bit::from(ip0 == lip);
+            let k1 = fresh1 & Bit::from(ip1 == lip);
+            let k2 = fresh2 & Bit::from(ip2 == lip);
+            let k3 = fresh3 & Bit::from(ip3 == lip);
             let lfound = k0 | k1 | k2 | k3;
             let lmac = mux(
                 k0,
@@ -194,6 +213,15 @@ impl Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for NbrCache {
                 !self.m_fl.get() | Bit::from(rr == 0u8),
                 "after a flush the pointer is cleared"
             );
+            check!(
+                Bit::from(age_div < T::AGE_CYCLES),
+                "the network clock divider stays below its one-second period"
+            );
+            check!(
+                Bit::from(self.age0.get() <= 128u8) & Bit::from(self.age1.get() <= 128u8)
+                    & Bit::from(self.age2.get() <= 128u8) & Bit::from(self.age3.get() <= 128u8),
+                "neighbor age saturates instead of wrapping"
+            );
             cover!(lk_take & lfound, "a lookup hits");
             cover!(lk_take & !lfound, "a lookup misses");
             cover!(ln & any_hit, "an address is updated in place");
@@ -204,6 +232,11 @@ impl Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for NbrCache {
             );
 
             with!(self <= {
+                age_div: mux(age_tick, U::<27>::from(0u8), age_div + U::<27>::from(1u8)),
+                age0: cache_age(self.age0.get(), age_tick, fl | w0),
+                age1: cache_age(self.age1.get(), age_tick, fl | w1),
+                age2: cache_age(self.age2.get(), age_tick, fl | w2),
+                age3: cache_age(self.age3.get(), age_tick, fl | w3),
                 w0 ? { v0: Bit::One, ip0: l.ip, mac0: l.mac },
                 w1 ? { v1: Bit::One, ip1: l.ip, mac1: l.mac },
                 w2 ? { v2: Bit::One, ip2: l.ip, mac2: l.mac },

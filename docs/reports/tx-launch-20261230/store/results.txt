@@ -1,0 +1,12 @@
+955c1c1f6e1d9a747a4f085e4a3b71052e69db8713d7e08532e997ede8870c9f  rtl/arty_top.v
+2eab95e376073cdf8643ea6d16abbec1c4411653c20225d5bf1bfde935d83336  full/arty_top.v
+2476feb2aa723b59bd552d3077da561b8d5ff31796987967d8d0e2751ef3664d  plain/arty_top.v
+gaps induction k=2, 78 assertions
+continuous induction k=2, 82 assertions
+capture ABC PDR, 26 assertions
+pas 66, cover(ok_e && sfd_e && now != cap);
+pas 66, cover(send && stamps_data[139] && |stamps_data[127:64]);
+pas 66, cover(send && !stamps_data[139] && |stamps_data[127:64]);
+pas 66, cover(send && saw_error && stalled && |stamps_data[127:64]);
+contre-exemple bias, assert(now == corrected);
+contre-exemple early, assert(sfd_e == (seen_sfd[1] ^ consumed_sfd));

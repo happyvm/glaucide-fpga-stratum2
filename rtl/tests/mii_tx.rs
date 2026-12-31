@@ -6,7 +6,7 @@
 mod cosim;
 use crate::cosim::Running;
 use ntp_fpga::clocks::ClkTx;
-use ntp_fpga::mii_tx::MiiTx;
+use ntp_fpga::mii_tx::MiiTxG;
 use ntp_fpga::stream::FrameByte;
 use txhdl::comp::{chan, signal, Unit};
 use txhdl::types::{Bit, U};
@@ -37,18 +37,34 @@ fn pattern(n: usize) -> Vec<u8> {
 /// Drive `items` into the unit for `cycles` cycles, returning the lines
 /// after each clock edge and the cycle at which each item was accepted.
 fn run(items: &[Item], cycles: usize) -> (Vec<Cy>, Vec<usize>) {
+    run_strobe::<false>(items, cycles)
+}
+
+fn run_strobe<const LAUNCH: bool>(items: &[Item], cycles: usize) -> (Vec<Cy>, Vec<usize>) {
+    run_with_mute::<LAUNCH>(items, cycles, None)
+}
+
+fn run_with_mute<const LAUNCH: bool>(
+    items: &[Item],
+    cycles: usize,
+    pulse: Option<usize>,
+) -> (Vec<Cy>, Vec<usize>) {
     let (tx, rx) = chan::<FrameByte, ClkTx>();
     let (txd_o, txd) = signal::<U<4>, ClkTx>();
     let (en_o, en) = signal::<Bit, ClkTx>();
     let (sfd_o, sfd) = signal::<Bit, ClkTx>();
     let (und_o, und) = signal::<Bit, ClkTx>();
-    let mut u = MiiTx::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(u, rx, (txd_o, en_o, sfd_o, und_o)));
+    let mut u = MiiTxG::<ClkTx, LAUNCH>::default();
+    let (mute, mute_i) = signal::<Bit, ClkTx>();
+    let mut sim = Running::new(crate::cosim::replay_run!(
+        u, (rx, mute_i), (txd_o, en_o, sfd_o, und_o),
+    ));
     let mut next = 0;
     let mut wait = items.first().map_or(0, |i| i.1);
     let mut trace = Vec::new();
     let mut accepted = Vec::new();
     for t in 0..cycles {
+        mute.set(Bit::from_bool(pulse == Some(t)));
         if next < items.len() {
             if wait > 0 {
                 wait -= 1;
@@ -68,6 +84,53 @@ fn run(items: &[Item], cycles: usize) -> (Vec<Cy>, Vec<usize>) {
         });
     }
     (trace, accepted)
+}
+
+#[test]
+fn split_mute_preserves_the_reserved_slot_and_following_frame() {
+    let mut items = frame(&pattern(94), false);
+    items.extend(frame(&pattern(114), false));
+    let (base, accepted) = run_strobe::<true>(&items, 540);
+    let ranges = bursts(&base);
+    assert_eq!(ranges.len(), 2);
+    let (start, end) = ranges[0];
+    // Trace entries show registered outputs before the next update. A
+    // pulse one cycle before a pin sample controls that sample.
+    for offset in [0, 7, 15, 16, 17, 18, 19, 20, 21, end - start - 1] {
+        let cut = start + offset;
+        let (pins, times) = run_with_mute::<true>(&items, 540, Some(cut - 1));
+        assert_eq!(times, accepted);
+        for (i, (&muted, &original)) in pins.iter().zip(&base).enumerate() {
+            let expected = if offset <= 20 && (cut..end).contains(&i) {
+                Cy { en: false, txd: 0, ..original }
+            } else {
+                original
+            };
+            assert_eq!(muted, expected, "pulse at {offset}, sample {i}");
+        }
+    }
+}
+
+#[test]
+fn split_strobe_predicts_only_the_sfd_nibble_and_preserves_the_pins() {
+    // Include a payload starting with 0xD and an aborted frame between
+    // valid frames. Only the sixteenth enabled nibble marks the SFD.
+    let mut items = frame(&[0xdd; 64], false);
+    items.extend(frame(&pattern(65), true));
+    items.extend(frame(&pattern(1518), false));
+    let (pins, accepted) = run(&items, 3600);
+    let (split, launched) = run_strobe::<true>(&items, 3600);
+    assert_eq!(accepted, launched);
+    let ranges = bursts(&pins);
+    assert_eq!(ranges.len(), 3);
+    for (cycle, (&old, &new)) in pins.iter().zip(&split).enumerate() {
+        assert_eq!((old.en, old.txd, old.und), (new.en, new.txd, new.und));
+        assert_eq!(new.sfd, ranges.iter().any(|&(first, _)| cycle == first + 14));
+        if new.sfd {
+            let next = split[cycle + 1];
+            assert!(next.en && next.txd == 0xd && !next.sfd);
+        }
+    }
 }
 
 /// Runs of consecutive `en` cycles: (start, end exclusive).

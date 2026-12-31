@@ -243,7 +243,7 @@ fn run(
         (
             m4, r4, m6, r6, time_i, sy, st, ri, ri6, rt, rd, rp, pr, tl, rl, kd, hk, lk, tie(U::<128>::from(0u8)), tie(U::<12>::from(0u8)),
         ),
-        (om_t, ob_t),
+        (om_t, ob_t, txhdl::comp::signal::<Bit, DefaultClock>().0),
     ));
     // Per family: queue of (request index, byte index) steps; byte index
     // usize::MAX = the meta, usize::MAX - 1 = a gap.
@@ -275,6 +275,7 @@ fn run(
                     let mt = if f == 0 { &m4_t } else { &m6_t };
                     if mt.ready().to_bool() {
                         mt.send(Meta {
+                            rx_epoch: U::from(0u8),
                             family: Bit::from_bool(r.v6),
                             src: U::<128>::new(r.src),
                             dst: U::<128>::new(r.dst),
@@ -1589,6 +1590,7 @@ fn dgram_of(f: &[u8]) -> (IpMeta, Vec<u8>) {
     let seg = f[34..14 + tot].to_vec();
     (
         IpMeta {
+            rx_epoch: U::from(0u8),
             src: U::<32>::from(be(&f[26..30]) as u32),
             dst: U::<32>::from(be(&f[30..34]) as u32),
             proto: U::<8>::from(17u8),
@@ -1733,6 +1735,7 @@ fn chain_latency_v6() {
         if !meta_sent {
             if m6_t.ready().to_bool() {
                 m6_t.send(Meta {
+                    rx_epoch: U::from(0u8),
                     family: Bit::One,
                     src: U::<128>::new(r.src),
                     dst: U::<128>::new(r.dst),

@@ -1,0 +1,8 @@
+arp.original init, ports, transition PASS. SHA256 e2c52b4bcad7715bc7c776fb29e2b4ed19becec5d9b1fe707498d8f299f8f9ff
+arp.increment DETECTED checked_step free + constrained. Step 2, age0=128
+arp.visibility DETECTED checked_ports free + constrained. Step 1, mon_payload[48]=1. checked_step free + constrained. Step 2, req_pend=0
+arp.renewal DETECTED checked_step free + constrained. Step 2, age2=128
+nbr.original init, ports, transition PASS. SHA256 1ff5426c87afa8ae1993403e3579453ffa1de89db9c08ce50a13e2359273c460
+nbr.increment DETECTED checked_step free + constrained. Step 2, age0=128
+nbr.visibility DETECTED checked_ports free + constrained. Step 1, mon_payload[48]=1
+nbr.renewal DETECTED checked_step free + constrained. Step 2, age2=128

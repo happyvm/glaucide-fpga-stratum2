@@ -644,7 +644,7 @@ fn real_mii_tx_one_to_one() {
     let mut sim = Running::new(join2(
         join2(
             crate::cosim::replay_run!(clk, (), time_o),
-            crate::cosim::replay_run!(mii, tf_rx, (txd_o, en_o, sfd_o, und_o)),
+            crate::cosim::replay_run!(mii, (tf_rx, txhdl::comp::tie(Bit::Zero)), (txd_o, en_o, sfd_o, und_o)),
         ),
         join2(
             crate::cosim::replay_run!(dut, (in_rx, time_i, sfd_i, und_i), (st_tx, tf_tx)),

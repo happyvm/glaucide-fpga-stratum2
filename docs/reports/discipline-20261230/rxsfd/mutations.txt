@@ -1,0 +1,4 @@
+bias detected
+metadata detected
+epoch detected
+alarm detected

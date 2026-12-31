@@ -1,0 +1,9 @@
+phase_ns,case,index,hold_ns,freeze_word_ns,v7_error_ns,lag_status,lag_error_ns,lag_prefix_nibbles
+8,last_only,1,,77135,5.122,ok,5.122,284
+8,last_only,4,108808,100955,-44.936,ok,-44.936,244
+8,separate,1,80968,77135,-24.913,ok,-24.913,284
+8,separate,4,108838,100955,-34.925,drop,,8
+21,last_only,1,,77135,-4.889,ok,-4.889,284
+21,last_only,4,108821,100955,-54.948,ok,-54.948,244
+21,separate,1,80981,77135,-34.692,drop,,12
+21,separate,4,108851,100955,-84.983,ok,-84.983,244

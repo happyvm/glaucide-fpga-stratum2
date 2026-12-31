@@ -1,0 +1,7 @@
+arty_reset.v SHA256 67773e772953ab6c6c6fc1c53ba70cbb3a9d03979e106c0518014ec280ba3738
+safety PASS abc pdr
+reach PASS 366 712 736 790
+arm_sync DETECTED 21 if (rx_ready) assert(f_rx_seen);
+seen_sync DETECTED 20 if (rx_ready) assert(f_rx_seen);
+omit_tx DETECTED 329 assert(f_rx_seen && f_tx_seen);
+equivalence PASS abc pdr

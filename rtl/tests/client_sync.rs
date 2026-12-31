@@ -7,7 +7,7 @@ mod cosim;
 use crate::cosim::Running;
 use ntp_fpga::client_sync::ClientSync;
 use ntp_fpga::config::{BoardFrance, ConfigSet, Test};
-use ntp_fpga::ntp_types::Sample;
+use ntp_fpga::ntp_types::{PollMiss, Sample};
 use txhdl::comp::{chan, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
@@ -82,12 +82,23 @@ fn simulate_metrics_at<C: ConfigSet>(
     metrics: impl Fn(u64, u8) -> (u32, i64, u32, u32),
     after_round: u64,
 ) -> Vec<Snapshot> {
+    simulate_generations::<C>(plan, metrics, after_round, |_| (1, 1), |_| SECOND / 100, |_, _| false)
+}
+
+fn simulate_generations<C: ConfigSet>(
+    plan: impl IntoIterator<Item = (u8, u8)>,
+    metrics: impl Fn(u64, u8) -> (u32, i64, u32, u32),
+    after_round: u64,
+    generations: impl Fn(u64) -> (u16, u16),
+    delay_at: impl Fn(u64) -> u64,
+    withdraw: impl Fn(u64, u8) -> bool,
+) -> Vec<Snapshot> {
     const SETTLE: u64 = ntp_fpga::clock_filter::MAX_EVENT_CYCLES
         + ntp_fpga::selection::MAX_EVENT_CYCLES as u64
         + 100;
     let (time, now) = signal::<U<96>, DefaultClock>();
     let (sample, samples) = chan::<Sample, DefaultClock>();
-    let (miss, misses) = chan::<U<2>, DefaultClock>();
+    let (miss, misses) = chan::<PollMiss, DefaultClock>();
     let (ok, synced) = signal();
     let (st, stratum) = signal();
     let (id4, reference4) = signal();
@@ -109,12 +120,13 @@ fn simulate_metrics_at<C: ConfigSet>(
         ),
         (ok, st, id4, id6, ts, delay, disp, trim, step, en),
     ));
-    // Epoch stays set: a natural era rollover is not a step.
+    // The sample may still carry an earlier generation than the clock.
     let mut snapshots = Vec::new();
     for (round, (responding, source_stratum)) in plan.into_iter().enumerate() {
         let round = round as u64;
+        let (current, source) = generations(round);
         let t4 = (round * POLL).wrapping_sub(9 * POLL) + SECOND / 4;
-        time.set(U::new(((t4 as u128) << 32) | 1));
+        time.set(U::new(((t4 as u128) << 32) | u128::from(current)));
         for peer in 0..4u8 {
             if !C::UPSTREAM[peer as usize].2 {
                 continue;
@@ -123,10 +135,10 @@ fn simulate_metrics_at<C: ConfigSet>(
                 assert!(sample.ready().to_bool());
                 let (ref_id, offset, root_delay, root_disp) = metrics(round, peer);
                 sample.send(Sample {
-                    epoch: Bit::One,
+                    epoch: U::from(source),
                     peer: U::from(peer),
                     t4: U::from(t4),
-                    delay: U::from(SECOND / 100),
+                    delay: U::from(delay_at(round)),
                     disp: U::from(256u64),
                     stratum: U::from(source_stratum),
                     ref_id: U::from(ref_id),
@@ -137,7 +149,11 @@ fn simulate_metrics_at<C: ConfigSet>(
                 });
             } else {
                 assert!(miss.ready().to_bool());
-                miss.send(U::from(peer));
+                miss.send(PollMiss {
+                    demobilize: Bit::from_bool(withdraw(round, peer)),
+                    epoch: U::from(source),
+                    peer: U::from(peer),
+                });
             }
             for _ in 0..SETTLE {
                 sim.cycle();
@@ -153,7 +169,7 @@ fn simulate_metrics_at<C: ConfigSet>(
         // processing. Explicitly advance it when checking a persistent loss
         // of majority beyond the bounded selection grace.
         if after_round != 0 {
-            time.set(U::new(((t4.wrapping_add(after_round) as u128) << 32) | 1));
+            time.set(U::new(((t4.wrapping_add(after_round) as u128) << 32) | u128::from(current)));
             for _ in 0..SETTLE {
                 sim.cycle();
             }
@@ -330,6 +346,26 @@ fn rfc5905_s7_3_disabled_global_address_is_not_a_local_reference() {
     assert_eq!((trace[7].0, trace[7].1), (true, 3));
     let trace = simulate_refs::<LinkLocalOnly>([(3, 2); 8], |_, _| LOCAL_REFS[1]);
     assert!(trace.iter().all(|s| !s.0));
+}
+
+#[test]
+fn mutual_reference_and_follower_cannot_trigger_a_startup_step() {
+    let ids = BoardFrance::UPSTREAM.map(|(_, ip, _)| ip as u32);
+    for bias in [SECOND as i64, -(SECOND as i64)] {
+        let trace = simulate_metrics::<BoardFrance>([(15, 2); 8], |_, peer| match peer {
+            0 => (ids[1], bias, 0, 0),
+            1 | 2 => (ids[0], bias, 0, 0),
+            _ => (EXTERNAL, 0, 0, 0),
+        });
+        assert!(trace.iter().all(|s| !s.0 && s.1 == 16));
+    }
+}
+
+#[test]
+fn disabled_upstream_ids_do_not_shadow_a_shared_external_refid() {
+    // Both disabled slots in Test contain zero addresses.
+    let trace = simulate_refs::<Test>([(3, 2); 8], |_, _| 0);
+    assert_eq!((trace[7].0, trace[7].1), (true, 3));
 }
 
 #[test]
@@ -587,5 +623,66 @@ fn rfc5905_s7_3_both_transports_follow_the_selected_ipv4_or_ipv6_refid() {
     for (round, expected) in [(7, v4), (15, v6_prefix), (23, v4)] {
         let (locked, stratum, id, _, _) = snapshots[round];
         assert_eq!((locked, stratum, id), (true, 2, expected), "round {round}");
+    }
+}
+
+#[test]
+fn withdrawing_the_system_peer_fails_over_then_loses_sync_on_the_last_withdrawal() {
+    let plan = [(3, 2); 8].into_iter().chain([(2, 2), (0, 2)]).chain([(3, 2); 8]);
+    let trace = simulate_generations::<Test>(
+        plan,
+        |_, _| (EXTERNAL, 0, 0, 0),
+        ntp_fpga::sync_state::SELECTION_GRACE_Q32,
+        |_| (1, 1),
+        |_| SECOND / 100,
+        |round, peer| matches!((round, peer), (8, 0) | (9, 1)),
+    );
+    // Both windows were full. Neither withdrawal should take eight misses.
+    assert_eq!((trace[7].0, trace[7].2), (true, 0xc000_0263));
+    assert_eq!((trace[8].0, trace[8].2), (true, 0xb70a_6091));
+    assert_eq!((trace[9].0, trace[9].1), (false, 16));
+    assert_eq!(trace[9].3, trace[8].3);
+    assert_eq!((trace[17].0, trace[17].1), (true, 3));
+    assert_ne!(trace[17].3, trace[8].3);
+}
+
+#[test]
+fn upstream_generations_reject_delayed_majorities_and_recover_with_a_silent_peer() {
+    // All four measurements can arrive late, with plausible timestamps. A
+    // stale majority must not start the servo or refresh the reference time.
+    for current in [3u16, 5, 0x4001, 0x7fff, 0x8001] {
+        let snapshots = simulate_generations::<BoardFrance>(
+            (0..24).map(|round| (if round < 12 { 0xf } else { 0x7 }, 1)),
+            |round, _| (u32::from_be_bytes(*b"GPS\0"),
+                        if round < 12 { SECOND as i64 } else { 0 }, 0, 0),
+            0,
+            |round| (current, if round < 12 { 1 } else { current }),
+            |_| SECOND / 100,
+            |_, _| false,
+        );
+        assert!(snapshots[..12].iter().all(|s| !s.0 && s.1 & 63 == 16));
+        if current < 0x8000 {
+            assert!(snapshots[21..].iter().all(|s| s.0 && s.1 == 2));
+        } else {
+            assert!(snapshots.iter().all(|s| !s.0 && s.1 & 63 == 16));
+        }
+    }
+}
+
+#[test]
+fn retained_best_rejects_unstable_majorities_in_either_arrival_order() {
+    // Four empty slots add 0.9375 s of dispersion. With the three other
+    // offsets 1 s from the best, all four sources exceed MAXDIST.
+    for winner in [0u64, 3] {
+        let trace = simulate_generations::<BoardFrance>(
+            [(15, 1); 4],
+            |round, _| (u32::from_be_bytes(*b"GPS\0"),
+                        if round == winner { 0 } else { SECOND as i64 }, 0, 0),
+            0,
+            |_| (1, 1),
+            |round| (1 + (round + 4 - winner) % 4) * (SECOND / 1000),
+            |_, _| false,
+        );
+        assert!(trace.iter().all(|s| !s.0 && s.1 & 63 == 16), "winner {winner}: {trace:?}");
     }
 }

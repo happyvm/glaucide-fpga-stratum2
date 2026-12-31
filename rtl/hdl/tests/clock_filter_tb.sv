@@ -4,19 +4,19 @@
 module clock_filter_tb;
     reg clk = 0, rst = 1, sample_valid = 0, miss_valid = 0, ready = 0;
     always #20 clk = ~clk;
-    reg [364:0] sample;
+    reg [379:0] sample;
     reg [1:0] peer, leap, input_peer;
     reg valid;
     reg [63:0] offset, delay_q32, disp, jitter, t4;
     reg [7:0] reach, stratum;
     reg [31:0] ref_id, root_delay, root_disp;
-    reg [437:0] expected;
-    wire [437:0] actual;
+    reg [452:0] expected;
+    wire [452:0] actual;
     wire sample_ready, miss_ready, actual_valid;
     arty_top_core_sync_engine_filter dut (
         .clk_sync(clk), .rst_sync(rst), .rst(rst),
         .samples_valid(sample_valid), .samples_ready(sample_ready), .samples_data(sample),
-        .miss_valid(miss_valid), .miss_ready(miss_ready), .miss_data(input_peer),
+        .miss_valid(miss_valid), .miss_ready(miss_ready), .miss_data({1'b0, 16'h4005, input_peer}),
         .local_ids(96'h9e6f8000_76474715_c000020a), .peer_ids(128'hcb007107_c6336404_b70a6091_c0000263),
         .stats_valid(actual_valid), .stats_data(actual), .stats_ready(ready)
     );
@@ -35,7 +35,7 @@ module clock_filter_tb;
                                      input_peer, offset, delay_q32, disp, t4, stratum, leap,
                                      ref_id, root_delay, root_disp);
                     if (fields != 10) $fatal(1, "bad sample %0d", events);
-                    sample = {1'b0, input_peer, offset, delay_q32, disp, t4, stratum, leap,
+                    sample = {16'h4005, input_peer, offset, delay_q32, disp, t4, stratum, leap,
                               ref_id, root_delay, root_disp};
                     sample_valid = 1;
                     fields = $sscanf(line, "sample %*d %*s %*s %*s %*s %*d %*d %*s %*s %*s -> %d %d 0x%h 0x%h 0x%h 0x%h %d %d %d 0x%h 0x%h 0x%h 0x%h",
@@ -48,7 +48,7 @@ module clock_filter_tb;
                                      stratum, leap, ref_id, root_delay, root_disp, t4) - 1;
                 end else $fatal(1, "bad event %0d", events);
                 if (fields != 13) $fatal(1, "bad expected result %0d", events);
-                expected = {1'b0, peer, valid, offset, delay_q32, disp, jitter, reach, stratum,
+                expected = {16'h4005, peer, valid, offset, delay_q32, disp, jitter, reach, stratum,
                             leap, ref_id, root_delay, root_disp, t4};
                 @(posedge clk);
                 if (sample_ready !== sample_valid || miss_ready !== miss_valid)

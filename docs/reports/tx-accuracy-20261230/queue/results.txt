@@ -1,0 +1,83 @@
+top ba3dc917547199dc9490a149d1ea79571d4eb6d3819cff82b6badd20ab07617e
+top 967d5ee7853bfd572b99aefdd4cf05c9b47ce0a7b20aae4d8cb7b6a5ab245efe
+top bbfa95e780cba9657c50a08b51e0f977fe58fab9963699bd66951d21aa1addbf
+capture PASS assert=19 cover=7
+  57 cover(candidate && v4 && plain && t2_ref != t3_ref && t3_ref[63]);
+  57 cover(candidate && v6 && plain && t2_ref != t3_ref && t3_ref[0]);
+  57 cover(candidate && v4 && signed_body && t2_ref != t3_ref && t3_ref[63]);
+  57 cover(candidate && v6 && signed_body && t2_ref != t3_ref && t3_ref[0]);
+  57 cover(rewind && classify && marker && enough && !commit);
+  57 cover(commit && classify && plain && !marker && !classic);
+  57 cover(candidate && !enough && timestamp[15:0] == 16'hbeef && timestamp != t3_ref);
+queue PASS assert=27 cover=17
+  2 cover(readable && selected && bad_e && push && |cookie_head && |lag_head);
+  2 cover(readable && selected && ok_e && push && |cookie_head && |lag_head);
+  2 cover(readable && quarantine && push && pop && stale != 0);
+  2 cover(readable && !quarantine && stale == 1 && count > 1 && bad_e);
+  1 cover(rewound && !assembling && update && write_lag != first_lag);
+  1 cover(assembling && update && write_lag != anchor);
+  2 cover(readable && selected && expire && !cookie_head && bad_e);
+  2 cover(readable && !expire && pending && !reply && ok_e);
+  2 cover(readable && selected && sfd_e && !pending && target_head[64] && outside && !late && reject_w && !pop);
+  2 cover(readable && selected && !pending && rejected && after_launch && bad_e);
+  2 cover(readable && selected && late && reply && !pending && !sfd_e && !after_launch && !reject_w);
+  2 cover(quarantine && after_launch && !expire && pending && reply && !reject_w);
+  2 cover(readable && selected && sfd_e && !pending && target_head[64] && !outside && late && !reject_w);
+  2 cover(readable && selected && sfd_e && !pending && reply && !target_head[64] && !outside && late && reject_w);
+  2 cover(readable && selected && sfd_e && !pending && reply && !target_head[64] && outside && !late && !reject_w);
+  2 cover(readable && selected && target_head[64] && rejected && after_launch && bad_e && !ok_e && push);
+  1 cover(sfd_e && selected && !readable && target_head != target_ref && !pop);
+wrap PASS assert=0 cover=3
+  64 cover(cookie_full && stale == 64 && !commit && pop);
+  66 cover(cookie_wr == 65 && cookie_rd == 2 && stale == 62 && baseline_ref == 18'h20041);
+  129 cover(readable && selected && sampled && cookie_rd == 64 && stale == 0 && sample_ref == {76'd65,18'h20041,1'b1,64'h8000000000000041});
+accuracy PASS assert=14 cover=11
+  1 cover(compare && sent_t3 == -64'd1 && captured == 428 && !reject_w && late);
+  1 cover(compare && sent_t3 == -64'd1 && captured == 429 && reject_w && !late);
+  1 cover(compare && sent_t3 == 1 && captured == -64'd428 && !reject_w && late);
+  1 cover(compare && sent_t3 == 1 && captured == -64'd429 && reject_w && !late);
+  1 cover(compare && captured == sent_t3 && !reject_w && time_rw[95:32] < 86);
+  1 cover(compare && error_ref == 64'h8000000000000000 && reject_w);
+  1 cover(due && !target_head[64] && slip == 8 && beyond && !reject_w);
+  1 cover(due && !target_head[64] && slip == 9 && !beyond && reject_w);
+  1 cover(due && !target_head[64] && slip == -1 && beyond && !reject_w);
+  0 cover(reply && pending && !launched && !sfd_e && !missed && reject_w);
+  1 cover(reply && launched && missed && pending && !reject_w);
+retirement PASS assert=8 cover=5
+  0 cover(bad_e && sfd_e && stamps_ready && !stamps_valid);
+  1 cover(last_bad && stamps_ready && !stamps_valid);
+  1 cover(last_bad && ok_e && !stamps_valid);
+  2 cover(stalled && stamps_valid && |stamps_data && sfd_e);
+  0 cover(ok_e && sfd_e && sampled != at_sfd);
+watchdog PASS assert=5 cover=3
+  7 cover(gap && !recovery);
+  8 cover(gap && recovery);
+  8 cover(quarantine && tick);
+recovery PASS assert=0 cover=2
+  407 cover(step == 407 && recovery == 1 && quarantine);
+  408 cover(step == 408 && !recovery && !quarantine);
+rotate PASS commits=192 reads=192 confirmed=96 rejected=96 aborts=9 blocked_full=1
+target_order rejected
+target_read rejected
+target_bit rejected
+marker rejected
+limit rejected
+drop_bias rejected
+lower rejected
+fallback rejected
+t3_halves rejected
+bad_receipt rejected
+wrong_stamp rejected
+threshold rejected
+shorten rejected
+window rejected
+stale_push rejected
+stale_pop rejected
+wrong_tag rejected
+wrong_write rejected
+wrong_read rejected
+no_capture rejected
+one_word rejected
+no_deadline rejected
+too_early rejected
+after_sfd rejected

@@ -1,0 +1,3 @@
+mode,phase,case,echo,countdown,poll_grant_minus_t3_ns,reserved_at_poll,server_grant_minus_t3_ns,reserved_at_t3,queued_cycles,poll_body_minus_prediction_ns,poll_commit_minus_server_ns,latency_ns,rx_commit_ns,commit_tx_ns,poll_sfd_minus_rx_ns,confirm_minus_poll_sfd_ns,t3_error_ns,t3_pin_ns,t2_pin_ns,t1_pin_ns
+s6,19,overtake,0,1500,180,1,-180,1,0,1160,-2340,25217,17573,7644,16097,7356,-6764.662,-6763.913,-7.123,0.772
+s6,19,overtake,1,13804,180,1,-180,1,5404,1160,-2340,132177,17573,114604,123057,7356,-9145.821,-9145.003,-7.123,0.842

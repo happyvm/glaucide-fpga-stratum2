@@ -1,0 +1,8 @@
+reference/design
+reference/cover
+allow_warp/design
+allow_warp/negative
+allow_history/design
+allow_history/negative
+inside_crc/design
+inside_crc/negative

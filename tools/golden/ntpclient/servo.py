@@ -173,9 +173,9 @@ class Servo:
         step_en = False
         kind = "ignore"
         if t4 is not None:
-            if self.wait_epoch == epoch:
+            if self.wait_epoch is not None and self.wait_epoch != epoch:
                 self.wait_epoch = None
-            valid = valid and (sample_epoch is None or sample_epoch == epoch)
+            valid = valid and 0 <= epoch < 0x8000 and (sample_epoch is None or sample_epoch == epoch)
             if self.last_epoch == epoch:
                 valid = valid and 0 < s64(t4 - self.last_t4)
             valid = valid and self.wait_epoch is None
@@ -202,7 +202,7 @@ class Servo:
                     self.steps += 1
                     self.corrected_at = u64(now + s64(offset))
                     if t4 is not None:
-                        self.wait_epoch = not epoch
+                        self.wait_epoch = epoch
                     self.tr = self.freq
                     self.fresh = True
                     self.st, self.cnt, self.pl = FREQ, 0, pn

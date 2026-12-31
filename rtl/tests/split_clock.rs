@@ -11,7 +11,7 @@ use ntp_fpga::split_clock::{
 use std::cell::RefCell;
 use std::rc::Rc;
 use txhdl::comp::{
-    chan, join2, signal, tie, Clock, DefaultClock as F, In, Out, Reg, Unit,
+    chan, join2, signal, tie, Clock, DefaultClock as F, Out, Reg, Unit,
 };
 use txhdl::types::{Bit, U};
 #[derive(Default)]
@@ -305,8 +305,8 @@ fn utc_leap_crosses_25_to_100_mhz_and_updates_the_accumulator_once() {
                 join2(crate::cosim::replay_run!(clock, (trim, fast_step, fast_pulse), (fast_o, stepped_o)),
                     crate::cosim::replay_run!(feed, fast, slow_o)),
                 join2(
-                    crate::cosim::replay_run!(leap, (slow, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
-                        tie(U::<96>::from(0u8)), tie(Bit::Zero)), (status_o, step_o, pulse_o)),
+                    crate::cosim::replay_run!(leap, (slow, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
+                        tie(U::<96>::from(0u8)), tie(Bit::Zero)), (status_o, step_o, pulse_o, chan::<U<16>, S>().0)),
                     join2(crate::cosim::replay_run!(send, (tie(U::<32>::from(0u8)), step, pulse), commands),
                         crate::cosim::replay_run!(cross, command_input, command_output)),
                 ),
@@ -333,10 +333,67 @@ fn utc_leap_crosses_25_to_100_mhz_and_updates_the_accumulator_once() {
 }
 
 #[test]
+fn generation_exhaustion_survives_two_wraps_and_clears_on_reset() {
+    use ntp_fpga::split_clock::EpochTime;
+    let mut counter = EpochTime::default();
+    let (time, raw) = signal::<U<96>, F>();
+    let (step, stepped) = signal::<Bit, F>();
+    let (out, snapshot) = signal::<U<96>, F>();
+    let mut sim = Running::new(crate::cosim::replay_run!(counter, (raw, stepped), out));
+    // Exercise every tag from reset, including back-to-back steps and
+    // pauses. Raw low bits must not leak into the generation field.
+    let mut jumps = 0u128;
+    for cycle in 0..160_000u128 {
+        let fire = cycle % 7 != 0;
+        let value = (cycle << 64) | 0x1234_5678_89ab_cdef;
+        time.set(U::new(value));
+        step.set(Bit::from_bool(fire));
+        sim.cycle();
+        jumps += u128::from(fire);
+        let tag = (jumps & 0x7fff) | if jumps >= 32768 { 0x8000 } else { 0 };
+        assert_eq!(snapshot.get().raw(), (value & !0xffff) | tag, "step {jumps}");
+    }
+    assert!(jumps > 2 * 65536);
+    step.set(Bit::Zero);
+    txhdl::comp::set_reset(true);
+    sim.cycle();
+    txhdl::comp::set_reset(false);
+    sim.cycle();
+    assert_eq!(snapshot.get().raw() & 0xffff, 0);
+}
+
+#[test]
 fn status_snapshots_never_mix_epochs() {
+    exercise_status_crossing(0);
+}
+
+#[test]
+fn clock_step_masks_status_until_the_three_stage_snapshot_catches_up() {
+    exercise_status_crossing(1);
+}
+
+#[test]
+fn double_step_masks_status_even_when_network_parity_is_unchanged() {
+    exercise_status_crossing(2);
+}
+
+#[test]
+fn four_steps_mask_status_even_when_both_low_bits_match() {
+    exercise_status_crossing(4);
+}
+
+#[test]
+fn generation_exhaustion_masks_even_matching_status() {
+    exercise_status_crossing(0x8000);
+}
+
+fn exercise_status_crossing(increment: u32) {
+    let steps = increment != 0;
     let mut sender = StatusSend::default();
     let mut cdc = EventCross::default();
     let mut receiver = StatusReceive::default();
+    let (slow_time, slow) = signal::<U<96>, S>();
+    let (network_time, net) = signal::<U<96>, N>();
     let (so, si) = signal::<Bit, S>();
     let (sto, sti) = signal::<U<8>, S>();
     let (io, ii) = signal::<U<32>, S>();
@@ -354,16 +411,25 @@ fn status_snapshots_never_mix_epochs() {
     let (rdlo, rdl) = signal::<U<32>, N>();
     let (rdso, rds) = signal::<U<32>, N>();
     let mut sim = Running::new(join2(
-        crate::cosim::replay_run!(sender, (si, sti, ii, i6i, ti, dli, dsi), ot),
+        crate::cosim::replay_run!(sender, (si, sti, ii, i6i, ti, dli, dsi, slow), ot),
         join2(
             crate::cosim::replay_run!(cdc, orr, nt),
-            crate::cosim::replay_run!(receiver, nr, (syo, ssto, rio, ri6o, rtso, rdlo, rdso)),
+            crate::cosim::replay_run!(receiver, (nr, net), (syo, ssto, rio, ri6o, rtso, rdlo, rdso)),
         ),
     ));
+    // Vary the phase of each step relative to the acknowledged crossing.
+    // The network sees the step one 50 MHz edge before the discipline.
+    let epoch = |cycle: u32| ((cycle / 29) * increment).min(0x8000);
+    let mut phases = [false; 4];
+    let mut was_stale = false;
+    let mut recoveries = 0;
     let mut last = 0;
-    for i in 0..2000u64 {
-        let x = (i / 8 + 1) as u32;
-        so.set(Bit::from_bool(x & 1 != 0));
+    for i in 0..S::PERIOD * 490 {
+        let x = (i / S::PERIOD + 1) as u32;
+        let net_epoch = epoch(((i + N::PERIOD) / S::PERIOD + 1) as u32);
+        slow_time.set(U::new(epoch(x) as u128));
+        network_time.set(U::new(net_epoch as u128));
+        so.set(Bit::from_bool(steps || x & 1 != 0));
         sto.set(U::<8>::new((x & 255) as u128));
         io.set(U::<32>::from(x));
         i6o.set(U::<32>::from(!x));
@@ -376,14 +442,34 @@ fn status_snapshots_never_mix_epochs() {
             assert!(got >= last);
             last = got;
             assert_eq!(ri6.get().raw() as u32, !got);
-            assert_eq!(sst.get().raw() as u32, got & 255);
-            assert_eq!(sy.get().to_bool(), got & 1 != 0);
+            // RefID identifies the exact source cycle, even if the crossing
+            // skipped intermediate snapshots while its channel was full.
+            let stale = net_epoch == 0x8000 || epoch(got.saturating_sub(3)) != net_epoch;
+            // Bit 5 inhibits transmission even during a generation mismatch.
+            assert_eq!(sst.get().raw() as u32, if stale { 16 | (got & 32) } else { got & 255 });
+            assert_eq!(sy.get().to_bool(), !stale && (steps || got & 1 != 0));
+            if got >= 29 && got % 29 < 4 {
+                phases[(got % 29) as usize] = true;
+            }
+            if was_stale && !stale {
+                recoveries += 1;
+            }
+            was_stale = stale;
             assert_eq!(rts.get().raw() as u64, ((got as u64) << 32) | got as u64);
             assert_eq!(rdl.get().raw() as u32, got ^ 0xdeadbeef);
             assert_eq!(rds.get().raw() as u32, got.wrapping_mul(1234567));
         }
     }
-    assert!(last > 225);
+    assert!(last > 465);
+    if steps {
+        assert_eq!(phases, [true; 4], "samples at offsets 0, 1, 2 and 3");
+        if increment == 0x8000 {
+            assert!(was_stale);
+            assert_eq!(recoveries, 0);
+        } else {
+            assert_eq!(recoveries, 16, "each step invalidates and recovers once");
+        }
+    }
 }
 
 #[test]
@@ -406,7 +492,7 @@ fn sync25_ages_dispersion_and_expires_across_era_without_a_step() {
             input, now_in, tie(Bit::One), tie(U::from(start)), tie(U::from(0xe8u8)),
             tie(U::from(1u8)), tie(U::from(2u8)), tie(U::from(3u8)), tie(U::from(4u8)),
         ),
-        (ok_o, str_o, rid, rts, delay, disp_o, li_o, signal::<U<32>, S>().0),
+        (ok_o, str_o, rid, rts, delay, disp_o, li_o, signal::<U<32>, S>().0, signal::<U<2>, S>().0),
     ));
     let set_time = |t: u64| time.set(U::new((t as u128) << 32));
     set_time(start);

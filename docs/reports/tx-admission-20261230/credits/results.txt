@@ -1,0 +1,19 @@
+wiring 28ed19e563237e020ef5ef85456a6fe826cbd783e7b841466eaf0896125b6f46 OK
+wiring 948bcfd92166493d6ea7dc81e21392536006c95bdfc82e1ea9f4e66dc7464532 OK
+wiring 9fc4cca3dcffa9a01ebb956d6828a881d1eff6783928eca75d88638a5be60183 OK
+arb4 0c4b7e3fd1eb172ee12e1a14be6beb1a53b534a3b52cd9077afa6bd11ae90783 assert=25 cover=10 assume=0
+arb6 d043349ec6aaf18ba71e624215f9d3480ecf9c7c99981ce8169a1d15eeacf66e assert=25 cover=10 assume=0
+uarb4 cf7a252803cbfd3b04f7e24a2cdf9b230bc0fb70e3b70852da0718db823e80b0 assert=26 cover=11 assume=0
+uarb6 8b8d7517a7fdb1b5356fc78fd2ba7ac54b69b6a6db1fe062ff7a23ad578d6839 assert=26 cover=11 assume=0
+tx_arb 07e29fc32356bb988d52edc0a75a6afffa57d3cbd5412bcc136272af598c9440 assert=32 cover=11 assume=4
+eth_tx_fcs 3d09de0bd0968d9e4356e8ca8e88d474db5c11c331ca66f90419fae59150afd6 assert=18 cover=7 assume=3
+arb4 offer rejected
+arb6 wrong rejected
+uarb4 offer rejected
+uarb6 cut rejected
+tx_arb offer rejected
+tx_arb unmask rejected
+tx_arb cut rejected
+eth_tx_fcs lost rejected
+eth_tx_fcs early rejected
+eth_tx_fcs abort_len rejected

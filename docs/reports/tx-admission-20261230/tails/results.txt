@@ -1,0 +1,23 @@
+model ff5d38ecae1082db4a91773c78a00696215e5311a7f5e44345bb9bdd08b33289
+arty_top_core_tx_arb 07e29fc32356bb988d52edc0a75a6afffa57d3cbd5412bcc136272af598c9440
+arty_top_core_eth_tx_prefix d046b29645dfe7618b69821b8394092e7cf6f74058b615417252fcde7180c5ce
+arty_top_core_eth_tx_bound 18d66a9cf28da9c180af4cdb0640f73696e2f43c63c24874021236e73b19dc03
+arty_top_txhdl_chan fe8981e18f2f67da377c1fd04a54bbcd69b5f048157236c691afc5452c9233d7
+path prove PASS 52
+queue38 prove PASS 6
+queue64 prove PASS 6
+path cover PASS 8
+queue38 cover PASS 2
+queue64 cover PASS 2
+frame=1 bytes=1514 err=0
+frame=2 bytes=1514 err=1
+frame=3 bytes=1515 err=1
+frame=4 bytes=1515 err=1
+frame=5 bytes=1515 err=1
+frame=6 bytes=20 err=1
+frame=7 bytes=21 err=1
+frame=8 bytes=18 err=0
+PASS frames=8 drain=2 discarded=6 stalled=931
+lost_tail rejected
+extra_last rejected
+drain rejected

@@ -20,6 +20,8 @@ pub struct IpDesc32 {
     pub eth_src: U<48>,
     pub multicast: Bit,
     pub rx_ts: U<64>,
+    /// Clock generation captured with this timestamp at RX SFD.
+    pub rx_epoch: U<16>,
     /// Original traffic class and flow label. Version, length, next header
     /// and hop are already known from the validated descriptor.
     pub ipv6_flow: U<28>,
@@ -226,6 +228,7 @@ impl<const V6: bool>
                 eth_src: e.src,
                 multicast: v6 & solicited,
                 rx_ts: e.ts,
+                rx_epoch: e.rx_epoch,
                 ipv6_flow, ipv6_atomic: atomic_udp, ipv6_fragment,
             };
             if (take_h & to_i).to_bool() {
@@ -245,6 +248,7 @@ impl<const V6: bool>
                     eth_src: e.src,
                     multicast: v6 & solicited,
                     rx_ts: e.ts,
+                    rx_epoch: e.rx_epoch,
                     ipv6_flow, ipv6_atomic: atomic_udp, ipv6_fragment,
                 });
             }
@@ -340,6 +344,7 @@ impl Unit<Rx<IpDesc32>, Tx<IpMeta>> for Desc4 {
                     eth_src: m.eth_src,
                     ttl: m.hop,
                     rx_ts: m.rx_ts,
+                    rx_epoch: m.rx_epoch,
                 });
             }
         }
@@ -365,6 +370,7 @@ impl Unit<Rx<IpDesc32>, Tx<Ip6Meta>> for Desc6 {
                     eth_src: m.eth_src,
                     multicast: m.multicast,
                     rx_ts: m.rx_ts,
+                    rx_epoch: m.rx_epoch,
                 });
             }
         }

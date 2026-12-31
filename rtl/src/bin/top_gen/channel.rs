@@ -62,18 +62,18 @@ pub fn use_selected_stages(netlist: &mut String) {
 /// Shrink only registered event links with producers that honour ready.
 /// The one-entry implementation never propagates ready combinationally.
 pub fn use_event_stages(netlist: &mut String) {
-    use ntp_fpga::ntp_types::Sample;
+    use ntp_fpga::ntp_types::{PollMiss, Sample};
     use ntp_fpga::split_clock::SyncStatus;
     use ntp_fpga::tx_words32::TxCompletion;
     use txhdl::types::Value;
 
     for (module, name, width, clock, reset) in [
         ("arty_top_core", "smp", Sample::WIDTH, "clk_net", "rst_net"),
-        ("arty_top_core", "miss", 2, "clk_net", "rst_net"),
+        ("arty_top_core", "miss", PollMiss::WIDTH, "clk_net", "rst_net"),
         ("arty_top_core", "st", TxCompletion::WIDTH, "clk", "rst"),
         ("arty_top_core", "net_st", TxCompletion::WIDTH, "clk_net", "rst_net"),
         ("arty_top_core_sync", "a", Sample::WIDTH, "clk_sync", "rst_sync"),
-        ("arty_top_core_sync", "c", 2, "clk_sync", "rst_sync"),
+        ("arty_top_core_sync", "c", PollMiss::WIDTH, "clk_sync", "rst_sync"),
         ("arty_top_core_sync", "e", SyncStatus::WIDTH, "clk_sync", "rst_sync"),
         ("arty_top_core_sync", "g", SyncStatus::WIDTH, "clk_net", "rst_net"),
     ] {
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(stages.matches("arty_top_txhdl_chan_event #(").count(), 8);
         for name in ["sel", "sv", "ss"] {
             assert!(stages.contains(&format!(
-                "arty_top_txhdl_chan_selected #(.W(494)) {name}_chan("
+                "arty_top_txhdl_chan_selected #(.W(509)) {name}_chan("
             )));
         }
         assert_eq!(

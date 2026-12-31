@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Word-wide version; packet grants and control policy are unchanged.
-use super::comp::{mux, Clock, DefaultClock, Reg, Rx, Tx, Unit};
+//! Word-wide round robin. A reservation masks new control requests only.
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::ipv4_tx::IpTxReq;
 use super::ipv6_tx::Ip6TxReq;
 use super::stream32::FrameWord32;
@@ -24,14 +24,14 @@ pub struct IpArb432 {
 #[lower]
 impl
     Unit<
-        (Rx<IpTxReq>, Rx<FrameWord32>, Rx<IpTxReq>, Rx<FrameWord32>),
-        (Tx<IpTxReq>, Tx<FrameWord32>),
+        (Rx<IpTxReq>, Rx<FrameWord32>, Rx<IpTxReq>, Rx<FrameWord32>, In<Bit>),
+        (Tx<IpTxReq>, Tx<FrameWord32>, Out<Bit>),
     > for IpArb432
 {
     async fn run(
         &mut self,
-        (r0, p0, r1, p1): (Rx<IpTxReq>, Rx<FrameWord32>, Rx<IpTxReq>, Rx<FrameWord32>),
-        (req, payload): (Tx<IpTxReq>, Tx<FrameWord32>),
+        (r0, p0, r1, p1, reserve): (Rx<IpTxReq>, Rx<FrameWord32>, Rx<IpTxReq>, Rx<FrameWord32>, In<Bit>),
+        (req, payload, control): (Tx<IpTxReq>, Tx<FrameWord32>, Out<Bit>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -39,13 +39,15 @@ impl
             let is_pay = Bit::from(self.st.get() == PAY);
             let gr = self.gr.get();
             let rr = self.rr.get();
-            let q0 = Bit::from(r0.peek().is_some());
+            let q0 = Bit::from(r0.peek().is_some()) & !reserve.get();
             let q1 = Bit::from(r1.peek().is_some());
             // Source 1 wins when it is alone, or both wait and 0 went last.
             let s1 = q1 & (!q0 | !rr);
             let take = is_idle & (q0 | q1) & req.ready();
             let t0 = take & !s1;
             let t1 = take & s1;
+            // UDP work was already counted at its source.
+            control.set(t0);
             let _ = r0.recv_if(t0);
             let _ = r1.recv_if(t1);
             let h0 = r0.head();
@@ -89,6 +91,7 @@ impl
                 !(take & go),
                 "a grant and a payload byte never share a cycle"
             );
+            check!(!(t0 & reserve.get()), "no new control grant during a reservation");
             check!(!(t0 & t1), "one source granted at a time");
             check!(!take | (q0 | q1), "a grant needs a pending request");
             check!(
@@ -135,14 +138,14 @@ pub struct IpArb632 {
 #[lower]
 impl
     Unit<
-        (Rx<Ip6TxReq>, Rx<FrameWord32>, Rx<Ip6TxReq>, Rx<FrameWord32>),
-        (Tx<Ip6TxReq>, Tx<FrameWord32>),
+        (Rx<Ip6TxReq>, Rx<FrameWord32>, Rx<Ip6TxReq>, Rx<FrameWord32>, In<Bit>),
+        (Tx<Ip6TxReq>, Tx<FrameWord32>, Out<Bit>),
     > for IpArb632
 {
     async fn run(
         &mut self,
-        (r0, p0, r1, p1): (Rx<Ip6TxReq>, Rx<FrameWord32>, Rx<Ip6TxReq>, Rx<FrameWord32>),
-        (req, payload): (Tx<Ip6TxReq>, Tx<FrameWord32>),
+        (r0, p0, r1, p1, reserve): (Rx<Ip6TxReq>, Rx<FrameWord32>, Rx<Ip6TxReq>, Rx<FrameWord32>, In<Bit>),
+        (req, payload, control): (Tx<Ip6TxReq>, Tx<FrameWord32>, Out<Bit>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -150,12 +153,14 @@ impl
             let is_pay = Bit::from(self.st.get() == PAY);
             let gr = self.gr.get();
             let rr = self.rr.get();
-            let q0 = Bit::from(r0.peek().is_some());
+            let q0 = Bit::from(r0.peek().is_some()) & !reserve.get();
             let q1 = Bit::from(r1.peek().is_some());
             let s1 = q1 & (!q0 | !rr);
             let take = is_idle & (q0 | q1) & req.ready();
             let t0 = take & !s1;
             let t1 = take & s1;
+            // UDP work was already counted at its source.
+            control.set(t0);
             let _ = r0.recv_if(t0);
             let _ = r1.recv_if(t1);
             let h0 = r0.head();
@@ -201,6 +206,7 @@ impl
                 !(take & go),
                 "a grant and a payload byte never share a cycle"
             );
+            check!(!(t0 & reserve.get()), "no new control grant during a reservation");
             check!(!(t0 & t1), "one source granted at a time");
             check!(!take | (q0 | q1), "a grant needs a pending request");
             check!(

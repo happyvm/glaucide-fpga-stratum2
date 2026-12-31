@@ -34,6 +34,8 @@ struct Bench {
     root_delay: In<U<32>>,
     root_disp: In<U<32>>,
     leap: In<U<2>>,
+    boundary: In<U<32>>,
+    clock_li: In<U<2>>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -64,13 +66,14 @@ fn bench_for_epoch<const TAGGED: bool>() -> Bench {
     let (rd_o, root_delay) = signal::<U<32>, DefaultClock>();
     let (rs_o, root_disp) = signal::<U<32>, DefaultClock>();
     let (leap_o, leap) = signal::<U<2>, DefaultClock>();
+    let (clock_li_o, clock_li) = signal::<U<2>, DefaultClock>();
     let d: &'static mut SyncStateOf<TAGGED> = Box::leak(Box::default());
     let refs = REFS.map(|r| tie(U::<32>::from(r)));
-    let (boundary_o, _boundary) = signal::<U<32>, DefaultClock>();
+    let (boundary_o, boundary) = signal::<U<32>, DefaultClock>();
     let [peer_ref0, peer_ref1, peer_ref2, peer_ref3] = refs;
     let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(crate::cosim::replay_run!(d,
         (sel_r, time_i, servo_i, corrected_i, prec_i, peer_ref0, peer_ref1, peer_ref2, peer_ref3),
-        (synced_o, stratum_o, ref_id_o, ref_ts_o, rd_o, rs_o, leap_o, boundary_o),
+        (synced_o, stratum_o, ref_id_o, ref_ts_o, rd_o, rs_o, leap_o, boundary_o, clock_li_o),
     ));
     let b = Bench {
         sim: Running::new(fut),
@@ -86,6 +89,8 @@ fn bench_for_epoch<const TAGGED: bool>() -> Bench {
         root_delay,
         root_disp,
         leap,
+        boundary,
+        clock_li,
     };
     b.time.set(U::<96>::new((NOW as u128) << 32));
     b.servo.set(Bit::from_bool(true));
@@ -253,6 +258,23 @@ fn rfc8633_s3_7_leap_warning_is_advertised_only_during_the_utc_last_day() {
 }
 
 #[test]
+fn calendar_finds_next_midnight_through_last_second_of_2136_unfolding() {
+    let mut b = bench_for_epoch::<true>();
+    // Wire seconds modulo 2^32, with UTC dates computed independently.
+    for (seconds, midnight) in [
+        (0xbc16_707fu32, 0xbc17_6700u32), // 2136-02-06 06:28:15
+        (0xbc16_7080, 0xbc17_6700),       // 06:28:16, former overflow
+        (0xbc17_66ff, 0xbc17_6700),       // 23:59:59
+        (0xbc17_6700, 0xbc18_b880),       // 2136-02-07 00:00:00
+        (0xbc17_c1ff, 0xbc18_b880),       // 06:28:15, last unfolded second
+    ] {
+        b.set_time(u64::from(seconds) << 32);
+        b.run(24);
+        assert_eq!(b.boundary.get().raw() as u32, midnight, "seconds={seconds:#x}");
+    }
+}
+
+#[test]
 fn rfc5905_s7_3_leap_clock_command_is_one_second_and_fires_once() {
     use ntp_fpga::client_sync::LeapApply;
     const BOUNDARY: u32 = 3_644_697_600;
@@ -264,9 +286,9 @@ fn rfc5905_s7_3_leap_clock_command_is_one_second_and_fires_once() {
         let (pulse_o, pulse) = signal::<Bit, DefaultClock>();
         let mut dut = LeapApply::<true>::default();
         let mut sim = Running::new(crate::cosim::replay_run!(dut,
-            (time_i, tie(U::from(2u8)), li_i, tie(U::from(BOUNDARY)),
+            (time_i, tie(U::from(2u8)), li_i, tie(U::from(warning)), tie(U::from(BOUNDARY)),
                 tie(U::<96>::from(0u8)), tie(Bit::Zero)),
-            (status_o, step_o, pulse_o),
+            (status_o, step_o, pulse_o, chan::<U<16>, DefaultClock>().0),
         ));
         let target = BOUNDARY - u32::from(warning == 2);
         time.set(U::new(((target - 1) as u128) << 64));
@@ -289,6 +311,76 @@ fn rfc5905_s7_3_leap_clock_command_is_one_second_and_fires_once() {
         time.set(U::new((target as u128) << 64));
         for _ in 0..4 { sim.cycle(); assert!(!pulse.get().to_bool()); }
         assert_eq!(status.get().raw(), 2);
+    }
+}
+
+#[test]
+fn leap_deadline_requires_a_live_armed_vote_on_the_first_snapshot() {
+    use ntp_fpga::client_sync::LeapApply;
+    const BOUNDARY: u32 = 3_644_697_600;
+    for vote in [1u8, 2u8] {
+        let target = BOUNDARY - u32::from(vote == 2);
+        for (prior, current, servo) in [(vote, 0, false), (0, vote, false), (vote, vote, true)] {
+            let (time, input) = signal::<U<96>, DefaultClock>();
+            let (warning, command) = signal::<U<2>, DefaultClock>();
+            let (override_step, priority) = signal::<Bit, DefaultClock>();
+            let (status_o, status) = signal::<U<8>, DefaultClock>();
+            let (pulse_o, pulse) = signal::<Bit, DefaultClock>();
+            let (notice, received) = chan::<U<16>, DefaultClock>();
+            let mut dut = LeapApply::<true>::default();
+            let mut sim = Running::new(crate::cosim::replay_run!(dut,
+                (input, tie(U::from(2u8)), tie(U::from(vote)), command,
+                    tie(U::from(BOUNDARY)), tie(U::<96>::from(1u8)), priority),
+                (status_o, signal::<U<96>, DefaultClock>().0, pulse_o, notice),
+            ));
+            time.set(U::new(((target - 1) as u128) << 64));
+            warning.set(U::from(prior));
+            override_step.set(Bit::Zero);
+            for _ in 0..4 { sim.cycle(); }
+            for i in 0..8 {
+                time.set(U::new(((target as u128) << 64) | (i << 61)));
+                warning.set(U::from(if i == 0 { current } else { vote }));
+                override_step.set(Bit::from_bool(i == 0 && servo));
+                sim.cycle();
+                assert_eq!(pulse.get().to_bool(), i == 0 && servo);
+                assert_eq!(status.get().raw(), 2);
+                assert!(received.recv().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn last_moment_withdrawal_cancels_the_step_before_publication() {
+    use ntp_fpga::client_sync::LeapApply;
+    const BOUNDARY: u32 = 3_644_697_600;
+    for warning in [1u8, 2u8] {
+        let (time, time_i) = signal::<U<96>, DefaultClock>();
+        let (command, command_i) = signal::<U<2>, DefaultClock>();
+        let (status_o, status) = signal::<U<8>, DefaultClock>();
+        let (pulse_o, pulse) = signal::<Bit, DefaultClock>();
+        let mut dut = LeapApply::<true>::default();
+        let mut sim = Running::new(crate::cosim::replay_run!(dut,
+            (time_i, tie(U::from(2u8)), tie(U::from(warning)), command_i,
+                tie(U::from(BOUNDARY)), tie(U::<96>::from(0u8)), tie(Bit::Zero)),
+            (status_o, signal::<U<96>, DefaultClock>().0, pulse_o, chan::<U<16>, DefaultClock>().0),
+        ));
+        let target = BOUNDARY - u32::from(warning == 2);
+        time.set(U::new(((target - 1) as u128) << 64));
+        command.set(U::from(warning));
+        for _ in 0..4 {
+            sim.cycle();
+        }
+        // The last tick before the target still advertises the old snapshot.
+        command.set(U::from(0u8));
+        sim.cycle();
+        assert_eq!(status.get().raw(), u128::from(2 | (warning << 6)));
+        assert!(!pulse.get().to_bool());
+        time.set(U::new((target as u128) << 64));
+        for _ in 0..4 {
+            sim.cycle();
+            assert!(!pulse.get().to_bool());
+        }
     }
 }
 
@@ -323,9 +415,9 @@ fn leap_step_changes_the_real_accumulator_by_exactly_one_second() {
             ),
             join2(
                 crate::cosim::replay_run!(controller,
-                    (time_feedback, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
+                    (time_feedback, tie(U::from(2u8)), tie(U::from(warning)), tie(U::from(warning)), tie(U::from(BOUNDARY)),
                         bootstrap_i, bootstrap_en_i),
-                    (status_o, step_o, step_en_o),
+                    (status_o, step_o, step_en_o, chan::<U<16>, DefaultClock>().0),
                 ),
                 crate::cosim::replay_run!(send, (tie(U::from(0u32)), step, step_en), command_tx),
             ),
@@ -469,10 +561,51 @@ fn discipline_loss_or_epoch_change_bypasses_selection_grace() {
     assert!(b.settle().synced);
     b.time.set(U::new(((NOW as u128) << 32) | 1));
     assert!(unsynced(b.settle()));
-    b.push(Selected { epoch: Bit::One, ..sel() });
+    b.push(Selected { epoch: U::from(1u16), ..sel() });
     assert!(b.settle().synced);
-    b.push(Selected { epoch: Bit::One, valid: Bit::One, stratum: U::from(16u8), ..sel() });
+    b.push(Selected { epoch: U::from(1u16), valid: Bit::One, stratum: U::from(16u8), ..sel() });
     assert!(unsynced(b.settle()));
+}
+
+#[test]
+fn double_step_does_not_republish_the_stored_selection() {
+    for initial in 0..4u128 {
+        let mut b = bench_for_epoch::<true>();
+        let tag = U::new(initial);
+        b.time.set(U::new(((NOW as u128) << 32) | initial));
+        b.push(Selected { epoch: tag, ..sel() });
+        assert!(b.settle().synced);
+        // No intermediate sample and no change in seconds or parity.
+        b.time.set(U::new(((NOW as u128) << 32) | (initial + 2)));
+        assert!(unsynced(b.settle()));
+        assert!(unsynced(b.settle()));
+        b.push(Selected { epoch: tag, ..sel() });
+        assert!(unsynced(b.settle()));
+        b.push(Selected { epoch: U::new(initial + 2), ..sel() });
+        assert!(b.settle().synced);
+    }
+}
+
+#[test]
+fn four_steps_invalidate_selection_and_exhaustion_prevents_refresh() {
+    for initial in [0u128, 1, 0x7ffb, 0x7ffc, 0x7fff] {
+        let mut b = bench_for_epoch::<true>();
+        let tag = U::new(initial);
+        b.time.set(U::new(((NOW as u128) << 32) | initial));
+        b.push(Selected { epoch: tag, ..sel() });
+        assert!(b.settle().synced);
+        let current = initial + 4;
+        b.time.set(U::new(((NOW as u128) << 32) | current));
+        assert!(unsynced(b.settle()));
+        b.push(Selected { epoch: tag, ..sel() });
+        assert!(unsynced(b.settle()));
+        b.push(Selected { epoch: U::new(current), ..sel() });
+        if current < 0x8000 {
+            assert!(b.settle().synced);
+        } else {
+            assert!(unsynced(b.settle()));
+        }
+    }
 }
 
 #[test]
@@ -570,7 +703,7 @@ fn clock_step_blocks_delayed_selections_and_preserves_the_new_deadline() {
 
     b.corrected_at.set(U::from(now));
     b.push(Selected {
-        epoch: Bit::One,
+        epoch: U::from(1u16),
         peer: U::from(2u8),
         stratum: U::from(14u8),
         t4: U::from(now),
@@ -1035,4 +1168,22 @@ fn the_pipeline_depth() {
 fn lowers_to_verilog() {
     let v = crate::cosim::generated("sync_state", SyncState::verilog("sync_state"));
     assert!(v.contains("module sync_state"));
+}
+
+#[test]
+fn upstream_generations_reject_first_late_selection_and_stale_withdrawal() {
+    for epoch in [2u16, 4, 256, 0x4000, 0x7ffe] {
+        let mut b = bench_for_epoch::<true>();
+        b.time.set(U::new(((NOW as u128) << 32) | u128::from(epoch)));
+        b.push(sel());
+        assert!(unsynced(b.settle()));
+        b.push(Selected { epoch: U::from(epoch), ..sel() });
+        let good = b.settle();
+        assert!(good.synced);
+        // An invalid source in the old generation must not withdraw a valid one.
+        b.push(Selected { stratum: U::from(16u8), ..sel() });
+        let after = b.settle();
+        assert!(after.synced);
+        assert_eq!(after.stratum, good.stratum);
+    }
 }

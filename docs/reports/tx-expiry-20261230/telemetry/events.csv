@@ -1,0 +1,7 @@
+qualified,position,hold_ns,pin_nibbles,physical_sfd,counted_sfd,latency_samples
+1,0,0,284,3,3,2
+1,0,100000,0,2,2,1
+1,19,100000,15,2,2,1
+1,21,100000,17,3,3,1
+1,22,100000,284,3,3,2
+0,0,100000,0,2,3,1

@@ -13,7 +13,7 @@ use ntp_fpga::ipv6_rx::Ip6Meta;
 use rx_adapters::V6 as Ipv6Rx;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
 use tx_adapters::Ip6 as Ipv6Tx;
-use ntp_fpga::stream::{FrameByte, Meta, Ts};
+use ntp_fpga::stream::{FrameByte, Meta, RxStamp};
 use tx_adapters::Arb as TxArb;
 use rx_adapters::Udp6 as Udp6Rx;
 use ntp_fpga::udp6_tx::Udp6TxReq;
@@ -583,6 +583,7 @@ fn rx_run(inp: &[RxIn], gap: usize, take: impl Fn(usize) -> bool) -> RxOut {
                             if m_t.ready().to_bool() {
                                 let x = &inp[i];
                                 m_t.send(Ip6Meta {
+                                    rx_epoch: U::from(0u8),
                                     src: U::<128>::from(x.src),
                                     dst: U::<128>::from(x.dst),
                                     next: U::<8>::from(17u8),
@@ -980,7 +981,7 @@ fn chain(
     let (oh_t, oh) = chan::<EthHdr, DefaultClock>();
     let (opl_t, opl) = chan::<FrameByte, DefaultClock>();
     let (f_t, f_r) = chan::<FrameByte, DefaultClock>();
-    let (st_t, st_r) = chan::<Ts, DefaultClock>();
+    let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (mut d_eth, mut d_rx, mut d_urx, mut d_utx, mut d_itx, mut d_arb, mut d_etx) = (
         EthRx::default(),
         Ipv6Rx::default(),
@@ -1035,7 +1036,7 @@ fn chain(
     for t in 0..total {
         // One receive stamp per frame, in order (T1.13).
         if next_st < frames.len() && st_t.ready().to_bool() {
-            st_t.send(Ts::from(chain_stamp(next_st)));
+            st_t.send(RxStamp::from(chain_stamp(next_st)));
             next_st += 1;
         }
         if next < q.len() {

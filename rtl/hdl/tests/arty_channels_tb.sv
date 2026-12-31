@@ -13,6 +13,9 @@ module arty_channels_tb;
   wire [3:0] txd;
   wire tx_en;
   arty_top dut(
+`ifdef GLAUCIDE_SEPARATE_PHY_RESET
+    .rst_phy(rst),
+`endif
     .clk(clk), .clk_net(net), .clk_sync(sync), .clk_rx(rx), .clk_tx(tx),
     .rst(rst), .rst_net(rst), .rst_sync(rst), .rst_rx(rst), .rst_tx(rst),
     .rxd(symbol[3:0]), .rx_dv(symbol[4]), .rx_er(1'b0), .mdio_i(1'b1),

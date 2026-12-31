@@ -1,0 +1,14 @@
+phase_ns,case,index,token,drift_cycles,internal_error_ns,v8,v9,visible_nibbles,sfd_ns,confirmed_ns
+8,edge90,1,s6,9,-84.75,drop,ok,284,81638,92195
+8,edge90,4,n6,9,-74.971,drop,ok,244,109568,118535
+8,edge90,8,s4,9,-65.193,drop,ok,244,144698,153655
+8,edge90,11,n4,9,-75.204,drop,ok,204,171028,178395
+8,v4_signed,8,s4,0,-155.065,ok,drop,18,144588,
+8,v4_plain,11,n4,0,-115.251,ok,drop,18,170788,
+8,v6_plain,4,n6,0,-135.042,ok,drop,18,109508,
+21,edge80,4,n6,8,-105.007,ok,drop,18,109561,
+21,edge80,11,n4,8,-125.03,ok,drop,18,171001,
+21,edge90,1,s6,9,-94.762,drop,ok,284,81651,92215
+21,v4_signed,8,s4,0,-165.077,ok,drop,18,144601,
+21,v4_plain,11,n4,4,-165.31,ok,drop,18,170801,
+21,v6_plain,4,n6,0,-145.053,ok,drop,18,109521,

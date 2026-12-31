@@ -1,0 +1,135 @@
+--- a/rtl/tests/client_sync.rs
++++ b/rtl/tests/client_sync.rs
+@@ -589,3 +589,29 @@
+         assert_eq!((locked, stratum, id), (true, 2, expected), "round {round}");
+     }
+ }
++
++#[test]
++fn review_missing_peer() {
++    for once in [true, false] {
++        let mask = |r: u8| {
++            if r == 0 && once {
++                15
++            } else if r < 8 {
++                7
++            } else {
++                3
++            }
++        };
++        let trace = simulate_metrics_at::<BoardFrance>(
++            (0..20u8).map(|r| (mask(r), 1)),
++            |_, _| (u32::from_be_bytes(*b"GPS\0"), 0, 0, 0),
++            ntp_fpga::sync_state::SELECTION_GRACE_Q32,
++        );
++        eprintln!(
++            "first poll {once}, strata {:?}",
++            trace.iter().map(|s| s.1).collect::<Vec<_>>()
++        );
++        assert_eq!(trace[3].1, 2);
++        assert_eq!(trace[19].1, 2);
++    }
++}
+--- a/rtl/tests/ntp_client.rs
++++ b/rtl/tests/ntp_client.rs
+@@ -2497,3 +2497,100 @@
+     let v = crate::cosim::generated("ntp_client", NtpClient::verilog("ntp_client"));
+     assert!(v.contains("module ntp_client"));
+ }
++
++#[test]
++fn review_rate_after_positive_leap() {
++    for leap in [false, true] {
++        let mut b = bench_config::<true, BoardFrance>();
++        b.slot(0, PEER4 as u128, false, true);
++        b.until_reqs(1, 300);
++        let poll = T0 + SEC / 2;
++        b.set_ntp(poll - 2 * SEC);
++        b.now |= 1; // First acquisition, then a guarded poll.
++        b.run(300);
++        b.advance(2 * SEC, 1, 300);
++        let q = b.reqs[1].clone();
++        b.confirm(q.t1(), poll);
++        b.feed(kod_reply(&q, PEER4 as u128, b"RATE"));
++        assert_eq!(b.misses.len(), 1);
++        b.advance(SEC / 2 - 1, 1, 200);
++        assert_eq!(b.reqs.len(), 2);
++        if leap {
++            b.set_ntp(T0 + 1000); // Repeat the second and toggle the epoch.
++            b.run(300);
++        } else {
++            b.advance(1001, 1, 300);
++        }
++        assert_eq!(b.reqs.len(), 2, "early poll after RATE, leap={leap}");
++        if !leap {
++            b.now = ((poll + 128 * SEC - 1) as u128) << 32 | 1;
++            b.run(300);
++            assert_eq!(b.reqs.len(), 2);
++            b.advance(1, 1, 300);
++            assert_eq!(b.reqs.len(), 3);
++            assert_eq!(b.reqs[2].bytes[2], 7);
++        }
++    }
++}
++
++#[test]
++fn review_xleave_history_after_timeout() {
++    for v6 in [false, true] {
++        let mut b = bench_config::<true, InterleavedPeer>();
++        b.rnd_seq = true;
++        b.now |= 1;
++        b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
++        b.until_reqs(1, 300);
++        let first = b.reqs[0].clone();
++        b.confirm(first.t1(), T0);
++        let reply = rfc_time_reply(&first, T0);
++        b.feed(reply.clone());
++        assert_eq!(b.samples_got.len(), 1);
++        assert!(b.samples_got[0].0.epoch.to_bool());
++        b.set_ntp(T0 + 2 * SEC); // Switch generation and lose the first reply.
++        b.run(300);
++        let lost = b.reqs[1].clone();
++        b.confirm(lost.t1(), T0 + 2 * SEC);
++        assert_eq!(&lost.bytes[24..40], &[0; 16]);
++        b.advance(2 * SEC, 1, 300);
++        assert_eq!(b.misses.len(), 1);
++        let next = b.reqs[2].clone();
++        b.confirm(next.t1(), T0 + 4 * SEC);
++        if next.bytes[24..32] == reply.pay[32..40] {
++            let mut answer = rfc_time_reply(&next, T0 + 4 * SEC);
++            answer.pay[24..32].copy_from_slice(&next.bytes[32..40]);
++            answer.pay[40..48].copy_from_slice(&reply.pay[40..48]);
++            b.feed(answer);
++            if let Some((sample, _)) = b.samples_got.get(1) {
++                assert_ne!(
++                    sample.t4, b.samples_got[0].0.t4,
++                    "old T4, new epoch={:?}",
++                    sample.epoch
++                );
++            }
++        }
++        assert_eq!(&next.bytes[24..40], &[0; 16], "history crossed epochs");
++    }
++}
++
++#[test]
++fn review_xleave_classic_duplicate() {
++    for v6 in [false, true] {
++        let mut b = bench_config::<true, InterleavedPeer>();
++        b.rnd_seq = true;
++        b.slot(0, if v6 { PEER6 } else { PEER4 as u128 }, v6, true);
++        b.until_reqs(1, 300);
++        let first = b.reqs[0].clone();
++        b.confirm(first.t1(), T0);
++        let reply = rfc_time_reply(&first, T0);
++        b.feed(reply.clone());
++        assert_eq!(b.samples_got.len(), 1);
++        b.advance(2 * SEC, 1, 300);
++        let next = b.reqs[1].clone();
++        b.confirm(next.t1(), T0 + 2 * SEC);
++        let mut fallback = rfc_time_reply(&next, T0 + 2 * SEC);
++        fallback.pay[40..48].copy_from_slice(&reply.pay[40..48]);
++        b.feed(fallback);
++        assert_eq!(b.samples_got.len(), 1, "classic reply with a duplicate T3");
++    }
++}

@@ -1,0 +1,31 @@
+[tasks]
+prove
+cover
+bmc
+
+[options]
+multiclock on
+prove: mode prove
+prove: aigsmt z3
+cover: mode cover
+cover: depth 42
+bmc: mode bmc
+bmc: depth 25
+
+[engines]
+prove: abc pdr
+cover: smtbmc z3
+bmc: smtbmc z3
+
+[script]
+read_verilog -formal -sv -noautowire stage.sv
+hierarchy -top arty_top_core_tx_path_store
+proc
+delete -output w:*
+setattr -unset init w:cptr
+cutpoint w:cptr w:snd
+opt_clean -purge
+prep -top arty_top_core_tx_path_store
+
+[files]
+stage.sv

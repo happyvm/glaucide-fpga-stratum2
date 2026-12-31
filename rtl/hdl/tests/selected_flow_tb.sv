@@ -7,9 +7,9 @@ module selected_flow_tb;
   always #20 clk = !clk;
   reg [7:0] poll = 6;
   reg [95:0] now = 0;
-  reg [364:0] sample_data = 0;
+  reg [379:0] sample_data = 0;
   reg sample_valid = 0, miss_valid = 0;
-  reg [1:0] miss_data = 0;
+  reg [18:0] miss_data = 0;
   wire sample_a, sample_b, miss_a, miss_b;
   wire [329:0] out_a, out_b;
 
@@ -83,11 +83,11 @@ module selected_flow_tb;
       rst = 0;
       poll = round == 0 ? 4 : round == 1 ? 10 : 255;
       for (i = 0; i < 144; i = i + 1) begin
-        now = {32'd100000 + i, 32'h12345678, 32'b0};
+        now = {32'd100000 + i, 32'h12345678, 16'd0, 16'h4005};
         offset = round == 2 ? 64'h100000000 : 64'd100000 + i;
-        sample_data = {1'b0, i[1:0], offset, 64'd4000000, 64'd512, now[95:32],
+        sample_data = {16'h4005, i[1:0], offset, 64'd4000000, 64'd512, now[95:32],
                        8'd1, 2'b00, 32'h47505300, 32'd0, 32'd20};
-        miss_data = i[1:0];
+        miss_data = {i == 112, i < 8 ? 16'd0 : 16'h4005, i[1:0]};
         miss_valid = i < 8 || i >= 112 || i % 19 == 18;
         sample_valid = !miss_valid;
         do @(posedge clk); while (!(miss_b || sample_b));

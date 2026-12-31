@@ -9,9 +9,13 @@
 //!   unit adds only preamble, SFD and the inter-frame gap.
 //! * `txd: U<4>`, `tx_en`: the MII lines. Both are registered (one flop
 //!   each, driven straight from a register: no logic before the pad).
-//! * `sfd`: single-cycle strobe, high in **the same cycle in which the SFD's
-//!   second nibble 0xD is on `txd`** (so `sfd`, `txd = 0xD` and `tx_en` are
-//!   seen together at the same `ClkTx` edge). Timestamp strobe for T1.4.
+//! * `mute` cancels a stale split-profile reply without shortening its
+//!   reserved slot. The store still consumes the internal SFD and resolves
+//!   the frame as bad. Only `tx_en` and `txd` describe the physical pins.
+//! * `sfd` normally reports the registered 0xD on `txd` with `tx_en` high.
+//!   The split core uses `LAUNCH_SFD`. Its store samples the enable that
+//!   launches that nibble, at the same TX edge as the output registers.
+//!   Only the store's registered toggle crosses to the system clock.
 //! * `underrun`: single-cycle pulse, high in the first cycle where `tx_en`
 //!   is low after an early end (underrun or truncation, see below).
 //!
@@ -70,7 +74,7 @@
 //! input stream.
 use crate::clocks::ClkTx;
 use crate::stream::FrameByte;
-use txhdl::comp::{Clock, Out, Reg, Rx, Unit};
+use txhdl::comp::{Clock, In, Out, Reg, Rx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -90,7 +94,7 @@ const DRAIN: u8 = 4; // tx_en low, discarding the rest of an ended frame
 #[derive(Trace)]
 /// Generic in its clock for the pin-level tests (real 25 MHz ratio);
 /// [`MiiTx`] is the design's instance.
-pub struct MiiTxG<C: Clock> {
+pub struct MiiTxG<C: Clock, const LAUNCH_SFD: bool = false> {
     pub state: Reg<U<3>, C>,
     /// IDLE/DRAIN: cycles of gap still to wait. PRE: nibbles sent so far.
     pub cnt: Reg<U<5>, C>,
@@ -101,6 +105,8 @@ pub struct MiiTxG<C: Clock> {
     pub err: Reg<Bit, C>,
     pub o_txd: Reg<U<4>, C>,
     pub en: Reg<Bit, C>,
+    /// Once the pins go silent they stay silent through the reserved slot.
+    pub muted: Reg<Bit, C>,
     pub o_sfd: Reg<Bit, C>,
     pub und: Reg<Bit, C>,
     // Ghosts, formal only.
@@ -116,7 +122,7 @@ pub struct MiiTxG<C: Clock> {
 /// The design's instance, at the board's `eth_tx_clk`.
 pub type MiiTx = MiiTxG<ClkTx>;
 
-impl<C: Clock> Default for MiiTxG<C> {
+impl<C: Clock, const LAUNCH_SFD: bool> Default for MiiTxG<C, LAUNCH_SFD> {
     fn default() -> Self {
         MiiTxG {
             state: Reg::new(IDLE),
@@ -128,6 +134,7 @@ impl<C: Clock> Default for MiiTxG<C> {
             err: Reg::new(Bit::Zero),
             o_txd: Reg::new(0),
             en: Reg::new(Bit::Zero),
+            muted: Reg::new(Bit::Zero),
             o_sfd: Reg::new(Bit::Zero),
             und: Reg::new(Bit::Zero),
             g: Reg::new(0),
@@ -142,12 +149,12 @@ impl<C: Clock> Default for MiiTxG<C> {
 }
 
 #[lower]
-impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, Out<Bit, C>)>
-    for MiiTxG<C>
+impl<C: Clock, const LAUNCH_SFD: bool> Unit<(Rx<FrameByte, C>, In<Bit, C>), (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, Out<Bit, C>)>
+    for MiiTxG<C, LAUNCH_SFD>
 {
     async fn run(
         &mut self,
-        frames: Rx<FrameByte, C>,
+        (frames, mute): (Rx<FrameByte, C>, In<Bit, C>),
         (txd, tx_en, sfd, underrun): (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, Out<Bit, C>),
     ) {
         loop {
@@ -186,6 +193,13 @@ impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, O
             // Early end: a byte is needed but missing, or the frame is too long.
             let abort = is_hi & !blast & !got;
             let drained = is_drain & got & offered.last;
+            // A stopped TX clock can resume on the very edge launching D.
+            // Allow two TX synchronizer stages to cut even that prefix.
+            // The store may release the *next* frame during this one's FCS,
+            // so never apply its cancellation to an older frame's tail.
+            let early = start | is_pre | ((is_lo | is_hi) & Bit::from(len <= 2u8));
+            let cut = Bit::from(LAUNCH_SFD) & mute.get() & early;
+            let silent = cut | (self.muted.get() & !start);
 
             with!(self <= {
                 Bit::One ? {
@@ -241,6 +255,10 @@ impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, O
                     und: Bit::One,
                 },
                 drained ? state: IDLE,
+                // Preserve internal byte handshakes, SFD, resolution and IFG.
+                // Both pins are still driven directly by registers.
+                Bit::One ? muted: silent,
+                silent ? { o_txd: 0, en: Bit::Zero },
                 // Ghosts.
                 Bit::One ? {
                     pst: st,
@@ -259,39 +277,42 @@ impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, O
             let txdv = self.o_txd.get();
             let sfdv = self.o_sfd.get();
             let in_frame = is_pre | is_lo | is_hi;
-            // tx_en is high exactly while a frame is being sent.
-            if in_frame.to_bool() {
-                check!(en.to_bool(), "802.3 3.2: tx_en high throughout a frame");
+            let muted = self.muted.get();
+            if muted.to_bool() {
+                check!(!en & Bit::from(txdv == 0u8), "a suppressed frame is silent on both pins");
+            }
+            if (in_frame & !muted).to_bool() {
+                check!(en.to_bool(), "802.3 3.2: tx_en high throughout a live frame");
             } else {
-                check!(!en.to_bool(), "802.3 3.2: tx_en low outside a frame");
+                check!(!en.to_bool(), "802.3 3.2: tx_en low outside a live frame");
             }
             // Preamble: 14 nibbles 0x5 then SFD nibbles 0x5, 0xD.
-            if pre_run.to_bool() {
+            if (pre_run & !muted).to_bool() {
                 check!(cnt >= 1, "preamble counts from one nibble");
                 check!(
                     txdv == 5,
                     "802.3 3.2.1: preamble nibble is 0x5, SFD low nibble 0x5"
                 );
             }
-            if pre_lo.to_bool() {
+            if (pre_lo & !muted).to_bool() {
                 check!(txdv == 0xD, "802.3 3.2.1: SFD second nibble is 0xD");
                 check!(sfdv.to_bool(), "sfd strobe with the 0xD nibble");
             }
             check!(
                 sfdv == pre_lo,
-                "sfd is high exactly while the SFD 0xD nibble is sent"
+                "internal sfd is high exactly in the slot for the 0xD nibble"
             );
             if sfdv.to_bool() {
                 check!(!self.psfd.get().to_bool(), "sfd is one cycle wide");
             }
             // Nibbles out equal bytes in (low nibble first).
-            if is_lo.to_bool() {
+            if (is_lo & !muted).to_bool() {
                 check!(
                     txdv == byte.slice::<0, 4>(),
                     "802.3 3.2: low nibble of the byte first"
                 );
             }
-            if is_hi.to_bool() {
+            if (is_hi & !muted).to_bool() {
                 check!(
                     txdv == byte.slice::<4, 4>(),
                     "802.3 3.2: high nibble of the byte second"
@@ -319,7 +340,7 @@ impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, O
             );
             // tx_en falls only at the end of the last byte, after the low
             // nibble of an aborted last byte, or on the early-end path.
-            if (self.pen.get() & !en).to_bool() {
+            if (self.pen.get() & !en & !muted).to_bool() {
                 check!(
                     ((Bit::from(self.pst.get() == LO) & self.plast.get() & self.perr.get())
                         | (Bit::from(self.pst.get() == HI) & (self.plast.get() | self.und.get())))
@@ -327,7 +348,7 @@ impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, O
                     "tx_en drops inside a frame only on the documented end, err or underrun paths"
                 );
             }
-            if self.und.get().to_bool() {
+            if (self.und.get() & !muted).to_bool() {
                 check!(
                     (self.pen.get() & !en).to_bool(),
                     "underrun pulses where tx_en has just dropped"
@@ -345,7 +366,9 @@ impl<C: Clock> Unit<Rx<FrameByte, C>, (Out<U<4>, C>, Out<Bit, C>, Out<Bit, C>, O
 
             txd.set(self.o_txd.get());
             tx_en.set(self.en.get());
-            sfd.set(self.o_sfd.get());
+            // Do not defer the split timestamp until the next TX clock.
+            // That edge may be delayed indefinitely if the PHY clock stops.
+            sfd.set(if LAUNCH_SFD { pre_sfd } else { self.o_sfd.get() });
             underrun.set(self.und.get());
         }
     }

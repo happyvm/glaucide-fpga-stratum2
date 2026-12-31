@@ -22,6 +22,9 @@ validity mask of the stages: bit j is 1 iff stage j holds a real sample.
 * `miss`: `reach = (reach << 1) & 0xFF`, an empty stage is shifted in (RFC:
   `clock_filter(p, 0, 0, MAXDISP)`), `tnow` and the metadata are unchanged,
   then the filter runs.
+* With configured peer IDs, changing the internal parent starts a fresh
+  window. A reference to the local clock or the peer itself also rejects
+  the incoming sample. Only strata 2..15 carry a parent identity.
 * The filter (RFC 5905 A.5.2). Stage j is *usable* iff
   `reach[j]` and `aged_disp_j < MAXDISP`.
   `aged_disp_j = disp_j + floor(PHI_Q32 * d_j / 2^32)` with
@@ -47,11 +50,17 @@ validity mask of the stages: bit j is 1 iff stage j holds a real sample.
   sample with a worse delay does not replace an older, better one. Accepted:
   (offset_0, delay_0, disp, jitter) replace the stored result of the peer and
   `tlast = t4_0`. Not accepted (`m == 0`, or the best sample is not newer):
-  the stored result is kept unchanged (all four fields together), the
-  PeerStat reports it with the fresh `reach`.
+  the stored result is kept unchanged (all four fields together).
+* Output: when the best usable stage matches the accepted point in t4,
+  offset and delay, report the current window's dispersion and jitter
+  together. This refresh affects only the emitted PeerStat. Otherwise
+  report the stored pair, including when no stage is usable.
 * `valid = has_result and reach != 0 and 1 <= stratum <= 15 and leap != 3`
   (stratum, leap of the last *sample* inserted). A peer with no accepted
   result reports zeros for offset, delay, disp, jitter, t4.
+* After emitting that statistic, discard the histories of all present
+  peers whose declared chain reaches a cycle or a missing internal parent.
+  Selection sees the same event and discards the corresponding votes.
 """
 import math
 import random
@@ -155,20 +164,44 @@ class ClockFilter:
         self.local_ids = frozenset(local_ids)
         self.peer_ids = peer_ids
 
+    def _parent_id(self, stratum, ref_id):
+        if 2 <= stratum <= 15 and self.peer_ids is not None and ref_id in self.peer_ids:
+            return ref_id
+        return None
+
+    def _discard_unresolved(self):
+        # Build the graph from one snapshot. A primary or an external
+        # reference is a root. For a configured identity, at least one
+        # matching row must exist and every present alias must be safe.
+        present = {i for i in range(PEERS) if self.stat(i)["valid"]}
+        parents = {}
+        for i in present:
+            stratum, _, ref_id, _, _ = self.peers[i].meta
+            parent = self._parent_id(stratum, ref_id)
+            if parent is not None:
+                parents[i] = {j for j in present if self.peer_ids[j] == parent}
+        safe = present.difference(parents)
+        while True:
+            resolved = {i for i, sources in parents.items() if sources and sources <= safe}
+            if resolved <= safe:
+                break
+            safe.update(resolved)
+        for i in present - safe:
+            self.peers[i] = _Peer()
+
     # -- events ----------------------------------------------------------
     def sample(self, s):
         p = self.peers[s.peer]
         # RFC 5905 A.5.5.3. A circular reference flushes this peer's
         # history, including any previously accepted low-delay estimate.
-        if 2 <= s.stratum <= 15 and (
+        circular = 2 <= s.stratum <= 15 and (
             s.ref_id in self.local_ids or
             (self.peer_ids is not None and s.ref_id == self.peer_ids[s.peer])
-        ):
-            p.reach = 0
-            p.has = False
-            p.tlast = 0
-            p.res = (0, 0, 0, 0)
-        else:
+        )
+        old_parent = self._parent_id(p.meta[0], p.meta[2])
+        if circular or self._parent_id(s.stratum, s.ref_id) != old_parent:
+            p = self.peers[s.peer] = _Peer()
+        if not circular:
             p.reach = ((p.reach << 1) | 1) & 0xFF
         p.head = (p.head - 1) & 7
         if p.reach & 1:
@@ -229,14 +262,16 @@ class ClockFilter:
                     dd = (off0 - off) & M64
                 dd = min(dd, JSAT)
                 jsum += dd * dd
+        jit = isqrt_digit(restoring_div(jsum, m - 1)) if m >= 2 else 0
         if m >= 1 and (not p.has or newer(t40, p.tlast)):
-            jit = isqrt_digit(restoring_div(jsum, m - 1)) if m >= 2 else 0
             p.res = (off0, dly0, dsum, jit)
             p.tlast = t40
             p.has = True
         stat = self.stat(peer)
-        if m and p.has and t40 == p.tlast:
-            stat["disp"] = dsum
+        if m and p.has and t40 == p.tlast and (off0, dly0) == p.res[:2]:
+            stat["disp"], stat["jitter"] = dsum, jit
+        if self.peer_ids is not None:
+            self._discard_unresolved()
         return stat
 
     def stat(self, peer):
@@ -297,19 +332,22 @@ class FloatFilter:
         m = len(cand)
         disp = sum((cand[r][3] if r < m else maxdisp) / (2 ** (r + 1))
                    for r in range(NSTAGE))
-        if m and (p["tlast"] is None or newer(cand[0][4], p["tlast"])):
-            jit = 0.0
+        result = p["res"]
+        if m:
+            delay, _, offset, _, t4 = cand[0]
+            jitter = 0.0
             if m > 1:
-                s = sum((c[2] - cand[0][2]) ** 2 for c in cand[1:]) / (m - 1)
-                jit = math.sqrt(s)
-            p["res"] = (cand[0][2], cand[0][0], disp, jit)
-            p["tlast"] = cand[0][4]
+                squares = sum(min(abs(c[2] - offset), maxdisp) ** 2 for c in cand[1:])
+                jitter = math.sqrt(squares / (m - 1))
+            window = (offset, delay, disp, jitter)
+            if p["tlast"] is None or newer(t4, p["tlast"]):
+                p["res"] = result = window
+                p["tlast"] = t4
+            elif t4 == p["tlast"] and window[:2] == result[:2]:
+                result = window
         stratum, leap = p["meta"] or (0, 0)
         valid = p["res"] is not None and p["reach"] != 0 and 1 <= stratum <= 15 and leap != 3
-        r = p["res"] or (Fraction(0), Fraction(0), Fraction(0), 0.0)
-        if m and cand[0][4] == p["tlast"]:
-            r = (r[0], r[1], disp, r[3])
-        return (valid,) + r
+        return (valid,) + (result or (Fraction(0), Fraction(0), Fraction(0), 0.0))
 
 
 # -- test vectors -----------------------------------------------------------

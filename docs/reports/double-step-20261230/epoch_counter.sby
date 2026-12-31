@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+prove
+cover
+[options]
+prove: mode prove
+prove: aigsmt none
+cover: mode cover
+cover: depth 8
+[engines]
+prove: abc pdr
+cover: smtbmc z3
+[script]
+read_verilog -formal -sv epoch_time.v epoch_counter.sv
+prep -top epoch_counter -flatten
+[files]
+epoch_time.v
+epoch_counter.sv

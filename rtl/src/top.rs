@@ -34,12 +34,13 @@ use crate::mii_tx::MiiTxG;
 use crate::native_transport32::{RxNative32, TxNative32};
 use crate::ntp_reply_route32::NtpReplyRoute32 as NtpReplyRoute;
 use crate::ntp_server::{rl_mult, NtpReplyMeta, RL_LEAK_Q16};
-use crate::ntp_server32::NtpServer32 as NtpServer;
-use crate::ntp_types::Sample;
+use crate::ntp_server32::NtpServer32Of;
+use crate::split_clock::EpochTime;
+use crate::ntp_types::{PollMiss, Sample};
 use crate::phy_init::{PhyInit, PhyTiming};
 use crate::refid::{refid_ipv4, refid_ipv6};
 use crate::rx_layers32::{Ipv4Rx32 as Ipv4Rx, Ipv6Datagrams32 as Ipv6Rx, Udp4Native32 as Udp4Rx};
-use crate::stream::{FrameByte, Meta, Ts};
+use crate::stream::{FrameByte, Meta, RxStamp};
 use crate::stream32::FrameWord32;
 use crate::tx_words32::TxCompletion;
 use crate::udp4_tx32::{Udp4Tx32 as Udp4Tx, UdpTxReq};
@@ -74,7 +75,7 @@ pub use crate::clocked_helpers::{Drain, Idle};
 /// Inputs of a synchronisation source: `time` (clock accumulator),
 /// `precision`, `poll_log2` (configuration), `samples`, `miss` (from the
 /// NTP client, Phase B; idle in Phase A).
-pub type SyncIns = (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>);
+pub type SyncIns = (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>);
 /// Outputs: `synced`, `stratum`, `ref_id`, `ref_id6`, `ref_ts`,
 /// `root_delay`, `root_disp` (to `ntp_server`), `trim`, `step`, `step_en`
 /// (to `DisciplinedClock`).
@@ -103,7 +104,7 @@ pub struct Standalone {}
 #[lower]
 impl
     Unit<
-        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
+        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>),
         (
             Out<Bit>,
             Out<U<8>>,
@@ -125,7 +126,7 @@ impl
             In<U<8>>,
             In<U<8>>,
             Rx<Sample>,
-            Rx<U<2>>,
+            Rx<PollMiss>,
         ),
         (synced, stratum, ref_id, ref_id6, ref_ts, root_delay, root_disp, trim, step, step_en): (
             Out<Bit>,
@@ -176,7 +177,7 @@ pub type FixedUnsync = Fixed<false>;
 #[lower]
 impl<const SYNCED: bool>
     Unit<
-        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<U<2>>),
+        (In<U<96>>, In<U<8>>, In<U<8>>, Rx<Sample>, Rx<PollMiss>),
         (
             Out<Bit>,
             Out<U<8>>,
@@ -198,7 +199,7 @@ impl<const SYNCED: bool>
             In<U<8>>,
             In<U<8>>,
             Rx<Sample>,
-            Rx<U<2>>,
+            Rx<PollMiss>,
         ),
         (synced, stratum, ref_id, ref_id6, ref_ts, root_delay, root_disp, trim, step, step_en): (
             Out<Bit>,
@@ -290,7 +291,7 @@ pub type TxPathOf<T> = TxNative32<DefaultClock, T>;
 /// Ports: `raw` (`Rx<FrameByte, R>`, `mii_rx.frames`), `rx_sfd`
 /// (`In<Bit, R>`, `mii_rx.sfd`), `tx_sfd`, `tx_underrun` (`In<Bit, T>`,
 /// `mii_tx.sfd`, `.underrun`) in; `tx_frames` (`Tx<FrameByte, T>`, to
-/// `mii_tx.frames`) out.
+/// `mii_tx.frames`) and `tx_mute` (suppress a stale reply on MII) out.
 #[derive(Trace)]
 pub struct ArtyCore<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> {
     pub rx_path: RxNative32<R, DefaultClock>,
@@ -304,7 +305,8 @@ pub struct ArtyCore<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> {
     pub icmp6: Icmpv6,
     pub udp6_rx: UdpRx32Of<false>,
     pub unreachable6: Icmp6Unreachable32<false>,
-    pub server: NtpServer,
+    pub server: NtpServer32Of<crate::config::Board, false, true>,
+    pub epoch_time: EpochTime,
     pub route: NtpReplyRoute,
     pub lat: crate::clocked_helpers::LatAdj,
     pub udp4_tx: Udp4Tx,
@@ -326,7 +328,7 @@ pub struct ArtyCore<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> {
     pub idle_nd_resolve: Idle<U<128>>,
     pub drain_nd_learn: Drain<NdLearn>,
     pub idle_samples: Idle<Sample>,
-    pub idle_miss: Idle<U<2>>,
+    pub idle_miss: Idle<PollMiss>,
     pub drain_lookup: Drain<ArpEntry>,
     pub drain_stamps: Drain<TxCompletion>,
 }
@@ -349,6 +351,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> Default for ArtyCore<R, T,
             udp6_rx: Default::default(),
             unreachable6: Default::default(),
             server: Default::default(),
+            epoch_time: Default::default(),
             route: Default::default(),
             lat: Default::default(),
             udp4_tx: Default::default(),
@@ -379,13 +382,13 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> Default for ArtyCore<R, T,
 
 #[lower]
 impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), Tx<FrameByte, T>>
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), (Tx<FrameByte, T>, Out<Bit, T>)>
     for ArtyCore<R, T, C, S>
 {
     async fn run(
         &mut self,
         (raw, rx_sfd, tx_sfd, tx_underrun): (Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>),
-        tx_frames: Tx<FrameByte, T>,
+        (tx_frames, tx_mute): (Tx<FrameByte, T>, Out<Bit, T>),
     ) {
         // Configuration wires.
         let (local_mac_o, local_mac) = signal::<U<48>, DefaultClock>();
@@ -426,9 +429,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
 
         // Clock and synchronisation wires.
         let (time_o, time) = signal::<U<96>, DefaultClock>();
-        let (stepped_o, _stepped) = signal::<Bit, DefaultClock>();
-        let time_b = time.clone();
-        let time_c = time.clone();
+        let (stepped_o, stepped) = signal::<Bit, DefaultClock>();
+        let raw_time = time.clone();
+        let (tagged_o, time_b) = signal::<U<96>, DefaultClock>();
+        let time_c = time_b.clone();
         let time_d = time.clone();
         let (synced_o, synced) = signal::<Bit, DefaultClock>();
         let (stratum_o, stratum) = signal::<U<8>, DefaultClock>();
@@ -440,14 +444,22 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
         let (trim_o, trim) = signal::<U<32>, DefaultClock>();
         let (step_o, step) = signal::<U<96>, DefaultClock>();
         let (step_en_o, step_en) = signal::<Bit, DefaultClock>();
+        let (compare_o, _compare_i) = signal::<Bit, DefaultClock>();
         let (tx_latency_o, tx_latency) = signal::<U<64>, DefaultClock>();
+        let (signed_o, _signed) = signal::<Bit, DefaultClock>();
+        let (reserve_o, _reserve) = signal::<Bit, DefaultClock>();
+        let (control4_o, _control4) = signal::<Bit, DefaultClock>();
+        let (control6_o, _control6) = signal::<Bit, DefaultClock>();
+        let (arp_grant_o, _arp_grant) = signal::<Bit, DefaultClock>();
+        let (finished_o, _finished) = signal::<Bit, DefaultClock>();
+        let (body_len_o, _body_len) = signal::<U<16>, DefaultClock>();
         let (route_lat_o, route_lat) = signal::<U<64>, DefaultClock>();
 
         // Receive path.
         let (rxf_tx, rxf_rx) = chan::<FrameWord32, DefaultClock>();
-        let (rxs_tx, rxs_rx) = chan::<Ts, DefaultClock>();
+        let (rxs_tx, rxs_rx) = chan::<RxStamp, DefaultClock>();
         let (fcf_tx, fcf_rx) = chan::<FrameWord32, DefaultClock>();
-        let (fcs_tx, fcs_rx) = chan::<Ts, DefaultClock>();
+        let (fcs_tx, fcs_rx) = chan::<RxStamp, DefaultClock>();
         let (arpm_tx, arpm_rx) = chan::<EthMeta, DefaultClock>();
         let (arpp_tx, arpp_rx) = chan::<FrameWord32, DefaultClock>();
         let (v4m_tx, v4m_rx) = chan::<EthMeta, DefaultClock>();
@@ -512,7 +524,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
         let (lk_tx, lk_rx) = chan::<U<32>, DefaultClock>();
         let (lr_tx, lr_rx) = chan::<ArpEntry, DefaultClock>();
         let (smp_tx, smp_rx) = chan::<Sample, DefaultClock>();
-        let (miss_tx, miss_rx) = chan::<U<2>, DefaultClock>();
+        let (miss_tx, miss_rx) = chan::<PollMiss, DefaultClock>();
 
         join2(
             join2(
@@ -565,7 +577,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                                 step_en_o,
                             ),
                         ),
-                        self.rx_path.run((raw, rx_sfd, time_b), (rxf_tx, rxs_tx)),
+                        join2(
+                            self.epoch_time.run((raw_time, stepped), tagged_o),
+                            self.rx_path.run((raw, rx_sfd, time_b), (rxf_tx, rxs_tx)),
+                        ),
                     ),
                 ),
                 join2(
@@ -659,11 +674,13 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                                 tie(U::<128>::from(0u8)),
                                 tie(U::<12>::from(0u8)),
                             ),
-                            (rm_tx, rp_tx),
+                            (rm_tx, rp_tx, compare_o),
                         ),
                         join2(
                             join2(
-                                self.route.run((rm_rx, rp_rx), (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o)),
+                                self.route.run((rm_rx, rp_rx, tie(U::<8>::from(0u8)), tie(U::<8>::from(0u8)),
+                                        tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero), tie(Bit::Zero)),
+                                        (q4_tx, y4_tx, q6_tx, y6_tx, route_lat_o, signed_o, reserve_o)),
                                 self.lat.run((route_lat, tie(U::<64>::from(0u64))), tx_latency_o),
                             ),
                             join2(
@@ -678,9 +695,9 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                     join2(
                         join2(
                             self.arb4
-                                .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx), (a4r_tx, a4p_tx)),
+                                .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx, tie(Bit::Zero)), (a4r_tx, a4p_tx, control4_o)),
                             self.arb6
-                                .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx), (a6r_tx, a6p_tx)),
+                                .run((ic6r_rx, ic6p_rx, ut6r_rx, ut6p_rx, tie(Bit::Zero)), (a6r_tx, a6p_tx, control6_o)),
                         ),
                         join2(
                             self.ipv4_tx
@@ -691,13 +708,13 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                     join2(
                         join2(
                             self.tx_arb.run(
-                                (h0_rx, p0_rx, h1_rx, p1_rx, h2_rx, p2_rx, h3_rx, p3_rx),
-                                (eh_tx, ep_tx),
+                                (h0_rx, p0_rx, h1_rx, p1_rx, h2_rx, p2_rx, h3_rx, p3_rx, tie(Bit::Zero)),
+                                (eh_tx, ep_tx, arp_grant_o),
                             ),
                             join2(
-                                self.eth_tx.run((eh_rx, ep_rx, local_mac_d), ef_tx),
+                                self.eth_tx.run((eh_rx, ep_rx, local_mac_d, tie(Bit::Zero), tie(Bit::Zero)), (ef_tx, body_len_o, finished_o)),
                                 self.tx_path
-                                    .run((ef_rx, time_d, tx_sfd, tx_underrun), (st_tx, tx_frames)),
+                                    .run((ef_rx, time_d, tx_sfd, tx_underrun), (st_tx, tx_frames, tx_mute)),
                             ),
                         ),
                         join2(
@@ -740,8 +757,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
 /// The core of a top (what sits between the MII units): [`ArtyCore`] (the
 /// server path, Phase A) or [`ArtyCoreClientNative32`](crate::top_native32::ArtyCoreClientNative32)
 /// (server and NTP client, the stratum-2 board), at the board's MII clocks.
-pub trait TopCore<R: Clock = ClkRx, T: Clock = ClkTx>:
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), Tx<FrameByte, T>>
+/// The SFD convention is part of the core interface. Pairing a launch
+/// strobe with the bias for a registered strobe costs one full MII cycle.
+pub trait TopCore<R: Clock = ClkRx, T: Clock = ClkTx, const LAUNCH_SFD: bool = false>:
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), (Tx<FrameByte, T>, Out<Bit, T>)>
     + Lower
     + Port
     + Traceable
@@ -766,17 +785,21 @@ pub struct ArtyTopG<
     R: Clock,
     T: Clock,
     P: PhyTiming,
-    K: TopCore<R, T>,
+    K: TopCore<R, T, LAUNCH_SFD>,
     const CAPTURE_PINS: bool = false,
+    const LAUNCH_SFD: bool = false,
 > {
     pub mii_rx: MiiRxG<R, CAPTURE_PINS>,
-    pub mii_tx: MiiTxG<T>,
+    pub mii_tx: MiiTxG<T, LAUNCH_SFD>,
     pub phy: PhyInit<P>,
     pub core: K,
 }
 
-impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: bool> Default
-    for ArtyTopG<R, T, P, K, CAPTURE_PINS>
+impl<
+        R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T, LAUNCH_SFD>,
+        const CAPTURE_PINS: bool, const LAUNCH_SFD: bool,
+    > Default
+    for ArtyTopG<R, T, P, K, CAPTURE_PINS, LAUNCH_SFD>
 {
     fn default() -> Self {
         ArtyTopG {
@@ -790,7 +813,8 @@ impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: boo
 
 /// The top at the board's MII clocks `ClkRx`/`ClkTx`; [`ArtyTopG`] takes
 /// them as parameters (the pin-level tests simulate the real 25 MHz ratio).
-pub type ArtyTopOf<P, K> = ArtyTopG<ClkRx, ClkTx, P, K, true>;
+pub type ArtyTopOf<P, K, const LAUNCH_SFD: bool = false> =
+    ArtyTopG<ClkRx, ClkTx, P, K, true, LAUNCH_SFD>;
 
 /// The server-only top: core [`ArtyCore`] with configuration `C` and
 /// synchronisation source `S` (Phase A; the system tests of `top.rs`).
@@ -804,7 +828,10 @@ pub type ArtyTopClk<R, T, C, S, P> = ArtyTopG<R, T, P, ArtyCore<R, T, C, S>>;
 pub type ArtyBoard = ArtyTop<crate::config::Board, Standalone, crate::phy_init::Board>;
 
 #[lower]
-impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: bool>
+impl<
+        R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T, LAUNCH_SFD>,
+        const CAPTURE_PINS: bool, const LAUNCH_SFD: bool,
+    >
     Unit<
         (In<U<4>, R>, In<Bit, R>, In<Bit, R>, In<Bit>),
         (
@@ -818,7 +845,7 @@ impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: boo
             Out<Bit>,
             Out<Bit>,
         ),
-    > for ArtyTopG<R, T, P, K, CAPTURE_PINS>
+    > for ArtyTopG<R, T, P, K, CAPTURE_PINS, LAUNCH_SFD>
 {
     async fn run(
         &mut self,
@@ -839,18 +866,19 @@ impl<R: Clock, T: Clock, P: PhyTiming, K: TopCore<R, T>, const CAPTURE_PINS: boo
         let (rsfd_o, rsfd) = signal::<Bit, R>();
         let (txf_tx, txf_rx) = chan::<FrameByte, T>();
         let (tsfd_o, tsfd) = signal::<Bit, T>();
+        let (mute_o, mute) = signal::<Bit, T>();
         let (und_o, und) = signal::<Bit, T>();
         join2(
             join2(
                 self.mii_rx.run((rxd, rx_dv, rx_er), (raw_tx, rsfd_o)),
-                self.mii_tx.run(txf_rx, (txd, tx_en, tsfd_o, und_o)),
+                self.mii_tx.run((txf_rx, mute), (txd, tx_en, tsfd_o, und_o)),
             ),
             join2(
                 self.phy.run(
                     (tie(U::<5>::new(1)), mdio_i),
                     (phy_rstn, mdc, mdio_o, mdio_oe, link_up, id_ok, phy_ready),
                 ),
-                self.core.run((raw_rx, rsfd, tsfd, und), txf_tx),
+                self.core.run((raw_rx, rsfd, tsfd, und), (txf_tx, mute_o)),
             ),
         )
         .await;
@@ -915,6 +943,7 @@ pub type ArtyBoardSplit32Of<C> = ArtyTopOf<
         C,
         crate::clock::MaskedPipelinedClock,
     >,
+    true,
 >;
 
 pub type ArtyBoardSplit32 = ArtyBoardSplit32Of<crate::config::Board>;

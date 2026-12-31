@@ -60,6 +60,16 @@ class FixedPoint(unittest.TestCase):
             result = sv.update(True, 0, 0, now * second, 4, t4=t4, epoch=True)
             self.assertEqual(result["corrected_at"], expected * second)
 
+    def test_skipped_generations_and_exhaustion(self):
+        for generation in (2, 4, 256, 0x4000, 0x7fff, 0x8000, 0xffff):
+            sv = S.Servo()
+            sv.update(True, 2 * Q32, 0, T0, 4, t4=T0)
+            for tag in (0, generation):
+                result = sv.update(True, 0, 0, T0 + 3 * Q32, 4, t4=T0,
+                                   epoch=generation, sample_epoch=tag)
+                accept = tag == generation and generation < 0x8000
+                self.assertEqual(result["corrected_at"], T0 + (3 if accept else 2) * Q32)
+
     def test_constants(self):
         self.assertEqual(S.MAXTRIM, 92_233_720)
         self.assertEqual(S.STEPT_Q, 549_755_814)

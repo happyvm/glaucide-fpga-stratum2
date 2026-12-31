@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compare stock and optimized Arty channels at the simulated MII pins."""
 import argparse
+from collections import Counter
+from ipaddress import ip_address
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
@@ -20,6 +21,13 @@ ADDRESSES = {
 }
 LINK_LOCAL = (ipv6.addr("fe80::2"), ipv6.addr("fe80::4e:54ff:fe50:1"))
 UPSTREAM = {4: bytes([192, 0, 2, 1]), 6: ipv6.addr("2001:db8::1")}
+# Keep this reviewed BoardFrance list independent of the emitted Verilog.
+FRENCH_UPSTREAMS = Counter(["82.65.124.136", "176.137.36.37", "109.190.177.203", "82.64.171.216"])
+
+
+def servo_startup_flags(top):
+    """Select the synthetic lock preload for the generated servo version."""
+    return ["-DSERVO_EPOCH"] if "reg need_correction " in Path(top).read_text() else []
 
 
 def send(out, kind, packet, dest=BOARD):
@@ -210,6 +218,28 @@ def check_replies(trace, expected, control):
         raise ValueError(f"missing upstream polls: {polls}")
 
 
+def check_french_polls(full, packed, local):
+    """Require one poll per approved destination in each metadata mode."""
+    errors = []
+    packed_polls = list(unicast(packed))
+    for mode, polls in (("full", unicast(full)), ("compact", packed_polls)):
+        seen = Counter(str(ip_address(ip.dst)) for _, ip in polls)
+        if seen != FRENCH_UPSTREAMS:
+            errors.append(f"{mode}: missing {dict(FRENCH_UPSTREAMS - seen)}, "
+                          f"unexpected {dict(seen - FRENCH_UPSTREAMS)}")
+    if errors:
+        raise ValueError("wrong French upstreams: " + "; ".join(errors))
+    if full != packed:
+        raise ValueError("TX cycle or data mismatch for French upstreams")
+    for version, ip in packed_polls:
+        if version != 4 or ip.src != local or ip.proto != ipv4.PROTO_UDP:
+            raise ValueError("unexpected French upstream IP header")
+        segment = udp.UdpDatagram.parse(ip.src, ip.dst, ip.payload)
+        if (segment.sport < 49152 or segment.dport != 123
+                or len(segment.payload) != 48 or segment.payload[0] & 7 != 3):
+            raise ValueError("unexpected French upstream poll")
+
+
 def french_polls(generator, directory):
     """Resolve the gateway in simulation and check all four ephemeral ports."""
     local = bytes([192, 168, 0, 250])
@@ -221,21 +251,7 @@ def french_polls(generator, directory):
         send(out, eth.ETHERTYPE_ARP, reply.build())
     full = simulate(generator, directory, "--fr-upstream", "--full-metadata")
     packed = simulate(generator, directory, "--fr-upstream")
-    if full != packed:
-        raise ValueError("TX cycle or data mismatch for French upstreams")
-    rtl = (directory / "arty_top.v").read_text()
-    addrs = re.findall(r"assign up[0-3]_addr = 128'b([01]+);", rtl)
-    remaining = {int(addr, 2).to_bytes(4, "big") for addr in addrs}
-    if len(remaining) != 4:
-        raise ValueError("expected four distinct IPv4 upstreams")
-    for version, ip in unicast(packed):
-        segment = udp.UdpDatagram.parse(ip.src, ip.dst, ip.payload)
-        if (version != 4 or ip.src != local or segment.sport < 49152 or segment.dport != 123
-                or len(segment.payload) != 48 or segment.payload[0] & 7 != 3):
-            raise ValueError("unexpected French upstream poll")
-        remaining.remove(ip.dst)
-    if remaining:
-        raise ValueError(f"missing French polls: {remaining}")
+    check_french_polls(full, packed, local)
     print(f"PASS: {len(packed)} identical MII nibbles and cycles, four French ephemeral polls")
 
 

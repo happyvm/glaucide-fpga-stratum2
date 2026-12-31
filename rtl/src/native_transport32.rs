@@ -4,19 +4,19 @@ use crate::rx_word_fifo::RxWordFifoOf;
 use crate::rx_path::{
     CreditCdc, EventCdc, RxIngress, EV_COMMIT, EV_SFD, RX_STAMP_BIAS, STAMP_DEPTH,
 };
-use crate::stream::{FrameByte, Ts};
+use crate::stream::{FrameByte, RxStamp};
 use crate::stream32::{word_bytes, word_keep_valid, FrameWord32, Pack32, Unpack32};
 use crate::tx_words32::{TxCompletion, TxWords32G};
-use txhdl::comp::{chan, join2, mux, Clock, In, Mem, Reg, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, mux, Clock, In, Mem, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{assume, check, cover, lower, with, Trace};
 #[derive(Trace)]
 pub struct RxEgress32<S: Clock> {
     /// Stamp of the last SFD event, waiting for its commit.
-    pub latest: Reg<U<64>, S>,
+    pub latest: Reg<RxStamp, S>,
     pub lvalid: Reg<Bit, S>,
     /// Stamps of committed frames, oldest at `qh`.
-    pub q: Mem<U<64>, STAMP_DEPTH, S>,
+    pub q: Mem<RxStamp, STAMP_DEPTH, S>,
     pub qh: Reg<U<5>, S>,
     pub qt: Reg<U<5>, S>,
     /// The stamp of the frame at the head has been sent: bytes may pass.
@@ -55,13 +55,13 @@ impl<S: Clock> Default for RxEgress32<S> {
 impl<S: Clock>
     Unit<
         (Rx<FrameWord32, S>, Rx<U<1>, S>, In<U<96>, S>),
-        (Tx<FrameWord32, S>, Tx<Ts, S>, Tx<U<1>, S>),
+        (Tx<FrameWord32, S>, Tx<RxStamp, S>, Tx<U<1>, S>),
     > for RxEgress32<S>
 {
     async fn run(
         &mut self,
         (words, events, time): (Rx<FrameWord32, S>, Rx<U<1>, S>, In<U<96>, S>),
-        (frames, stamps, tokens): (Tx<FrameWord32, S>, Tx<Ts, S>, Tx<U<1>, S>),
+        (frames, stamps, tokens): (Tx<FrameWord32, S>, Tx<RxStamp, S>, Tx<U<1>, S>),
     ) {
         loop {
             S::rising().await;
@@ -93,7 +93,7 @@ impl<S: Clock>
             check!(infr | (m_n == 0), "no byte passes before its frame's stamp");
             check!(m_n <= 1517, "an open output frame has at most 1517 bytes");
             check!(
-                !lvalid | (self.latest.get() + RX_STAMP_BIAS == self.m_raw.get()),
+                !lvalid | (self.latest.get().slice::<0, 64>() + RX_STAMP_BIAS == self.m_raw.get()),
                 "the stamp is time >> 32 minus the documented bias"
             );
 
@@ -107,7 +107,7 @@ impl<S: Clock>
                 "credit flow: a commit always has a free stamp slot"
             );
             let raw = time.get().slice::<32, 64>();
-            let stamp = raw - RX_STAMP_BIAS;
+            let stamp = time.get().slice::<0, 16>().concat::<64, 80>(raw - RX_STAMP_BIAS);
 
             // Pairing: a frame at the head first takes the oldest stamp.
             let has = Bit::from(words.peek().is_some());
@@ -197,13 +197,13 @@ impl<R: Clock, S: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize
 }
 #[lower]
 impl<R: Clock, S: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize>
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>), (Tx<FrameWord32, S>, Tx<Ts, S>)>
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>), (Tx<FrameWord32, S>, Tx<RxStamp, S>)>
     for RxNative32<R, S, ADDR, DEPTH, PTR>
 {
     async fn run(
         &mut self,
         (raw, sfd, time): (Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>),
-        (frames, stamps): (Tx<FrameWord32, S>, Tx<Ts, S>),
+        (frames, stamps): (Tx<FrameWord32, S>, Tx<RxStamp, S>),
     ) {
         let (bt, br) = chan::<FrameByte, R>();
         let (wt, wr) = chan::<FrameWord32, R>();
@@ -226,11 +226,13 @@ impl<R: Clock, S: Clock, const ADDR: usize, const DEPTH: usize, const PTR: usize
     }
 }
 #[derive(Trace)]
-pub struct TxNative32<S: Clock, T: Clock, const TAGGED: bool = false> {
-    pub store: TxWords32G<10, 1024, 11, S, T, TAGGED>,
+pub struct TxNative32<
+    S: Clock, T: Clock, const TAGGED: bool = false, const LAUNCH_SFD: bool = false,
+> {
+    pub store: TxWords32G<10, 1024, 11, S, T, TAGGED, LAUNCH_SFD>,
     pub unpack: Unpack32<T>,
 }
-impl<S: Clock, T: Clock, const TAGGED: bool> Default for TxNative32<S, T, TAGGED> {
+impl<S: Clock, T: Clock, const TAGGED: bool, const LAUNCH_SFD: bool> Default for TxNative32<S, T, TAGGED, LAUNCH_SFD> {
     fn default() -> Self {
         Self {
             store: Default::default(),
@@ -239,18 +241,18 @@ impl<S: Clock, T: Clock, const TAGGED: bool> Default for TxNative32<S, T, TAGGED
     }
 }
 #[lower]
-impl<S: Clock, T: Clock, const TAGGED: bool>
-    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<TxCompletion, S>, Tx<FrameByte, T>)>
-    for TxNative32<S, T, TAGGED>
+impl<S: Clock, T: Clock, const TAGGED: bool, const LAUNCH_SFD: bool>
+    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<TxCompletion, S>, Tx<FrameByte, T>, Out<Bit, T>)>
+    for TxNative32<S, T, TAGGED, LAUNCH_SFD>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>),
-        (stamps, out): (Tx<TxCompletion, S>, Tx<FrameByte, T>),
+        (stamps, out, mute): (Tx<TxCompletion, S>, Tx<FrameByte, T>, Out<Bit, T>),
     ) {
         let (wt, wr) = chan::<FrameWord32, T>();
         join2(
-            self.store.run((frames, time, sfd, underrun), (stamps, wt)),
+            self.store.run((frames, time, sfd, underrun), (stamps, wt, mute)),
             self.unpack.run(wr, out),
         )
         .await;

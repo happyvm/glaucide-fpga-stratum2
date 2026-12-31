@@ -192,7 +192,7 @@ fn run_giga_observed<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
     hold_tx: u64,
     idle_before: &[(usize, usize)],
     start: impl FnOnce(&mut K),
-    probe: impl FnOnce(&CoreW<GigaRx, GigaTx, C, K>) -> Observe,
+    probe: impl FnOnce(&GigaCoreW<C, K>) -> Observe,
 ) -> (Vec<TxLog>, bool) {
     run_giga_with_drain(frames, hold_tx, idle_before, 20_000, start, probe)
 }
@@ -203,7 +203,7 @@ fn run_giga_with_drain<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
     idle_before: &[(usize, usize)],
     drain_ticks: u64,
     start: impl FnOnce(&mut K),
-    probe: impl FnOnce(&CoreW<GigaRx, GigaTx, C, K>) -> Observe,
+    probe: impl FnOnce(&GigaCoreW<C, K>) -> Observe,
 ) -> (Vec<TxLog>, bool) {
     let mut acts = VecDeque::from(vec![Act::default(); 128]);
     for (id, raw) in frames.into_iter().enumerate() {
@@ -234,9 +234,10 @@ fn run_giga_with_drain<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
     let (rt, rr) = chan::<FrameByte, GigaRx>();
     let (rs_o, rs) = signal::<Bit, GigaRx>();
     let (tt, tr) = chan::<FrameByte, GigaTx>();
+    let (mute_out, mute) = signal::<Bit, GigaTx>();
     let (ts_o, ts) = signal::<Bit, GigaTx>();
     let (un_o, un) = signal::<Bit, GigaTx>();
-    let mut core = CoreW::<GigaRx, GigaTx, C, K>::default();
+    let mut core = GigaCoreW::<C, K>::default();
     core.clock.start();
     start(&mut core.clock);
     let mut observe = probe(&core);
@@ -246,10 +247,11 @@ fn run_giga_with_drain<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
     {
         let mut sim = Running::new(join2(
             join2(source.run((), (rt, rs_o)), sink.run(tr, (ts_o, un_o))),
-            crate::cosim::replay_run!(core, (rr, rs, ts, un), tt),
+            crate::cosim::replay_run!(core, (rr, rs, ts, un), (tt, mute_out)),
         ));
         while now() - begin < budget {
             sim.step();
+            assert!(!mute.get().to_bool(), "continuous accelerated TX clock");
             let tick = now() - begin;
             observe(tick);
             if tick < hold_tx {
@@ -258,6 +260,16 @@ fn run_giga_with_drain<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
         }
     }
     (log.take(), dropped_while_tx_held)
+}
+
+fn check_rate_dates(payload: &[u8]) {
+    let origin = be64(&payload[24..32]);
+    let expected = if SERVER_XLEAVE {
+        ((origin & !3) | 2, origin | 3)
+    } else {
+        (origin, origin)
+    };
+    assert_eq!((be64(&payload[32..40]), be64(&payload[40..48])), expected);
 }
 
 // Check the wire envelope and associate replies by Origin, allowing arbitration
@@ -507,8 +519,7 @@ fn gigabit_rejected_ntp_requests_leave_the_full_rate_allowance() {
                 assert!(index >= Test::RATE_LIMIT_PER_S as usize, "early KoD {id}");
                 assert_eq!(&payload[12..16], b"RATE");
                 assert_eq!(&payload[16..24], &[0; 8]);
-                assert_eq!(&payload[32..40], &payload[24..32]);
-                assert_eq!(&payload[40..48], &payload[24..32]);
+                check_rate_dates(payload);
                 kod[id % 2] += 1;
             }
             other => panic!("unexpected stratum {other} for reply {id}"),
@@ -1755,8 +1766,7 @@ fn gigabit_limiter_and_kod_while_polling_both_upstreams() {
                     assert!(id / 2 >= Test::RATE_LIMIT_PER_S as usize, "early KoD {id}");
                     assert_eq!(&ntp[12..16], b"RATE");
                     assert_eq!(&ntp[16..24], &[0; 8]);
-                    assert_eq!(&ntp[32..40], &ntp[24..32]);
-                    assert_eq!(&ntp[40..48], &ntp[24..32]);
+                    check_rate_dates(ntp);
                     kod[v6 as usize] += 1;
                 } else {
                     assert_eq!(stratum, 16);

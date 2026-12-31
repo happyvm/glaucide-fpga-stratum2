@@ -3,9 +3,9 @@
 mod cosim;
 use crate::cosim::Running;
 use ntp_fpga::fcs32::{FcsAppend32, FcsCheck32};
-use ntp_fpga::stream::Ts;
+use ntp_fpga::stream::RxStamp;
 use ntp_fpga::stream32::FrameWord32;
-use txhdl::comp::{chan, DefaultClock, Unit};
+use txhdl::comp::{chan, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 fn checksum(b: &[u8]) -> u32 {
     let mut c = !0u32;
@@ -48,8 +48,12 @@ fn receive(w: FrameWord32, open: &mut Vec<u8>, got: &mut Vec<(Vec<u8>, bool)>) {
 fn append_all_lengths_padding_tail_masks_and_independent_crc() {
     let (it, ir) = chan::<FrameWord32, DefaultClock>();
     let (ot, or) = chan::<FrameWord32, DefaultClock>();
+    let (body_len, body) = txhdl::comp::signal::<U<16>, DefaultClock>();
+    let (finished, terminal) = txhdl::comp::signal::<Bit, DefaultClock>();
+    let mut completions = Vec::new();
+    let mut lengths = Vec::new();
     let mut dut = FcsAppend32::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(dut, ir, ot));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (ir, tie(Bit::Zero), tie(Bit::Zero)), (ot, body_len, finished)));
     let mut input = Vec::new();
     let mut want = Vec::new();
     for n in 1..=1514 {
@@ -77,19 +81,28 @@ fn append_all_lengths_padding_tail_masks_and_independent_crc() {
             }
         }
         sim.cycle();
+        let size = body.get().raw() as usize;
+        if terminal.get().to_bool() {
+            completions.push(size);
+        }
+        if size != 0 {
+            lengths.push(size);
+        }
         if got.len() == want.len() {
             break;
         }
     }
     assert_eq!(sent, input.len());
+    assert_eq!(completions, (1..=1514).map(|n| if n % 11 == 0 { 0 } else { n.max(60) }).collect::<Vec<_>>());
+    assert_eq!(lengths, (1..=1514).filter(|n| n % 11 != 0).map(|n| n.max(60)).collect::<Vec<_>>());
     assert_eq!(got, want);
 }
 #[test]
 fn check_every_tail_bad_fcs_input_error_runts_and_timestamp_pairing() {
     let (it, ir) = chan::<FrameWord32, DefaultClock>();
-    let (st, sr) = chan::<Ts, DefaultClock>();
+    let (st, sr) = chan::<RxStamp, DefaultClock>();
     let (ot, or) = chan::<FrameWord32, DefaultClock>();
-    let (tt, tr) = chan::<Ts, DefaultClock>();
+    let (tt, tr) = chan::<RxStamp, DefaultClock>();
     let mut dut = FcsCheck32::default();
     let mut sim = Running::new(crate::cosim::replay_run!(dut, (ir, sr), (ot, tt)));
     let mut input = Vec::new();
@@ -101,7 +114,8 @@ fn check_every_tail_bad_fcs_input_error_runts_and_timestamp_pairing() {
         let n = if id < 4 { id + 1 } else { 5 + (id * 73) % 1510 };
         let mut b: Vec<u8> = (0..n).map(|p| (p * 71 + id * 13) as u8).collect();
         let err = id % 13 == 0;
-        stamps.push(U::<64>::from(id as u64 + 1));
+        let stamp = (((id as u128 * 0x9e37) & 0xffff) << 64) | (id as u128 + 1);
+        stamps.push(RxStamp::new(stamp));
         if id >= 4 {
             let c = checksum(&b);
             let payload = b.clone();
@@ -112,7 +126,7 @@ fn check_every_tail_bad_fcs_input_error_runts_and_timestamp_pairing() {
                 b[last] ^= 1;
             }
             want.push((payload, err || corrupt));
-            expected_stamps.push(id as u128 + 1);
+            expected_stamps.push(stamp);
         }
         input.extend(words(&b, err));
     }
@@ -149,4 +163,46 @@ fn check_every_tail_bad_fcs_input_error_runts_and_timestamp_pairing() {
 fn lowers_native_crc_and_tail_logic() {
     assert!(crate::cosim::generated("append32", FcsAppend32::verilog("append32")).contains("module append32("));
     assert!(crate::cosim::generated("check32", FcsCheck32::verilog("check32")).contains("module check32("));
+}
+
+#[test]
+fn t3_mode_uses_only_the_discarded_half_of_the_last_fcs_word() {
+    for (classic, real_time) in [(true, true), (true, false), (false, true)] {
+        let (it, ir) = chan::<FrameWord32, DefaultClock>();
+        let (ot, or) = chan::<FrameWord32, DefaultClock>();
+        let (len, _) = txhdl::comp::signal::<U<16>, DefaultClock>();
+        let (end, _) = txhdl::comp::signal::<Bit, DefaultClock>();
+        let mut dut = FcsAppend32::default();
+        let mut sim = Running::new(crate::cosim::replay_run!(dut,
+            (ir, tie(Bit::from_bool(classic)), tie(Bit::from_bool(real_time))), (ot, len, end),
+        ));
+        let mut input = Vec::new();
+        let mut expected = Vec::new();
+        for n in [89, 90, 91, 92, 110, 130] {
+            let mut raw: Vec<u8> = (0..n).map(|p| (p * 37 + 3) as u8).collect();
+            input.extend(words(&raw, false));
+            raw.extend(checksum(&raw).to_le_bytes());
+            expected.push((raw, false));
+        }
+        let mut sent = 0;
+        let mut got = Vec::new();
+        let mut partial = Vec::new();
+        for cycle in 0..800 {
+            if sent < input.len() && it.ready().to_bool() {
+                it.send(input[sent]);
+                sent += 1;
+            }
+            if cycle % 9 >= 3 {
+                if let Some(word) = or.recv() {
+                    if word.last.to_bool() && word.keep.raw() == 12 {
+                        assert_eq!(word.data.raw() & 0xffff, u128::from(classic && real_time));
+                    }
+                    receive(word, &mut partial, &mut got);
+                }
+            }
+            sim.cycle();
+        }
+        assert_eq!(sent, input.len());
+        assert_eq!(got, expected);
+    }
 }

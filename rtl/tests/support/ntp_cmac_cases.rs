@@ -41,11 +41,11 @@ fn signed_client_exchange<C: ConfigSet + 'static>(v6: bool, code: [u8; 4]) {
 
     board.send(&client_upstream_frame(v6, &signed), 12);
     assert!(board.run(1000).is_empty());
-    assert!(!board.p.out(slot), "authenticated KoD left the poll open");
     assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
-    // No unsigned or unauthenticated kiss may have disabled the slot or
-    // lengthened the burst. INIT closes just this poll.
     if code == *b"INIT" {
+        // Even a valid CMAC does not make INIT actionable. Leave the first
+        // request unanswered until its normal deadline.
+        assert!(board.p.out(slot), "signed INIT consumed the poll");
         let next = next_upstream_poll(&mut board, v6, 20_000);
         let elapsed = board.up_time(next.sfd_tick, 0) - board.up_time(request.sfd_tick, 0);
         assert!(elapsed.abs_diff(2u64 << 32) < 1u64 << 29);
@@ -56,9 +56,20 @@ fn signed_client_exchange<C: ConfigSet + 'static>(v6: bool, code: [u8; 4]) {
         board.send(&client_upstream_frame(v6, &signed), 12);
         assert!(board.run(850).is_empty());
         assert!(board.p.out(slot), "replay consumed the new poll");
+        // Check a stale actionable code as well as two correctly addressed,
+        // authenticated codes that must leave the new poll open.
+        for (code, origin) in [(*b"RATE", nonce), (*b"STEP", new_nonce), (*b"ZZZZ", new_nonce)] {
+            let mut header = build_reply(0, u32::from_be_bytes(code), origin, 0, 0);
+            header[0] |= 0xc0;
+            let message = signed_request(&header, CMAC_ID, CMAC_KEY);
+            board.send(&client_upstream_frame(v6, &message), 12);
+            assert!(board.run(850).is_empty());
+            assert!(board.p.out(slot), "{code:?} consumed the new poll");
+            assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+        }
         let stamp = board.up_time(next.sfd_tick, 0);
         let id = u32::from_be_bytes(*b"RATE");
-        let mut reply = build_reply(1, id, new_nonce, stamp, stamp);
+        let mut reply = build_reply(1, id, new_nonce, stamp, board.up_time(board.n * 2, 0));
         reply[0] = 0x9c; // LI=2, VN=3, server mode. A stratum-1 RefID is not a KoD.
         let answer = signed_request(&reply, CMAC_ID, CMAC_KEY);
         board.send(&client_upstream_frame(v6, &answer), 12);
@@ -67,6 +78,7 @@ fn signed_client_exchange<C: ConfigSet + 'static>(v6: bool, code: [u8; 4]) {
         check_upstream_sample(&board.p, v6, id);
     } else {
         // RATE, DENY and RSTR all cancel the next two-second poll.
+        assert!(!board.p.out(slot), "authenticated {code:?} left the poll open");
         assert!(
             board.run(25_000).is_empty(),
             "unexpected retry after {code:?}"
@@ -130,8 +142,7 @@ fn every_signed_request_byte_is_checked_before_spending_quota() {
                     assert_eq!(p[1], 0);
                     assert_eq!(&p[12..16], b"RATE");
                     assert_eq!(&p[16..24], &[0; 8]);
-                    assert_eq!(&p[32..40], &p[24..32]);
-                    assert_eq!(&p[40..48], &p[24..32]);
+                    check_rate_dates(p);
                 } else {
                     assert_eq!(p[1], 16, "early KoD");
                 }

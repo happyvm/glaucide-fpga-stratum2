@@ -114,6 +114,7 @@ fn run_t<T: ArpTiming>(s: &Script, cycles: usize, take: impl Fn(usize) -> bool) 
                     let d = u64::from_be_bytes([0, 0, f.frame[0], f.frame[1], f.frame[2], f.frame[3], f.frame[4], f.frame[5]]);
                     let sr_ = u64::from_be_bytes([0, 0, f.frame[6], f.frame[7], f.frame[8], f.frame[9], f.frame[10], f.frame[11]]);
                     mt.send(EthMeta {
+                        rx_epoch: U::from(0u8),
                         dst: U::<48>::from(d),
                         src: U::<48>::from(sr_),
                         ethertype: U::<16>::from(0x0806u16),
@@ -670,4 +671,69 @@ fn arp_reply_after_the_timeout_is_not_learned() {
     };
     let o = run_t::<Sim>(&s, 700, always);
     assert_eq!(rsp(&o), vec![(true, GW_MAC)]);
+}
+
+#[derive(Default)]
+struct FastAge;
+
+impl ArpTiming for FastAge {
+    const TIMEOUT: u64 = 300;
+    const AGE_CYCLES: u64 = 128;
+}
+
+#[test]
+fn expiry_allows_a_new_resolution_without_learning_an_unsolicited_reply() {
+    // The first reply commits before the first tick. Neither a lookup nor
+    // a suppressed resolution may postpone expiry.
+    let expiry = 128 * FastAge::AGE_CYCLES as usize;
+    let s = Script {
+        resolves: vec![(0, RIP), (expiry - 24, RIP), (expiry + 100, RIP), (expiry + 220, RIP)],
+        frames: vec![
+            rxf(20, reply_to_us()),
+            rxf(expiry + 10, gw_reply(EVIL, RIP, MAC, IP)),
+            rxf(expiry + 145, gw_reply(GW_MAC, RIP, MAC, IP)),
+        ],
+        lookups: vec![
+            (90, RIP),
+            (expiry - 8, RIP),
+            (expiry + 6, RIP),
+            (expiry + 80, RIP),
+            (expiry + 210, RIP),
+        ],
+        ..Default::default()
+    };
+    let o = run_t::<FastAge>(&s, expiry + 300, always);
+    assert_eq!(strip(&o), vec![request_frame(RIP); 2]);
+    assert!(o.frames[1].3 >= expiry + 100);
+    assert_eq!(
+        rsp(&o),
+        vec![(true, REMOTE), (true, REMOTE), (false, 0), (false, 0), (true, GW_MAC)]
+    );
+}
+
+#[test]
+fn stale_arp_ages_saturate_and_renewal_preserves_the_other_three_banks() {
+    let expiry = 128 * FastAge::AGE_CYCLES as usize;
+    let t = 2 * expiry + 30;
+    let mut s = Script {
+        resolves: vec![(0, RIP)],
+        frames: vec![rxf(20, reply_to_us())],
+        lookups: vec![(t, RIP)],
+        ..Default::default()
+    };
+    // Fill the other three banks, renew the stale address, then insert
+    // one more address. Round robin must still point at the first bank.
+    for (n, k) in [1u32, 2, 3, 0, 4].into_iter().enumerate() {
+        let start = t + 40 + n * 100;
+        s.resolves.push((start, RIP + k));
+        s.frames.push(rxf(start + 24, gw_reply(GW_MAC + u64::from(k), RIP + k, MAC, IP)));
+    }
+    for k in 0..=4 {
+        s.lookups.push((t + 580 + k as usize * 5, RIP + k));
+    }
+    let o = run_t::<FastAge>(&s, t + 650, always);
+    assert_eq!(o.frames.len(), 6);
+    let mut expected = vec![(false, 0), (false, 0)];
+    expected.extend((1..=4).map(|k| (true, GW_MAC + k)));
+    assert_eq!(rsp(&o), expected);
 }

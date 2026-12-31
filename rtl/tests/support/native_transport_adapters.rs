@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Byte-oriented test interfaces around the production word transport.
 use ntp_fpga::native_transport32::{RxNative32, TxNative32};
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp, Ts};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use ntp_fpga::tx_words32::TxCompletion;
-use txhdl::comp::{chan, join2, Clock, In, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, Clock, In, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 
@@ -25,13 +25,13 @@ impl<R: Clock, S: Clock> Default for RxTransport32<R, S> {
 
 #[lower]
 impl<R: Clock, S: Clock>
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>), (Tx<FrameByte, S>, Tx<Ts, S>)>
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>), (Tx<FrameByte, S>, Tx<RxStamp, S>)>
     for RxTransport32<R, S>
 {
     async fn run(
         &mut self,
         (raw, sfd, time): (Rx<FrameByte, R>, In<Bit, R>, In<U<96>, S>),
-        (frames, stamps): (Tx<FrameByte, S>, Tx<Ts, S>),
+        (frames, stamps): (Tx<FrameByte, S>, Tx<RxStamp, S>),
     ) {
         let (words_tx, words_rx) = chan::<FrameWord32, S>();
         join2(
@@ -99,11 +99,12 @@ impl<S: Clock, C: Clock>
     ) {
         let (words_tx, words_rx) = chan::<FrameWord32, S>();
         let (completion_tx, completion_rx) = chan::<TxCompletion, S>();
+        let (mute, _unused) = signal::<Bit, C>();
         join2(
             self.pack.run(frames, words_tx),
             join2(
                 self.path
-                    .run((words_rx, time, sfd, underrun), (completion_tx, out)),
+                    .run((words_rx, time, sfd, underrun), (completion_tx, out, mute)),
                 self.stamp_only.run(completion_rx, stamps),
             ),
         )

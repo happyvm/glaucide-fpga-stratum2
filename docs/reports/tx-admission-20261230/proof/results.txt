@@ -1,0 +1,13 @@
+arty_top_core_route 8451af92b3d09932210dc2375fe6b2b53721d4a37635b19c6d432318babf26f8
+prove PASS 38
+cover PASS 14
+simultaneous rejected assert (meta_ready == (eligible && !debt && !competing));
+nonempty rejected assert (meta_ready == (eligible && !debt && !competing));
+omit_arp rejected assert (debt == {1'b0,pending});
+omit_poll6 rejected assert (debt == {1'b0,pending});
+omit_control4 rejected assert (debt == {1'b0,pending});
+lose_overlap rejected assert (debt == {1'b0,pending});
+short_wait rejected assert (drain == (waiting == 0 ? 14'd0 : 15'd16384 - waiting));
+short_hold rejected assert (hold == (serving == 0 ? 9'd0 : 9'd353 - serving));
+no_release rejected assert (hold == (serving == 0 ? 9'd0 : 9'd353 - serving));
+poll_while_waiting rejected assert (reserve == (waiting != 0 || serving != 0));

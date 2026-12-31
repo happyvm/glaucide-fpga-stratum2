@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Word-wide version; packet grants and control policy are unchanged.
-use super::comp::{mux, Clock, DefaultClock, Reg, Rx, Tx, Unit};
+//! UDP arbitrators can defer a new upstream poll during a server reservation.
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::stream::Meta;
 use super::stream32::FrameWord32;
 use super::udp4_tx::UdpTxReq;
@@ -25,14 +25,14 @@ pub struct UdpArb432 {
 #[lower]
 impl
     Unit<
-        (Rx<UdpTxReq>, Rx<FrameWord32>, Rx<UdpTxReq>, Rx<FrameWord32>),
-        (Tx<UdpTxReq>, Tx<FrameWord32>),
+        (Rx<UdpTxReq>, Rx<FrameWord32>, Rx<UdpTxReq>, Rx<FrameWord32>, In<Bit>),
+        (Tx<UdpTxReq>, Tx<FrameWord32>, Out<U<8>>),
     > for UdpArb432
 {
     async fn run(
         &mut self,
-        (r0, p0, r1, p1): (Rx<UdpTxReq>, Rx<FrameWord32>, Rx<UdpTxReq>, Rx<FrameWord32>),
-        (req, payload): (Tx<UdpTxReq>, Tx<FrameWord32>),
+        (r0, p0, r1, p1, reserve): (Rx<UdpTxReq>, Rx<FrameWord32>, Rx<UdpTxReq>, Rx<FrameWord32>, In<Bit>),
+        (req, payload, poll): (Tx<UdpTxReq>, Tx<FrameWord32>, Out<U<8>>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -41,7 +41,7 @@ impl
             let gr = self.gr.get();
             let rr = self.rr.get();
             let q0 = Bit::from(r0.peek().is_some());
-            let q1 = Bit::from(r1.peek().is_some());
+            let q1 = Bit::from(r1.peek().is_some()) & !reserve.get();
             // Source 1 wins when it is alone, or both wait and 0 went last.
             let s1 = q1 & (!q0 | !rr);
             let take = is_idle & (q0 | q1) & req.ready();
@@ -51,6 +51,12 @@ impl
             let _ = r1.recv_if(t1);
             let h0 = r0.head();
             let h1 = r1.head();
+            // The first complete Ethernet frame follows this UDP grant in
+            // about 50 cycles. A signed poll adds 120 AES cycles and a tail.
+            let signed = Bit::from(h1.len == crate::ntp_client32::CMAC_LEN);
+            let budget = mux(signed, U::<8>::from(192u8), U::<8>::from(64u8));
+            poll.set(mux(t1, budget, U::<8>::from(0u8)));
+            check!(!(t1 & reserve.get()), "no new upstream poll during a reservation");
             let hsel = UdpTxReq {
                 dst_mac: mux(s1, h1.dst_mac, h0.dst_mac),
                 dst_ip: mux(s1, h1.dst_ip, h0.dst_ip),
@@ -142,19 +148,21 @@ impl
             Rx<FrameWord32>,
             Rx<Udp6TxReq>,
             Rx<FrameWord32>,
+            In<Bit>,
         ),
-        (Tx<Udp6TxReq>, Tx<FrameWord32>),
+        (Tx<Udp6TxReq>, Tx<FrameWord32>, Out<U<8>>),
     > for UdpArb632
 {
     async fn run(
         &mut self,
-        (r0, p0, r1, p1): (
+        (r0, p0, r1, p1, reserve): (
             Rx<Udp6TxReq>,
             Rx<FrameWord32>,
             Rx<Udp6TxReq>,
             Rx<FrameWord32>,
+            In<Bit>,
         ),
-        (req, payload): (Tx<Udp6TxReq>, Tx<FrameWord32>),
+        (req, payload, poll): (Tx<Udp6TxReq>, Tx<FrameWord32>, Out<U<8>>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -163,7 +171,7 @@ impl
             let gr = self.gr.get();
             let rr = self.rr.get();
             let q0 = Bit::from(r0.peek().is_some());
-            let q1 = Bit::from(r1.peek().is_some());
+            let q1 = Bit::from(r1.peek().is_some()) & !reserve.get();
             let s1 = q1 & (!q0 | !rr);
             let take = is_idle & (q0 | q1) & req.ready();
             let t0 = take & !s1;
@@ -172,6 +180,12 @@ impl
             let _ = r1.recv_if(t1);
             let h0 = r0.head();
             let h1 = r1.head();
+            // The first complete Ethernet frame follows this UDP grant in
+            // about 50 cycles. A signed poll adds 120 AES cycles and a tail.
+            let signed = Bit::from(h1.len == crate::ntp_client32::CMAC_LEN);
+            let budget = mux(signed, U::<8>::from(192u8), U::<8>::from(64u8));
+            poll.set(mux(t1, budget, U::<8>::from(0u8)));
+            check!(!(t1 & reserve.get()), "no new upstream poll during a reservation");
             let hsel = Udp6TxReq {
                 dst_mac: mux(s1, h1.dst_mac, h0.dst_mac),
                 dst_ip: mux(s1, h1.dst_ip, h0.dst_ip),
@@ -291,6 +305,7 @@ impl Unit<(Rx<Meta>, Rx<FrameWord32>, Rx<Meta>, Rx<FrameWord32>), (Tx<Meta>, Tx<
                 len: mux(s1, h1.len, h0.len),
                 eth_src: mux(s1, h1.eth_src, h0.eth_src),
                 rx_ts: mux(s1, h1.rx_ts, h0.rx_ts),
+                rx_epoch: mux(s1, h1.rx_epoch, h0.rx_epoch),
             };
             if take.to_bool() {
                 req.send(hsel);

@@ -1,4 +1,8 @@
 suite,test,reason
+chrony_bridge,tests::rejects_inconsistent_ipv4_headers_and_truncated_frames,host-side frame decoder
+chrony_bridge,tests::shared_page_checks_read_and_write_bounds,host-side shared page indexing
+chrony_bridge,tests::short_ntp_reply_keeps_pending_zero_origin,host-side request correlation
+chrony_bridge,tests::valid_udp_preserves_payload_without_ethernet_padding,host-side frame decoder
 client_sync,ntp_refid_vectors::rfc1321_s3_md5_padding_matches_independent_reference_for_every_single_block_length,const MD5 evaluated by Rust during elaboration
 client_sync,ntp_refid_vectors::rfc5905_s7_3_refid_matches_independent_md5_for_each_address_bit,const reference ID evaluated during elaboration
 client_sync,rfc1321_a5_single_block_md5_reference_vectors,const MD5 evaluated by Rust during elaboration
@@ -35,6 +39,9 @@ top_gen,metadata::tests::rebuilds_address_from_selected_profile,host-side Verilo
 top_gen,metadata::tests::refuses_changed_clock,host-side Verilog generation or configuration parser
 top_gen,metadata::tests::rejects_duplicate_rule,host-side Verilog generation or configuration parser
 top_gen,metadata::tests::rejects_stale_field_name,host-side Verilog generation or configuration parser
+top_gen,options::tests::rejects_conflicts_and_duplicates_in_both_orders,host-side configuration parser
+top_gen,options::tests::rejects_ignored_or_incomplete_arguments,host-side configuration parser
+top_gen,options::tests::resolves_profiles_independently_of_option_order,host-side configuration parser
 top_gen,tests::provisioned_k1_matches_nist_and_disabled_slots_remain_zero,host-side Verilog generation or configuration parser
 top_gen,tests::provisions_all_key_ids_in_chrony_format,host-side Verilog generation or configuration parser
 top_gen,tests::refuses_ambiguous_or_empty_key_files,host-side Verilog generation or configuration parser

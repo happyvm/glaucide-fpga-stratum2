@@ -153,13 +153,15 @@ fn v3_upstream_with_extension_requires_the_entire_udp_checksum() {
     exercise_v3_extension::<CliCfg6>(true);
 }
 
-fn exercise_unknown_kiss<C: ConfigSet + 'static>(v6: bool) {
+fn exercise_ignored_kisses<C: ConfigSet + 'static>(v6: bool) {
     const REF_ID: u32 = 0x4750_5300;
     let mut board = pins::<C, WarpClock<A_PINS>>();
+    let slot = usize::from(v6);
     let request = next_upstream_poll(&mut board, v6, 15_000);
+    // Let this poll expire normally, with INIT as its only response.
     queue_upstream_kod(&mut board, &request, *b"INIT");
-    assert!(board.run(400).is_empty());
-    assert!(!board.p.out(usize::from(v6)));
+    assert!(board.run(8_000).is_empty());
+    assert!(board.p.out(slot), "INIT consumed the first poll");
     assert_eq!(board.p.t40.get().raw(), 0);
     assert_eq!(board.p.t41.get().raw(), 0);
     let retry = next_upstream_poll(&mut board, v6, 25_000);
@@ -170,20 +172,27 @@ fn exercise_unknown_kiss<C: ConfigSet + 'static>(v6: bool) {
         "first retry spacing {:.3} s",
         elapsed as f64 / (1u64 << 32) as f64
     );
+    // A real time response can still complete this same poll.
+    for code in [*b"STEP", *b"ZZZZ"] {
+        queue_upstream_kod(&mut board, &retry, code);
+        assert!(board.run(600).is_empty());
+        assert!(board.p.out(slot), "{code:?} consumed the retry");
+        assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+    }
     answer_request(&mut board, &retry, 2, REF_ID, None, 0, 0, 12);
     assert!(board.run(1_500).is_empty());
-    assert!(!board.p.out(usize::from(v6)));
+    assert!(!board.p.out(slot));
     check_upstream_sample(&board.p, v6, REF_ID);
     let third = next_upstream_poll(&mut board, v6, 25_000);
     let elapsed = board.up_time(third.sfd_tick, 0) - board.up_time(retry.sfd_tick, 0);
     assert!(
         elapsed.abs_diff(2u64 << 32) <= 1u64 << 27,
-        "INIT changed iburst"
+        "ignored KoD changed iburst"
     );
 }
 
 #[test]
-fn unknown_kiss_closes_one_poll_and_preserves_iburst_on_the_wire() {
-    exercise_unknown_kiss::<CliCfg4>(false);
-    exercise_unknown_kiss::<CliCfg6>(true);
+fn ignored_kisses_keep_the_poll_open_and_preserve_iburst_on_the_wire() {
+    exercise_ignored_kisses::<CliCfg4>(false);
+    exercise_ignored_kisses::<CliCfg6>(true);
 }

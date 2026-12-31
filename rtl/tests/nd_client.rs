@@ -23,7 +23,7 @@ use rx_adapters::V6 as Ipv6Rx;
 use ntp_fpga::ipv6_tx::Ip6TxReq;
 use tx_adapters::Ip6 as Ipv6Tx;
 use ntp_fpga::nbr_cache::NbrCache;
-use ntp_fpga::stream::{FrameByte, Ts};
+use ntp_fpga::stream::{FrameByte, RxStamp};
 use tx_adapters::Arb as TxArb;
 use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
@@ -212,7 +212,7 @@ fn run(b: &Bench) -> Out {
     let (p2_t, p2) = chan::<FrameByte, DefaultClock>();
     let (oh_t, oh) = chan::<EthHdr, DefaultClock>();
     let (opl_t, opl) = chan::<FrameByte, DefaultClock>();
-    let (st_t, st_r) = chan::<Ts, DefaultClock>();
+    let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (rs_t, rs_r) = chan::<U<128>, DefaultClock>();
     let (ln_t, ln_r) = chan::<NdLearn, DefaultClock>();
     let (cl_t, cl_r) = chan::<NdLearn, DefaultClock>();
@@ -252,7 +252,7 @@ fn run(b: &Bench) -> Out {
         fl_o.set(Bit::from_bool(b.flush.contains(&t)));
         if stamps < b.frames.len() as u64 && st_t.ready().to_bool() {
             stamps += 1;
-            st_t.send(Ts::from(stamps));
+            st_t.send(RxStamp::from(stamps));
         }
         if fi < b.frames.len() && t >= b.frames[fi].0 && in_t.ready().to_bool() {
             let f = &b.frames[fi].1;
@@ -678,11 +678,15 @@ struct CacheScript {
 
 /// Returns the responses (found, mac) in order.
 fn cache_run(s: &CacheScript, cycles: usize, rsp_gap: usize) -> Vec<(bool, u64)> {
+    cache_run_t::<ntp_fpga::arp::Board>(s, cycles, rsp_gap)
+}
+
+fn cache_run_t<T: ntp_fpga::arp::ArpTiming>(s: &CacheScript, cycles: usize, rsp_gap: usize) -> Vec<(bool, u64)> {
     let (fl_o, fl) = signal::<Bit, DefaultClock>();
     let (lt, lr) = chan::<NdLearn, DefaultClock>();
     let (kt, kr) = chan::<U<128>, DefaultClock>();
     let (st, sr) = chan::<ArpEntry, DefaultClock>();
-    let mut dut = NbrCache::default();
+    let mut dut = ntp_fpga::nbr_cache::NbrCacheWith::<T>::default();
     let mut sim = Running::new(crate::cosim::replay_run!(dut, (lr, kr, fl), (st,)));
     let (mut li, mut ki) = (0, 0);
     let mut out = vec![];
@@ -865,4 +869,59 @@ fn resolve_with_flush() {
 fn lowers_to_verilog() {
     assert!(crate::cosim::generated("icmpv6", Icmpv6::verilog("icmpv6")).contains("module icmpv6"));
     assert!(crate::cosim::generated("nbr_cache", NbrCache::verilog("nbr_cache")).contains("module nbr_cache"));
+}
+
+#[derive(Default)]
+struct FastAge;
+
+impl ntp_fpga::arp::ArpTiming for FastAge {
+    const TIMEOUT: u64 = 300;
+    const AGE_CYCLES: u64 = 16;
+}
+
+#[test]
+fn neighbor_expiry_is_per_bank_and_never_wraps() {
+    let expiry = 128 * 16;
+    let s = CacheScript {
+        learns: vec![(4, ip(1), 0x11), (68, ip(2), 0x22), (100, ip(3), 0x33), (132, ip(4), 0x44)],
+        lookups: vec![
+            (expiry - 5, ip(1)), (expiry + 5, ip(1)),
+            (expiry + 12, ip(2)), (expiry + 70, ip(2)),
+            (expiry + 80, ip(3)), (expiry + 105, ip(3)),
+            (expiry + 110, ip(4)), (expiry + 140, ip(4)),
+            (2 * expiry + 200, ip(1)),
+        ],
+        flush: vec![],
+    };
+    assert_eq!(
+        cache_run_t::<FastAge>(&s, 2 * expiry + 230, 0),
+        vec![
+            (true, 0x11), (false, 0), (true, 0x22), (false, 0),
+            (true, 0x33), (false, 0), (true, 0x44), (false, 0), (false, 0),
+        ]
+    );
+}
+
+#[test]
+fn neighbor_renewal_after_expiry_keeps_round_robin_and_lookup_order() {
+    let t = 128 * 16 + 32;
+    let s = CacheScript {
+        learns: vec![
+            (4, ip(1), 0x11), (t, ip(2), 0x22), (t + 10, ip(3), 0x33),
+            (t + 20, ip(4), 0x44), (t + 30, ip(1), 0x99), (t + 80, ip(5), 0x55),
+        ],
+        lookups: vec![
+            (t + 30, ip(1)), (t + 36, ip(1)), (t + 45, ip(2)),
+            (t + 92, ip(1)), (t + 100, ip(2)), (t + 110, ip(3)),
+            (t + 120, ip(4)), (t + 130, ip(5)),
+        ],
+        flush: vec![],
+    };
+    assert_eq!(
+        cache_run_t::<FastAge>(&s, t + 220, 10),
+        vec![
+            (false, 0), (true, 0x99), (true, 0x22), (false, 0),
+            (true, 0x22), (true, 0x33), (true, 0x44), (true, 0x55),
+        ]
+    );
 }

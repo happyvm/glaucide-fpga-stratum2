@@ -1,0 +1,11 @@
+selection SHA256 45a5762df533c4479933ad489b2938d9d9a468b2bbc921da7e3619a29cee1bbf
+selection initial PASS, transition PASS, witnesses chain, cycle, missing, alias, purge
+selection.seed DETECTED
+selection.missing DETECTED
+selection.late DETECTED
+selection.retain DETECTED
+filter SHA256 83a7c5bd0e76d887c46d7e65b86d987a6f3dc0e5616a6cc6f4d7de75aa4e0c0c
+filter initial PASS, transition PASS, witnesses stall, purge, change
+filter.forget DETECTED
+filter.reuse DETECTED
+filter.no_restart DETECTED

@@ -23,13 +23,12 @@ A reply is authentic only if its Origin is
 exactly that nonce; the offset / delay arithmetic uses the real T1, kept
 apart (`Request.t1`). With `rnd` = 0 any nonzero T1 is sent unchanged.
 
-Kiss-o'-Death (F9), for an authentic reply (Origin = nonce) of stratum 0:
-reference id "RATE": the slot's poll exponent becomes `kod_backoff(poll_log2,
-kx)` (the interval in use doubled, at most 2^KOD_POLL_MAX s, never below the
-configured poll) and its iburst ends; "DENY" or "RSTR": the slot is dead
-until reset (no more requests; each later poll start is counted as a miss
-at once, so the clock filter ages the peer out); any other kiss code: no
-state change. In all three cases the poll is counted as a miss, as before.
+For a matching stratum-zero reply, only RATE, DENY and RSTR consume the
+poll and report an immediate miss. RATE ends iburst and increases the
+slot's poll exponent up to KOD_POLL_MAX. DENY and RSTR stop further
+requests. This single-slot model omits the RTL's withdrawal of other
+associations to the same server. All other codes leave the poll open
+for a valid reply until its ordinary deadline, even when LI is 3.
 
 Times are integers in 32.32 seconds (NTP timestamps, modulo 2^64). Signed
 quantities (offset) are returned as 64-bit two's complement integers, as on
@@ -82,7 +81,7 @@ R_VERSION = "version"           # VN not 3 or 4
 R_ORIGIN = "origin"             # Origin != the T1 we sent (spoofed or stale)
 R_UNKNOWN_TIME = "unknown_time"  # T2 or T3 is zero on a time sample
 R_DUPLICATE = "duplicate"        # T3 repeats the last accepted sample for this slot
-R_KOD = "kod"                   # stratum 0 (Kiss-o'-Death), other code: miss
+R_KOD = "kod"                   # other stratum-zero codes leave the poll open
 R_KOD_RATE = "kod_rate"         # KoD "RATE": miss, the slot backs off
 R_KOD_DENY = "kod_deny"         # KoD "DENY" or "RSTR": miss, the slot is dead
 
@@ -231,8 +230,9 @@ def make_sample(slot: int, req: Request, reply: bytes, t4: int, *, src: Optional
         return Reject(R_VERSION)
     if org != req.org:
         return Reject(R_ORIGIN)
-    if stratum == 0:
-        return Reject(kod_kind(stratum, rid), miss=True)
+    kiss = kod_kind(stratum, rid)
+    if kiss is not None:
+        return Reject(kiss, miss=kiss in (R_KOD_RATE, R_KOD_DENY))
     if stratum >= 16:
         return Reject(R_STRATUM, miss=True)
     if li == 3:

@@ -360,7 +360,7 @@ fn exercise_status_profile<const XL: bool>(
             tie(U::<16>::from(0u8)),
             tie(U::<128>::from(0u8)), tie(U::<12>::from(0u8)),
         ),
-        (mt, pt),
+        (mt, pt, txhdl::comp::signal::<Bit, DefaultClock>().0),
     ));
     let (mut at, mut offset, mut meta_sent) = (0, 0, false);
     let mut metas = VecDeque::new();
@@ -388,6 +388,7 @@ fn exercise_status_profile<const XL: bool>(
                     len: U::from(r.bytes.len() as u16),
                     eth_src: U::from(0x020000000002u64),
                     rx_ts: U::from(r.ts),
+                    rx_epoch: U::from(0u8),
                 });
                 meta_sent = true;
             }
@@ -865,6 +866,21 @@ enum XlAction {
     ConfirmDuringStall(u64),
     QueueMeta,
     Stall,
+    Clock(ClockEvent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClockEvent {
+    StaleT2,
+    StepsBeforeMeta(u16),
+    StepAtDecision,
+    StepDuringMeta,
+    StepAtWord(u8),
+    GuardAtDecision,
+    GuardAtWord(u8),
+    TwoStepsWhileStalledAt40,
+    UnlockAtDecision,
+    UnlockAtWord(u8),
 }
 
 fn with_xleave_control(
@@ -885,21 +901,27 @@ fn with_xleave_control(
     let (pt, pr) = chan::<FrameWord32, DefaultClock>();
     let (time, t) = signal::<U<96>, DefaultClock>();
     let (synced, sync_wire) = signal::<Bit, DefaultClock>();
+    let (status, status_wire) = signal::<U<8>, DefaultClock>();
+    status.set(U::from(2u8));
     let (stamp, s) = signal::<U<128>, DefaultClock>();
     let (tag, g) = signal::<U<12>, DefaultClock>();
     let mut dut = NtpServer32Of::<Board, true>::default();
     let events = dut.xl_events.clone();
     let hash_step = dut.hs.clone();
     let bucket_ready = dut.bucket_ready.clone();
+    let hash_ready = dut.hash_ready;
+    let state = dut.st;
+    let offset = dut.k;
+    let floor = dut.xl_floor;
     let mut sim = Running::new(crate::cosim::replay_run!(dut,
         (
-            m4, p4, m6, p6, t, sync_wire, tie(U::from(2u8)),
+            m4, p4, m6, p6, t, sync_wire, status_wire,
             tie(U::from(1u8)), tie(U::from(1u8)), tie(U::from(1u8)),
             tie(U::from(0u8)), tie(U::from(0u8)), tie(U::from(0xe8u8)),
             tie(U::from(latency)), tie(U::from(0u8)), tie(Bit::Zero),
             tie(U::from(rl_mult(SECRET))), tie(U::from(0u8)), s, g,
         ),
-        (mt, pt),
+        (mt, pt, txhdl::comp::signal::<Bit, DefaultClock>().0),
     ));
     for _ in 0..XLEAVE_CACHE_SLOTS {
         sim.cycle();
@@ -908,10 +930,12 @@ fn with_xleave_control(
     const CLIENT: u64 = 0x0123_4567_1011_1213;
     let slot = |ip| peer_slot(U::new(ip), Bit::from_bool(v6)).raw();
     let next_action = std::cell::Cell::<Option<XlAction>>::new(None);
+    let mut high_epoch = 0u16;
     let mut poll_at = |src: u128, ts: u64, cookie: u64, epoch: bool, sfd: Option<u64>| {
         let mut drain_after_reply = false;
         let action = next_action.take();
         if let Some(XlAction::Reset { late_completion, wait_for_cache }) = action {
+            high_epoch = 0;
             txhdl::comp::set_reset(true);
             sim.cycle();
             txhdl::comp::set_reset(false);
@@ -933,19 +957,52 @@ fn with_xleave_control(
         h[24..32].copy_from_slice(&cookie.to_be_bytes());
         h[32..40].copy_from_slice(&CLIENT.to_be_bytes());
         h[40..48].copy_from_slice(&ORIGIN.to_be_bytes());
-        time.set(U::new(((ts as u128) << 32) | epoch as u128));
+        let clock = match action {
+            Some(XlAction::Clock(event)) => Some(event),
+            _ => None,
+        };
+        let single = clock == Some(ClockEvent::StaleT2);
+        let rx_epoch = high_epoch | u16::from(epoch ^ single);
+        // An even number of cancelling corrections leaves both parity and
+        // time unchanged. The network samples only the final generation.
+        let stale = single || matches!(clock, Some(ClockEvent::StepsBeforeMeta(_)));
+        if let Some(ClockEvent::StepsBeforeMeta(count)) = clock {
+            assert_eq!(count & 1, 0);
+            high_epoch = high_epoch.wrapping_add(count) | (high_epoch & 0x8000);
+        }
+        let step_in_meta = clock == Some(ClockEvent::StepDuringMeta);
+        let stall_t3 = clock == Some(ClockEvent::TwoStepsWhileStalledAt40);
+        let abort = stall_t3 || matches!(clock, Some(ClockEvent::StepAtWord(k)) if k <= 40)
+            || matches!(clock, Some(ClockEvent::GuardAtWord(_)));
+        let mut held_t3 = 0;
+        let prior_floor = floor.get();
+        let mut changed = stale;
+        // A step before metadata must remain detectable once the network
+        // clock is stable again. Only the epoch attached to T2 is stale.
+        let drive = |now: u64, generation: bool| {
+            let tag = high_epoch | u16::from(generation);
+            time.set(U::new(((now as u128) << 32) | u128::from(tag)));
+        };
+        drive(if single { ts + SECOND } else { ts }, epoch);
+        if stale {
+            for _ in 0..5 {
+                sim.cycle();
+            }
+        }
         let mut sent = false;
         let mut pos = 0;
         let mut response = Vec::new();
         let mut flags = 0;
-        let stall = matches!(action, Some(XlAction::Stall | XlAction::ConfirmDuringStall(_)));
+        let stall = step_in_meta || matches!(action, Some(XlAction::Stall | XlAction::ConfirmDuringStall(_)));
+        let mut metas = 0;
         let mut injected = false;
         for cycle in 0..200 {
             if !sent && meta.ready().to_bool() {
                 meta.send(Meta {
                     family: Bit::from_bool(v6),
                     src: U::new(src), sport: U::from(32123u16), dport: U::from(123u16),
-                    rx_ts: U::from(ts), len: U::from(48u16), ..Default::default()
+                    rx_ts: U::from(ts), rx_epoch: U::from(rx_epoch),
+                    len: U::from(48u16), ..Default::default()
                 });
                 sent = true;
             }
@@ -958,10 +1015,19 @@ fn with_xleave_control(
             }
             let blocked = stall && cycle < 64;
             if !blocked && !matches!(action, Some(XlAction::QueueMeta)) {
-                let _ = mr.recv();
+                metas += usize::from(mr.recv().is_some());
             }
-            if let Some(w) = pr.recv() {
+            // Stop draining at k=36. The words at 32 and 36 then occupy
+            // both output slots, holding the server at the T3 transfer.
+            let hold = stall_t3 && state.get().raw() == 3 && offset.get().raw() >= 36 && cycle < 64;
+            if hold && offset.get().raw() == 40 {
+                held_t3 += 1;
+            }
+            if let Some(w) = pr.recv_if(Bit::from_bool(!hold)) {
                 assert!(!blocked, "metadata channel did not backpressure the server");
+                assert_eq!(w.keep.raw(), 15);
+                assert_eq!(w.last.to_bool(), response.len() == 44);
+                assert_eq!(w.err.to_bool(), abort && w.last.to_bool(), "{clock:?}");
                 response.extend_from_slice(&(w.data.raw() as u32).to_be_bytes());
             }
             let pulse = events.get().raw();
@@ -982,7 +1048,42 @@ fn with_xleave_control(
                 stamp.set(U::new((u128::from(cookie) << 64) | u128::from(tx)));
                 tag.set(U::new(slot(src) | (1 << 11)));
             }
+            // Drive the DUT's actual decision or output cycle. The registered
+            // channel presents that word to the test one cycle later.
+            let mut unlock = false;
+            if let Some(event) = clock.filter(|_| !changed) {
+                let fire = match event {
+                    ClockEvent::StaleT2 | ClockEvent::StepsBeforeMeta(_) => false,
+                    ClockEvent::StepAtDecision | ClockEvent::UnlockAtDecision | ClockEvent::GuardAtDecision => {
+                        state.get().raw() == 4 && hash_ready.get().to_bool()
+                    }
+                    ClockEvent::StepDuringMeta => state.get().raw() == 2 && cycle == 48,
+                    ClockEvent::TwoStepsWhileStalledAt40 => held_t3 == 1,
+                    ClockEvent::StepAtWord(k) | ClockEvent::UnlockAtWord(k) | ClockEvent::GuardAtWord(k) => {
+                        state.get().raw() == 3 && offset.get().raw() == u128::from(k)
+                    }
+                };
+                if fire {
+                    changed = true;
+                    unlock = matches!(event, ClockEvent::UnlockAtDecision | ClockEvent::UnlockAtWord(_));
+                    if matches!(event, ClockEvent::GuardAtDecision | ClockEvent::GuardAtWord(_)) {
+                        status.set(U::from(0x22u8));
+                    } else if unlock {
+                        synced.set(Bit::Zero);
+                    } else {
+                        drive(ts + SECOND, !epoch);
+                    }
+                }
+            }
             sim.cycle();
+            status.set(U::from(2u8));
+            if held_t3 == 1 {
+                // Return to the original generation while T3 is still blocked.
+                drive(ts, epoch);
+            }
+            if unlock {
+                synced.set(Bit::One);
+            }
             if inject.is_some() {
                 tag.set(U::new(0));
             }
@@ -992,7 +1093,29 @@ fn with_xleave_control(
             injected,
             matches!(action, Some(XlAction::ConfirmBeforeDecision(_) | XlAction::ConfirmDuringStall(_)))
         );
+        if let Some(event) = clock {
+            assert!(changed, "did not reach {event:?}");
+            if stall_t3 {
+                assert!(held_t3 >= 3, "T3 must stall across both steps and their recovery");
+            }
+            assert_eq!(pos, h.len());
+            assert_eq!(floor.get(), prior_floor, "T2 saved during {event:?}");
+            if stale || step_in_meta || matches!(event, ClockEvent::StepAtDecision | ClockEvent::GuardAtDecision) {
+                // A stalled META test drains exactly the two prefilled entries.
+                assert_eq!(metas, if step_in_meta { 2 } else { 0 });
+                assert!(response.is_empty() && sfd.is_none());
+                return (0, 0, flags);
+            }
+            assert_eq!(metas, 1);
+        }
         assert_eq!(response.len(), 48);
+        if clock == Some(ClockEvent::UnlockAtDecision) {
+            assert_eq!((response[0] >> 6, response[1]), (3, 16));
+        }
+        if abort {
+            assert!(sfd.is_none());
+            return (0, 0, flags);
+        }
         let org = u64::from_be_bytes(response[24..32].try_into().unwrap());
         let t2 = u64::from_be_bytes(response[32..40].try_into().unwrap());
         let t3 = u64::from_be_bytes(response[40..48].try_into().unwrap());
@@ -1017,6 +1140,216 @@ fn with_xleave_control(
 
 fn check_xleave_history(cold: bool) {
     with_xleave(LAT, |poll_at, synced| check_history(cold, poll_at, synced));
+}
+
+const CLOCK_PEERS: [(bool, u128); 2] = [
+    (false, IP),
+    (true, 0x2001_0db8_0000_0000_0000_0000_0000_0202),
+];
+
+#[test]
+fn xleave_clock_unlock_at_decision_cannot_consume_the_confirmed_pair() {
+    for (v6, peer) in CLOCK_PEERS {
+        with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+            let first_tx = SECOND + 53;
+            poll(peer, SECOND, 0, false, Some(first_tx));
+            next.set(Some(XlAction::Clock(ClockEvent::UnlockAtDecision)));
+            // No completion for this alarm response. The original pair
+            // must still be usable once, even after the failed lookup.
+            let now = 2 * SECOND;
+            let (rx, tx, flags) = poll(peer, now, SECOND, false, None);
+            assert_eq!((rx, tx, flags & 8), (now, now + LAT, 0));
+            assert_eq!(poll(peer, 3 * SECOND, SECOND, false, None), (3 * SECOND, first_tx, 8));
+            assert_eq!(poll(peer, 4 * SECOND, SECOND, false, None).2 & 12, 4);
+        });
+    }
+}
+
+#[test]
+fn xleave_clock_transient_unlock_prevents_saving_until_the_next_request() {
+    for (v6, peer) in CLOCK_PEERS {
+        for event in [
+            ClockEvent::UnlockAtDecision,
+            ClockEvent::UnlockAtWord(0),
+            ClockEvent::UnlockAtWord(44),
+        ] {
+            with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+                next.set(Some(XlAction::Clock(event)));
+                // Even a successful TX completion cannot create a usable
+                // pair when lock failed for just one cycle.
+                let first = poll(peer, SECOND, 0, false, Some(SECOND + 57));
+                assert_eq!(first, (SECOND, SECOND + LAT, 0));
+                let now = 2 * SECOND;
+                let tx = now + 83;
+                assert_eq!(poll(peer, now, SECOND, false, Some(tx)), (now, now + LAT, 4));
+                assert_eq!(poll(peer, 3 * SECOND, now, false, None), (3 * SECOND, tx, 8));
+            });
+        }
+    }
+}
+
+#[test]
+fn xleave_clock_step_before_metadata_transfer_is_silent_and_invalidates_old_pairs() {
+    for (v6, peer) in CLOCK_PEERS {
+        for event in [ClockEvent::StaleT2, ClockEvent::StepAtDecision, ClockEvent::StepDuringMeta] {
+            with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+                if event == ClockEvent::StepDuringMeta {
+                    // Occupy both metadata slots so META cannot advance.
+                    next.set(Some(XlAction::QueueMeta));
+                    poll(peer ^ 1, SECOND / 2, 0, false, None);
+                    next.set(Some(XlAction::QueueMeta));
+                }
+                poll(peer, SECOND, 0, false, Some(SECOND + 57));
+                let cookie = if event == ClockEvent::StepDuringMeta { 0 } else { SECOND };
+                next.set(Some(XlAction::Clock(event)));
+                let (rx, tx, flags) = poll(peer, 2 * SECOND, cookie, event == ClockEvent::StaleT2, None);
+                assert_eq!((rx, tx, flags & 8), (0, 0, 0));
+                let now = 4 * SECOND;
+                let fresh = now + 81;
+                let (rx, tx, flags) = poll(peer, now, SECOND, true, Some(fresh));
+                assert_eq!((rx, tx, flags & 12), (now, now + LAT, 4));
+                assert_eq!(poll(peer, 5 * SECOND, now, true, None), (5 * SECOND, fresh, 8));
+            });
+        }
+    }
+}
+
+#[test]
+fn xleave_clock_two_steps_before_take_reject_stale_t2_even_across_wrap() {
+    for (v6, peer) in CLOCK_PEERS {
+        for parity in [false, true] {
+            with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+                // Two successive pairs cross the previous modulo-four boundary.
+                // Each invalidates a confirmed cookie and the pending request.
+                let mut cookie = SECOND;
+                poll(peer, cookie, 0, parity, Some(cookie + 57));
+                for _ in 0..2 {
+                    next.set(Some(XlAction::Clock(ClockEvent::StepsBeforeMeta(2))));
+                    let (rx, tx, flags) = poll(peer, cookie + SECOND, cookie, parity, None);
+                    assert_eq!((rx, tx, flags & 8), (0, 0, 0));
+                    let now = cookie + 2 * SECOND;
+                    let (rx, tx, flags) = poll(peer, now, cookie, parity, Some(now + 83));
+                    assert_eq!((rx, tx, flags & 12), (now, now + LAT, 4));
+                    cookie = now;
+                }
+                assert_eq!(
+                    poll(peer, cookie + SECOND, cookie, parity, None),
+                    (cookie + SECOND, cookie + 83, 8)
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn xleave_clock_four_steps_before_take_cannot_revive_a_confirmed_pair() {
+    for (v6, peer) in CLOCK_PEERS {
+        with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+            let mut cookie = SECOND;
+            poll(peer, cookie, 0, false, Some(cookie + 57));
+            // No intermediate network snapshot, including a change only
+            // in bit 14. A fresh request in the new generation still works.
+            for steps in [4, 8, 256, 16384] {
+                next.set(Some(XlAction::Clock(ClockEvent::StepsBeforeMeta(steps))));
+                let (rx, tx, flags) = poll(peer, cookie + SECOND, cookie, false, None);
+                assert_eq!((rx, tx, flags & 8), (0, 0, 0));
+                let now = cookie + 2 * SECOND;
+                let (rx, tx, flags) = poll(peer, now, cookie, false, Some(now + 83));
+                assert_eq!((rx, tx, flags & 12), (now, now + LAT, 4));
+                cookie = now;
+            }
+            assert_eq!(
+                poll(peer, cookie + SECOND, cookie, false, None),
+                (cookie + SECOND, cookie + 83, 8)
+            );
+        });
+    }
+}
+
+#[test]
+fn xleave_clock_exhaustion_stays_silent_until_common_reset() {
+    for (v6, peer) in CLOCK_PEERS {
+        with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+            poll(peer, SECOND, 0, false, Some(SECOND + 57));
+            // Reach 0x8000, present equal exhausted tags, then cross the
+            // low counter boundary again. The test drives synced throughout.
+            for steps in [32768, 0, 32768, 0] {
+                next.set(Some(XlAction::Clock(ClockEvent::StepsBeforeMeta(steps))));
+                let (rx, tx, flags) = poll(peer, 2 * SECOND, SECOND, false, None);
+                assert_eq!((rx, tx, flags & 8), (0, 0, 0));
+            }
+            next.set(Some(XlAction::Reset { late_completion: None, wait_for_cache: true }));
+            let (rx, tx, flags) = poll(peer, 3 * SECOND, SECOND, false, None);
+            assert_eq!((rx, tx, flags & 12), (3 * SECOND, 3 * SECOND + LAT, 4));
+        });
+    }
+}
+
+#[test]
+fn xleave_clock_step_through_word_40_aborts_only_the_last_beat() {
+    for (v6, peer) in CLOCK_PEERS {
+        for interleaved in [false, true] {
+            for k in [0, 36, 40, 44] {
+                with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+                    let previous = SECOND + 57;
+                    poll(peer, SECOND, 0, false, Some(previous));
+                    let cookie = if interleaved { SECOND } else { 0 };
+                    let now = 2 * SECOND;
+                    next.set(Some(XlAction::Clock(ClockEvent::StepAtWord(k))));
+                    let completion = (k == 44).then_some(now + SECOND + 79);
+                    let (rx, tx, flags) = poll(peer, now, cookie, false, completion);
+                    assert_eq!(flags & 8 != 0, interleaved);
+                    if k == 44 {
+                        // Both halves of T3 were frozen on the word-40 transfer.
+                        assert_eq!((rx, tx), (now, if interleaved { previous } else { now + LAT }));
+                    } else {
+                        assert_eq!((rx, tx), (0, 0));
+                    }
+                    let later = 4 * SECOND;
+                    let fresh = later + 93;
+                    let (rx, tx, flags) = poll(peer, later, now, true, Some(fresh));
+                    assert_eq!((rx, tx, flags & 12), (later, later + LAT, 4));
+                    assert_eq!(poll(peer, 5 * SECOND, later, true, None), (5 * SECOND, fresh, 8));
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn one_cycle_month_end_guard_never_seeds_a_reply_even_after_t3() {
+    for (v6, peer) in CLOCK_PEERS {
+        for event in [ClockEvent::GuardAtDecision, ClockEvent::GuardAtWord(0),
+                      ClockEvent::GuardAtWord(40), ClockEvent::GuardAtWord(44)] {
+            with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+                poll(peer, SECOND, 0, false, Some(SECOND + 57));
+                next.set(Some(XlAction::Clock(event)));
+                let (rx, tx, flags) = poll(peer, 2 * SECOND, SECOND, false, None);
+                assert_eq!((rx, tx), (0, 0));
+                assert_eq!(flags & 8 != 0, event != ClockEvent::GuardAtDecision);
+                let now = 3 * SECOND;
+                let fresh = now + 93;
+                assert_eq!(poll(peer, now, 2 * SECOND, false, Some(fresh)), (now, now + LAT, 4));
+                assert_eq!(poll(peer, 4 * SECOND, now, false, None), (4 * SECOND, fresh, 8));
+            });
+        }
+    }
+}
+
+#[test]
+fn xleave_clock_two_steps_while_t3_stalls_cannot_revive_the_reply() {
+    for (v6, peer) in CLOCK_PEERS {
+        with_xleave_control(LAT, v6, |cookie| cookie, |poll, _, next| {
+            poll(peer, SECOND, 0, false, Some(SECOND + 57));
+            next.set(Some(XlAction::Clock(ClockEvent::TwoStepsWhileStalledAt40)));
+            assert_eq!(poll(peer, 2 * SECOND, 0, false, None), (0, 0, 0));
+            // Same epoch bit again, but the old pair remains invalid.
+            let now = 3 * SECOND;
+            let tx = now + 83;
+            assert_eq!(poll(peer, now, SECOND, false, Some(tx)), (now, now + LAT, 4));
+            assert_eq!(poll(peer, 4 * SECOND, now, false, None), (4 * SECOND, tx, 8));
+        });
+    }
 }
 
 fn check_history(cold: bool, raw: &mut XlPoll<'_>, synced: &txhdl::comp::Out<Bit>) {

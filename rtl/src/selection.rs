@@ -16,13 +16,15 @@
 //! | `now` | `In<U<64>>` | our NTP time, 32.32 (ageing of the samples) |
 //! | `n_en` | `In<U<3>>` | number of enabled upstream slots (a configuration constant, `top.rs` `n_enabled`); start-up majority, step 3b |
 //! | `peer_ids` | `In<U<128>>` | configured upstream RefIDs, slot 0 in the low word |
-//! | `selected` | `Tx<Selected>` | one per `PeerStat` taken, to the servo (T4.5) and the sync state (T4.6) |
+//! | `selected` | `Tx<Selected>` | one per admitted `PeerStat`, to the servo (T4.5) and the sync state (T4.6) |
 //!
 //! # Timing and flow
 //!
 //! * A `PeerStat` is taken only when the unit is idle (`st` = IDLE), in the
-//!   first cycle it is present (**cycle T**). In cycle T it is stored as the
-//!   latest state of peer `peer` (replacing the previous one; a `PeerStat`
+//!   first cycle it is present (**cycle T**). An older generation is
+//!   drained without changing any history or emitting a selection.
+//!   In cycle T an admitted statistic becomes the latest state of peer
+//!   `peer` (replacing the previous one; a `PeerStat`
 //!   with `valid = 0` also replaces it) and `now` is sampled (`now_r`): the
 //!   whole event uses that one value of `now`. `now` is not read otherwise.
 //! * The unit then computes for a fixed number of cycles that depends only on
@@ -32,12 +34,13 @@
 //!   `selected` is offered, at most [`MAX_EVENT_CYCLES`] = 545 cycles
 //!   (21.8 µs at 25 MHz or 5.45 µs at 100 MHz).
 //! * `selected` is offered from that cycle until taken (the channel's
-//!   `ready`); exactly one `Selected` per `PeerStat` taken, in order. The
+//!   `ready`); exactly one `Selected` per admitted `PeerStat`, in order. The
 //!   next `PeerStat` is taken at the earliest in the cycle after the
 //!   `Selected` is sent (no overlap: a stalled consumer stalls `stats`).
-//! * Reset invalidates all four peers and clears the previous system peer
-//!   and `ever` (step 3b). A fresh update overwrites the full metadata row
-//!   before the peer can be selected again. No RAM reset is required.
+//! * Reset or a new generation invalidates all four peers and clears the
+//!   previous system peer and `ever` (step 3b). A fresh update overwrites
+//!   the full metadata row before the peer can be selected again. No RAM
+//!   reset is required. Bit 15 marks exhaustion and blocks all selections.
 //!
 //! # Arithmetic (all exact integers; Q32 = 2^-32 s)
 //!
@@ -58,7 +61,13 @@
 //! 2. **Eligibility** (A.5.5.3 `fit`): `valid`, `reach ≠ 0`,
 //!    `1 ≤ stratum ≤ 15` (stratum 0 reads as MAXSTRAT, §7.3), `leap ≠ 3` and
 //!    `rd < MAXDIST_Q32` ([`MAXDIST_Q32`] = 3·2^31 = 1.5 s). `m` = number of
-//!    eligible peers (0..=4).
+//!    eligible peers (0..=4). Reject a secondary if a chain of declared
+//!    references reaches a loop. With multiple configured sources, also
+//!    withhold a chain whose configured parent has no current valid row.
+//!    Drop blocked rows until each peer supplies fresh statistics. This
+//!    prevents a change in one parent from reviving old dependent votes.
+//!    A primary terminates the chain. An external RefID may be shared.
+//!    A secondary following the previous system peer is still excluded.
 //! 3. **Intersection** (§11.2.1, A.5.5.1, Marzullo), over the eligible peers:
 //!    the tuples (θ − rd, low), (θ, mid), (θ + rd, high) as 66-bit signed
 //!    edges, totally ordered by (edge, type low < mid < high, peer): the
@@ -76,16 +85,18 @@
 //!
 //!    **3b. Start-up majority** (security finding F4; RFC 5905's NSANE /
 //!    MINCLOCK in spirit). While `ever` = 0 (no valid selection since
-//!    reset), success also needs at least `n_en / 2 + 1` truechimers (floor):
+//!    reset or the last generation change), success also needs at least
+//!    `n_en / 2 + 1` truechimers (floor):
 //!    1 enabled slot: 1 (the single source decides: the **residual risk**,
 //!    nothing else is possible; configure three or more upstreams); 2: both,
 //!    i.e. their intersection; 3: 2; 4: 3 (`n_en` above 4 asks for more than
 //!    the 4 peers can give: never). Otherwise there is no selection (as for
 //!    a failed intersection: `valid = 0`, the previous system peer is
 //!    cleared). `ever` := 1 with the first valid selection and stays 1 until
-//!    reset: afterwards the usual rules (a majority of the *eligible*
-//!    peers). Effect: the servo's start-up step (NSET, any size, `servo.rs`)
-//!    is no longer decided by the first source to reach 4 samples. The
+//!    reset or the next generation. While set, the usual majority of the
+//!    *eligible* peers suffices. The first source to reach four samples
+//!    can no longer decide the servo's start-up step (NSET, `servo.rs`)
+//!    alone when multiple upstreams are enabled. The
 //!    hardware counts the truechimers for both allows (`n_t0`, `n_t1`, the
 //!    survivor tests below) and registers the comparisons (`g0`, `g1`) in
 //!    every cycle; FIN1 reads them (their inputs are final from the end of
@@ -123,8 +134,8 @@
 //!
 //! `Selected { valid: 1, peer: s, offset, jitter, root_dist: rd_s, stratum,
 //! leap, ref_id, root_delay, root_disp, delay, disp, t4 }` (the last eight
-//! copied from the stored `PeerStat` of `s`), or all fields zero when there
-//! is no selection (`m = 0` or no majority).
+//! copied from the stored `PeerStat` of `s`), or all fields except the epoch
+//! zero when there is no selection (`m = 0` or no majority).
 //!
 //! # Datapath
 //!
@@ -148,18 +159,18 @@
 //!
 //! # Facts for the formal properties (orchestrator)
 //!
-//! * Flow: a `PeerStat` is taken only in IDLE; between a take and the send
-//!   of its `Selected` no other `PeerStat` is taken; one `Selected` per take,
-//!   sent `event_cycles(n)` cycles after the take when `selected` is ready
+//! * Flow: a `PeerStat` is taken only in IDLE. Each admission produces one
+//!   `Selected` before the next intake. This output is sent exactly
+//!   `event_cycles(n)` cycles after admission when `selected` is ready
 //!   (bounded liveness: ≤ [`MAX_EVENT_CYCLES`] cycles without backpressure).
-//! * `valid = 0` ⇒ every other field of `Selected` is 0, and the previous
+//! * `valid = 0` ⇒ every field of `Selected` except the epoch is 0, and the previous
 //!   system peer is cleared (`prev_v` = 0).
 //! * `valid = 1` ⇒ `peer` is eligible (`el`), a survivor (`sv`), its
 //!   `root_dist` < MAXDIST, its `stratum` in 1..=15, its `leap` ≠ 3; the
 //!   survivors are a subset of the eligible peers and number at least
 //!   `m − allow` > m/2 before clustering (a majority of the eligible peers).
 //! * `ever = 0` and `valid = 1` ⇒ the truechimers number at least
-//!   `n_en / 2 + 1` (step 3b); `ever` never returns to 0.
+//!   `n_en / 2 + 1` (step 3b); `ever` stays set within the generation.
 //! * A falseticker (eligible, θ outside [low, high]) has `sv` = 0 and enters
 //!   none of `nn`, `dd`, `jj`: it does not influence `offset` or `jitter`.
 //!   Its own fields can change freely without changing the output, as long
@@ -174,7 +185,7 @@
 //! Inputs and output use registered channels. The split-clock Verilog
 //! replay bench is `rtl/hdl/tests/selection_tb.sv`.
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Reg, Rx, Tx, Unit};
-use super::ntp_types::{peer_id, PeerStat, Selected, PHI_Q32};
+use super::ntp_types::{blocked_refs, parents, peer_id, PeerStat, Selected, PHI_Q32};
 use super::root_distance::{add_phi_sat, add_sat, clip, disp_sat, half_sat, jitter_sat};
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
@@ -261,11 +272,8 @@ fn endpoint(offset: U<64>, radius: U<33>, kind: U<2>) -> U<66> {
 }
 #[derive(Trace, Default)]
 pub struct Selection {
-    pub epoch: Reg<Bit>,
-    pub epoch0: Reg<Bit>,
-    pub epoch1: Reg<Bit>,
-    pub epoch2: Reg<Bit>,
-    pub epoch3: Reg<Bit>,
+    /// The generation shared by all usable peers, cleared on reset.
+    pub epoch: Reg<U<16>>,
     /// State (IDLE .. OUT).
     pub st: Reg<U<5>>,
     /// `now` sampled when the PeerStat was taken.
@@ -325,6 +333,12 @@ pub struct Selection {
     pub rhalf0: Reg<U<33>>,
     pub rdisp0: Reg<U<33>>,
     pub dependent: Reg<Bit>,
+    /// Adjacency rows, cleared on generation change or loss of validity.
+    pub refs0: Reg<U<4>>,
+    pub refs1: Reg<U<4>>,
+    pub refs2: Reg<U<4>>,
+    pub refs3: Reg<U<4>>,
+    pub pending_refs: Reg<U<4>>,
     pub rjit0: Reg<U<33>>,
     pub rhalf1: Reg<U<33>>,
     pub rsum1: Reg<U<33>>,
@@ -396,7 +410,7 @@ pub struct Selection {
     /// FIN1, its inputs are constant from the end of INTER).
     pub g0: Reg<Bit>,
     pub g1: Reg<Bit>,
-    /// A valid selection has been made since reset (F4).
+    /// A valid selection has been made in this generation (F4).
     pub ever: Reg<Bit>,
     /// Survivors.
     pub sv0: Reg<Bit>,
@@ -537,10 +551,12 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
             // ------------------------------------------------ take
             let have = Bit::from(stats.peek().is_some());
             let ps = stats.head();
-            let take = s_idle & have;
-            let _ = stats.recv_if(take);
+            let _ = stats.recv_if(s_idle & have);
+            let take = s_idle & have & Bit::from(ps.epoch >= self.epoch.get());
+            let advance = take & Bit::from(ps.epoch != self.epoch.get());
             let pk = ps.peer;
             let ps_ok = ps.valid
+                & !ps.epoch.bit(15)
                 & !Bit::from(ps.reach == 0)
                 & !Bit::from(ps.stratum == 0)
                 & Bit::from(ps.stratum < 16)
@@ -549,6 +565,26 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
             let tk1 = take & Bit::from(pk == 1);
             let tk2 = take & Bit::from(pk == 2);
             let tk3 = take & Bit::from(pk == 3);
+            let refs = parents(peer_ids.get(), ps.ref_id, ps.stratum);
+
+            // Peel one edge per DIST clock. After four edges on four
+            // vertices a surviving path must revisit a vertex or reach
+            // an unresolved parent. The first eligibility write is on
+            // clock four, so use the next mask without adding a cycle.
+            let present = self.ok0.get().zext::<4>()
+                | (self.ok1.get().zext::<4>() << 1u32)
+                | (self.ok2.get().zext::<4>() << 2u32)
+                | (self.ok3.get().zext::<4>() << 3u32);
+            let pending = self.pending_refs.get();
+            let multiple = Bit::from(n_en.get() >= 2u8);
+            let next_pending = blocked_refs(
+                self.refs0.get(), self.refs1.get(), self.refs2.get(), self.refs3.get(),
+                present, pending, multiple,
+            );
+            let block0 = next_pending.bit(0);
+            let block1 = next_pending.bit(1);
+            let block2 = next_pending.bit(2);
+            let block3 = next_pending.bit(3);
 
             // ------------------------------------------------ root distance of peer ia
             let now_r = self.now_r.get();
@@ -563,13 +599,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
             let dly = self.dly.read(meta_peer);
             let dsp = self.dsp.read(meta_peer);
             let jit = jit_a;
-            let oki = pickb(
-                ia,
-                self.ok0.get() & Bit::from(self.epoch0.get() == self.epoch.get()),
-                self.ok1.get() & Bit::from(self.epoch1.get() == self.epoch.get()),
-                self.ok2.get() & Bit::from(self.epoch2.get() == self.epoch.get()),
-                self.ok3.get() & Bit::from(self.epoch3.get() == self.epoch.get()),
-            );
+            let oki = pickb(ia, self.ok0.get(), self.ok1.get(), self.ok2.get(), self.ok3.get());
             let dsum = (rdl.sext::<67>() << 16u32) + dly.zext::<67>();
             let half = mux(dsum.bit(66) | Bit::from(dsum < MINDISP_Q32), U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
             let phi = mq >> 16u32;
@@ -1039,6 +1069,10 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 !self.ok.get() | self.ever.get(),
                 "a valid selection implies ever"
             );
+            check!(
+                !self.epoch.get().bit(15) | !(okp0 | okp1 | okp2 | okp3 | ok),
+                "an exhausted generation cannot yield a usable peer or selection"
+            );
             // System-peer search: the best index found so far is a survivor, and every
             // survivor already scanned has set `bv`.
             let bi_r = self.bi.get();
@@ -1117,22 +1151,33 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 mul_st ? ph: ph + 1,
                 // Take.
                 take ? { st: U::<5>::from(DIST), now_r: now.get(), ia: U::<2>::from(0u8), ph: U::<2>::from(0u8), epoch: ps.epoch },
-                take & Bit::from(ps.epoch != self.epoch.get()) ? { ever: Bit::Zero, prev_v: Bit::Zero, ok: Bit::Zero },
+                advance ? { ever: Bit::Zero, prev_v: Bit::Zero, ok: Bit::Zero },
                 take ? dly.at(pk): ps.delay,
                 take ? dsp.at(pk): ps.disp,
                 take ? t4.at(pk): ps.t4,
                 take ? rid.at(pk): ps.ref_id,
                 take ? rdl.at(pk): ps.root_delay,
                 take ? rds.at(pk): ps.root_disp,
-                tk0 ? { epoch0: ps.epoch, ok0: ps_ok, off0: ps.offset, jit0: ps.jitter, str0: ps.stratum, lp0: ps.leap },
-                tk1 ? { epoch1: ps.epoch, ok1: ps_ok, off1: ps.offset, jit1: ps.jitter, str1: ps.stratum, lp1: ps.leap },
-                tk2 ? { epoch2: ps.epoch, ok2: ps_ok, off2: ps.offset, jit2: ps.jitter, str2: ps.stratum, lp2: ps.leap },
-                tk3 ? { epoch3: ps.epoch, ok3: ps_ok, off3: ps.offset, jit3: ps.jitter, str3: ps.stratum, lp3: ps.leap },
+                // Only the incoming row may be usable on a generation change.
+                tk0 | advance | (dist_end & block0) ? ok0: tk0 & ps_ok,
+                tk1 | advance | (dist_end & block1) ? ok1: tk1 & ps_ok,
+                tk2 | advance | (dist_end & block2) ? ok2: tk2 & ps_ok,
+                tk3 | advance | (dist_end & block3) ? ok3: tk3 & ps_ok,
+                tk0 | advance | (dist_end & block0) ? refs0: mux(tk0 & ps_ok, refs, U::<4>::from(0u8)),
+                tk1 | advance | (dist_end & block1) ? refs1: mux(tk1 & ps_ok, refs, U::<4>::from(0u8)),
+                tk2 | advance | (dist_end & block2) ? refs2: mux(tk2 & ps_ok, refs, U::<4>::from(0u8)),
+                tk3 | advance | (dist_end & block3) ? refs3: mux(tk3 & ps_ok, refs, U::<4>::from(0u8)),
+                take ? pending_refs: U::<4>::from(15u8),
+                s_dist ? pending_refs: next_pending,
+                tk0 ? { off0: ps.offset, jit0: ps.jitter, str0: ps.stratum, lp0: ps.leap },
+                tk1 ? { off1: ps.offset, jit1: ps.jitter, str1: ps.stratum, lp1: ps.leap },
+                tk2 ? { off2: ps.offset, jit2: ps.jitter, str2: ps.stratum, lp2: ps.leap },
+                tk3 ? { off3: ps.offset, jit3: ps.jitter, str3: ps.stratum, lp3: ps.leap },
                 // Distances.
-                d0 ? { rd0: rd_sat, el0: el_new },
-                d1 ? { rd1: rd_sat, el1: el_new },
-                d2 ? { rd2: rd_sat, el2: el_new },
-                d3 ? { rd3: rd_sat, el3: el_new },
+                d0 ? { rd0: rd_sat, el0: el_new & !block0 },
+                d1 ? { rd1: rd_sat, el1: el_new & !block1 },
+                d2 ? { rd2: rd_sat, el2: el_new & !block2 },
+                d3 ? { rd3: rd_sat, el3: el_new & !block3 },
                 dist_w ? ia: ia + 1,
                 dist_end ? {
                     st: U::<5>::from(INTER),
