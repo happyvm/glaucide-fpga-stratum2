@@ -19,7 +19,7 @@ test rfc8633_s3_2_one_unavailable_source_still_leaves_three_agreeing_clocks ... 
 test rfc8633_s3_2_two_time_scales_without_a_majority_raise_the_alarm ... ok
 test rfc8633_s3_7_1_two_sources_with_gradual_smear_lose_consensus_then_recover ... ok
 test rfc9748_s4_1_private_primary_refid_and_secondary_address_can_share_bytes ... ok
-test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out;
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out;
 Running tests/clock_filter.rs (libtest)
 test rfc5905_s10_best_sample_expires_at_exact_dispersion_limit_across_the_era ... ok
 test rfc5905_s10_dispersion_weights_follow_delay_rank_and_jitter_uses_the_best_sample ... ok
@@ -31,7 +31,7 @@ test rfc_filter_matrix::rfc5905_a5_2_eviction_never_restores_a_shorter_but_older
 test rfc_filter_matrix::rfc5905_s10_all_5040_delay_orderings_before_a_new_best ... ok
 test rfc_filter_matrix::rfc5905_s10_seeded_multi_peer_stream_matches_independent_windows ... ok
 test rfc_filter_matrix::rfc5905_s10_subsecond_age_at_the_dispersion_boundary ... ok
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out;
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out;
 Running tests/csum.rs (libtest)
 test rfc1071_s2_byte_order_swaps_the_result_after_odd_tail_padding ... ok
 test rfc1071_s2_partial_sums_compose_at_every_split_position ... ok
@@ -39,7 +39,7 @@ test rfc1071_section3_example ... ok
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out;
 Running tests/ipv4_native32.rs (libtest)
 test rfc1071_ipv4_checksum_includes_every_option_word_under_stalls ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out;
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out;
 Running tests/ntp_client.rs (libtest)
 test rfc5905_a5_1_1_client_orders_reference_time_across_the_era ... ok
 test rfc5905_a5_1_1_client_rejects_reference_time_later_than_transmit ... ok
@@ -111,7 +111,7 @@ test rfc8633_s5_4_rate_reaches_the_local_cap_once_per_poll_across_era_rollover .
 test rfc9109_s4_reenabled_association_accepts_only_its_new_local_port ... ok
 test rfc9748_s4_2_private_kiss_codes_preserve_normal_retry_and_recovery ... ok
 test rfc9769_s2_upstream_second_request_uses_previous_exchange_timestamps ... ok
-test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 97 filtered out;
+test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out;
 Running tests/ntp_server.rs (libtest)
 test rfc5905_s6_server_avoids_unknown_local_time_under_backpressure ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out;
@@ -172,7 +172,7 @@ test rfc_selection::rfc5905_s11_2_2_equal_cluster_scores_drop_the_lowest_slot_ev
 test rfc_selection::rfc5905_s11_2_3_cancelling_offsets_preserve_jitter_and_truncate_toward_zero ... ok
 test rfc_selection::rfc5905_s11_2_3_unequal_distances_and_nonzero_jitter_at_signed_extremes ... ok
 test rfc_selection::rfc5905_s11_2_3_variance_above_u64_keeps_all_high_bits ... ok
-test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out;
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out;
 Running tests/servo.rs (libtest)
 test rfc5905_s11_2_3_backward_step_restarts_t4_ordering_only_in_the_new_epoch ... ok
 test rfc5905_s11_2_3_only_strictly_newer_t4_can_drive_the_clock_across_peers ... ok
@@ -192,8 +192,11 @@ test rfc_discipline::rfc5905_s11_3_frequency_gain_changes_only_after_the_fourth_
 test rfc_discipline::rfc5905_s11_3_holdover_boundaries_preserve_learned_frequency_across_an_era ... ok
 test rfc_discipline::rfc5905_s11_3_holdover_preserves_only_frequency_and_resumes_with_capped_gain ... ok
 test rfc_discipline::rfc5905_s11_3_watch_restarts_at_an_accepted_correction_after_a_spike ... ok
+test rfc_discipline::tagged_panic_both_recovery_limits_are_inclusive ... ok
+test rfc_discipline::tagged_panic_recovery_across_holdover_and_ignored_observations ... ok
 test rfc_discipline::tagged_panic_requires_two_clean_corrections_in_one_generation ... ok
-test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out;
+test rfc_discipline::tagged_watch_and_active_slew_across_panic ... ok
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out;
 Running tests/sync_state.rs (libtest)
 test rfc5905_s11_2_3_back_to_back_updates_keep_each_peers_metrics_together ... ok
 test rfc5905_s11_2_3_dispersion_sums_before_rounding_and_never_wraps ... ok
@@ -288,6 +291,8 @@ test rfc7821_a_ipv6_timestamp_compensation_preserves_encoded_zero_udp_checksum .
 test rfc7821_a_server_echoes_a_compensated_t1_and_ignores_invalid_checksums ... ok
 test rfc7821_s3_2_4_upstream_accepts_a_compensated_timestamp_update ... ok
 test rfc7821_s3_4_checksum_complement_cannot_complete_an_authenticated_poll ... ok
+test rfc7821_s3_4_mixed_server_checks_each_signed_field_type ... ok
+test rfc7821_s3_4_upstream_checks_each_signed_field_type ... ok
 test rfc7822_s3_gigabit_server_recovers_after_each_malformed_unsigned_tail ... ok
 test rfc7822_s3_mii_upstream_rejects_malformed_tails_without_consuming_the_poll ... ok
 test rfc7822_s3_mixed_server_validates_signed_extensions_before_rate_limiting ... ok
@@ -330,4 +335,4 @@ test rfc9769_s2_upstream_interleaved_cmac_covers_the_timestamps_and_extensions .
 test rfc9769_s5_basic_client_copying_server_transmit_time_stays_in_basic_mode ... ok
 test rfc9769_s5_basic_upstream_client_ignores_interleaved_responses ... ok
 test rfc9769_s6_identical_authenticated_replay_gets_basic_then_xleave_resumes ... ok
-test result: ok. 86 passed; 0 failed; 0 ignored; 0 measured; 63 filtered out;
+test result: ok. 88 passed; 0 failed; 0 ignored; 0 measured; 68 filtered out;

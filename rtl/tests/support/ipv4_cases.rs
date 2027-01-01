@@ -322,6 +322,19 @@ fn run_rx_split(
     take_meta: impl Fn(usize, usize) -> bool,
     take_payload: impl Fn(usize, usize) -> bool,
 ) -> RxOut {
+    run_rx_subnet(frames, LOCAL_IP, 0xffff_ff00, gap, take_meta, take_payload)
+}
+
+fn run_rx_subnet(
+    frames: &[RxFr],
+    local: u32,
+    netmask: u32,
+    gap: usize,
+    take_meta: impl Fn(usize, usize) -> bool,
+    take_payload: impl Fn(usize, usize) -> bool,
+) -> RxOut {
+    let (mask_o, mask) = signal::<U<32>, DefaultClock>();
+    mask_o.set(U::from(netmask));
     let (ip_o, ip) = signal::<U<32>, DefaultClock>();
     let (m_t, m) = chan::<EthMeta, DefaultClock>();
     let (p_t, p) = chan::<FrameByte, DefaultClock>();
@@ -329,9 +342,9 @@ fn run_rx_split(
     let (i_t, i) = chan::<FrameByte, DefaultClock>();
     let (um_t, um) = chan::<IpMeta, DefaultClock>();
     let (u_t, u) = chan::<FrameByte, DefaultClock>();
-    ip_o.set(U::<32>::from(LOCAL_IP));
+    ip_o.set(U::<32>::from(local));
     let mut dut = Ipv4Rx::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(dut, (m, p, ip), (im_t, i_t, um_t, u_t)));
+    let mut sim = Running::new(crate::cosim::replay_run!(dut, (m, p, ip, mask), (im_t, i_t, um_t, u_t)));
     let mut out = RxOut::default();
     let (mut fi, mut bi) = (0usize, 0usize);
     let mut meta_sent = false;
@@ -540,7 +553,7 @@ fn rx_table() {
     ));
     let mut p = Pkt::new(1, 12);
     p.ttl = 0;
-    cases.push(("ttl 0", p.frame(), None));
+    cases.push(("ttl 0", p.frame(), Some((0, p.data.clone()))));
     p.ttl = 1;
     cases.push(("ttl 1", p.frame(), Some((0, p.data.clone()))));
     let mut p = Pkt::new(1, 12);
@@ -568,6 +581,7 @@ fn rx_table() {
             ("src loopback low", 0x7F00_0000),
             ("src loopback high", 0x7FFF_FFFE),
             ("src our own address", LOCAL_IP),
+            ("src local directed broadcast", 0xC000_02FF),
             ("src class E", 0xF000_0001),
             ("src class E low", 0xF000_0000),
             ("src class E high", 0xFFFF_FFFE),
@@ -642,8 +656,65 @@ fn rx_table() {
                 assert_eq!(m.3 as usize, d.len(), "{name}: meta len");
                 assert_eq!(m.1, LOCAL_IP);
                 assert_eq!(m.4, f.src_mac);
-                let _ = m.0;
+                assert_eq!(m.5, f.bytes[8], "{name}: original TTL");
+                assert_eq!(m.0.to_be_bytes(), f.bytes[12..16], "{name}: source");
             }
+        }
+    }
+}
+
+// Compare explicit address pairs, independent of the RTL computation. Each
+// offered datagram is followed by a valid one on the same stalled channel.
+#[test]
+fn rx_local_delivery_uses_configured_prefix_and_preserves_low_ttl() {
+    for (prefix, local, source, admit) in [
+        (23, [192, 0, 2, 1], [192, 0, 2, 255], true),
+        (23, [192, 0, 2, 1], [192, 0, 3, 255], false),
+        (24, [192, 0, 2, 1], [192, 0, 2, 255], false),
+        (24, [192, 0, 2, 1], [192, 0, 3, 255], true),
+        (25, [192, 0, 2, 1], [192, 0, 2, 127], false),
+        (25, [192, 0, 2, 129], [192, 0, 2, 127], true),
+        (30, [192, 0, 2, 5], [192, 0, 2, 7], false),
+        (31, [192, 0, 2, 6], [192, 0, 2, 7], true),
+        (32, [192, 0, 2, 6], [192, 0, 2, 7], true),
+    ] {
+        let local = u32::from_be_bytes(local);
+        let source = u32::from_be_bytes(source);
+        let mut frames = vec![];
+        let mut times = [vec![], vec![]];
+        let mut want = [vec![], vec![]];
+        let mut meta = [vec![], vec![]];
+        for (c, proto) in [1, 17].into_iter().enumerate() {
+            for ttl in [0, 1, 64, 255] {
+                for (src, bad, deliver) in [
+                    (source, false, admit),
+                    (PEER_IP, true, false),
+                    (PEER_IP, false, true),
+                ] {
+                    let mut p = Pkt::new(proto, 13);
+                    p.dst = local;
+                    p.src = src;
+                    p.ttl = ttl;
+                    p.bad_csum = bad;
+                    p.data[0] = frames.len() as u8;
+                    if deliver {
+                        times[c].push(0x0123_4567_0000_0000 | frames.len() as u64);
+                        want[c].push(p.data.clone());
+                        meta[c].push((src, local, proto, 13, PEER_MAC, ttl));
+                    }
+                    frames.push(p.frame());
+                }
+            }
+        }
+        let out = run_rx_subnet(
+            &frames, local, u32::MAX << (32 - prefix), 0,
+            |t, c| (t + c) % 17 == 0,
+            |t, c| (t + c) % 9 < 5,
+        );
+        assert_eq!(out.meta, meta, "/{prefix}");
+        assert_eq!(out.timestamps, times, "/{prefix}");
+        for (c, payloads) in want.into_iter().enumerate() {
+            assert_eq!(clean(&out, c), payloads, "/{prefix}");
         }
     }
 }
@@ -719,7 +790,7 @@ fn rx_truncated_and_err() {
     assert!(o.bytes[1][25].last.to_bool() && o.bytes[1][25].err.to_bool());
     // err on a dropped frame: nothing.
     let mut p = Pkt::new(1, 8);
-    p.ttl = 0;
+    p.src = 0xC000_02FF;
     let mut f = p.frame();
     f.err = true;
     let o = run_rx(&[f], 0, |_, _| true);

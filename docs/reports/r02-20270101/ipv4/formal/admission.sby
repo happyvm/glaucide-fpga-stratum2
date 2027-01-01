@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+depth 22
+bmc: aigsmt z3
+
+[engines]
+bmc: abc bmc3
+cover: smtbmc z3
+
+[script]
+read -formal ipv4_rx.v admission.sv
+hierarchy -top admission
+# Keep native checks. Only the harness owns coverage for this fixed-length input.
+chformal -cover -remove ipv4_rx*
+prep -top admission -flatten
+
+[files]
+ipv4_rx.v
+admission.sv

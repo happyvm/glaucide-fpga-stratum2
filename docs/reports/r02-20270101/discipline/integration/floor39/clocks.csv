@@ -1,0 +1,6 @@
+clock,setup_ns,hold_ns,endpoints
+clkout0_sys,0.717,0.024,11163
+clkout2_net,1.007,0.010,87475
+clkout1_25,15.947,0.035,30634
+eth_rx_clk,6.299,0.093,740
+eth_tx_clk,20.645,0.134,579

@@ -1,0 +1,3 @@
+case,sign,stratum_before,first_withdrawal_ns,last_withdrawal_ns,lead_ns,command_ns,stratum_at_command,shifted_counts,command_q32,feedback_ns,stratum_at_feedback,residual_q32,republish_ns,after_feedback_ns,fresh_counts,disp16_at_republish,stratum_end,peak_abs_trim
+StaggeredDelays,1,2,16100030200,16100030200,639900004480,656000034680,16,11/11/10/10,4294967296,656000035000,16,0,2464000034800,1807999999800,28/28/29/28,329,2,0
+StaggeredDelays,-1,2,16100030200,16100030200,639900004480,656000034680,16,11/11/10/10,-4294967296,656000035000,16,0,2464000034800,1807999999800,28/28/29/28,329,2,0

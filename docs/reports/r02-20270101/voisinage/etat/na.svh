@@ -26,13 +26,7 @@ always @(posedge clk_net) begin
     assert (option_seen && !option_bad);
   end
   if (f_valid) begin
-    if ($past(rst_net || learn_valid)) assert (!waiting);
-    else if ($past(rs_go)) begin
-      assert (waiting && timeout == 0 && resolving == $past(target));
-    end else if ($past(waiting)) begin
-      assert (waiting == ($past(timeout) != 67108863));
-      assert (timeout == $past(timeout) + 1 && resolving == $past(resolving));
-    end else assert (!waiting);
+    // @WAIT@
     if ($past(!rst_net && take && ndp && pos == 4))
       assert ({na_router,na_s} == $past(payload_data[37:36]));
   end

@@ -1,0 +1,84 @@
+--- a/rtl/src/clock_filter.rs
++++ b/rtl/src/clock_filter.rs
+@@ -430,0 +431 @@
++    pub latest_ok: Reg<Bit>,
+@@ -793,0 +795,2 @@
++                    witness_valid: valid & self.latest_ok.get(),
++                    witness_second: tnow.slice::<32, 32>(),
+@@ -1262,0 +1266,6 @@
++                // Each usable slot is ranked once. At rank zero the new
++                // reply is the minimum itself. Otherwise reuse the jitter
++                // distance to that minimum. Misses have no slot at age 0.
++                take ? latest_ok: Bit::Zero,
++                s_pick & Bit::from(bj == 0u8) ? latest_ok: pick0 | Bit::from(dd <= 34_359_738u64),
++                s_fin & !evaluate ? latest_ok: Bit::Zero,
+--- a/rtl/src/ntp_types.rs
++++ b/rtl/src/ntp_types.rs
+@@ -161,0 +162,3 @@
++    /// Latest usable reply agrees with the published minimum-delay sample.
++    pub witness_valid: Bit,
++    pub witness_second: U<32>,
+@@ -188,0 +192,2 @@
++    /// At least one survivor corroborated the step in this or the preceding second.
++    pub step_refresh: Bit,
+--- a/rtl/src/selection.rs
++++ b/rtl/src/selection.rs
+@@ -303,0 +304 @@
++    pub evidence: Mem<U<33>, 4, DefaultClock>,
+@@ -466,0 +468 @@
++    pub recent_member: Reg<Bit>,
+@@ -860,2 +862,4 @@
+-            // For a step require agreement within 8 ms, T4 age below 64 s,
+-            // LI=0 and jitter at most 16 ms. Renewal uses the 512 s window.
++            // The published minimum can be up to eight polls old. Each
++            // survivor must also have a corroborating latest reply in
++            // [now_s - 64, now_s]. Two such windows 66 s apart are disjoint.
++            // Retain the veto on spread, leap votes and jitter.
+@@ -865 +869,3 @@
+-            let agrees = near & Bit::from(step_age < 274_877_906_944u64)
++            let proof = self.evidence.read(meta_peer);
++            let proof_age = now_r.slice::<32, 32>() - proof.slice::<0, 32>();
++            let agrees = near & proof.bit(32) & Bit::from(proof_age <= 64u8)
+@@ -962,0 +969 @@
++                    step_refresh: ok & step_quorum & self.recent_member.get(),
+@@ -1181,0 +1189 @@
++                take ? evidence.at(pk): ps.witness_valid.zext::<1>().concat::<32, 33>(ps.witness_second),
+@@ -1326,0 +1335 @@
++                    recent_member: Bit::Zero,
+@@ -1330,0 +1340 @@
++                    recent_member: self.recent_member.get() | Bit::from(proof_age <= 1u8),
+--- a/rtl/src/servo.rs
++++ b/rtl/src/servo.rs
+@@ -96 +96,3 @@
+-//! agreeing quorum. Publication then requires a new generation and
++//! agreeing quorum. In a large spike, new corroborating replies can
++//! establish that quorum even while the filtered minimum stays unchanged.
++//! Publication then requires a new generation and
+@@ -457,0 +460 @@
++    pub m_evidence: Reg<Bit>,
+@@ -661 +664 @@
+-            let renewed = tagged & ev & !invalidate & h.renewal_quorum
++            let majority = tagged & !invalidate & h.renewal_quorum
+@@ -663 +666,7 @@
+-            let candidate_step = renewed & h.step_quorum & !nset & big & !huge & !alarm
++            let renewed = ev & majority;
++            // In a large spike we may have fresh corroboration while the
++            // minimum-delay T4 stays put. Count only for the service step.
++            // Never feed that T4 to the PI loop or use it for revalidation.
++            let evidence = pop & eligible & h.valid & h.step_refresh
++                & Bit::from(st == SPIK) & !self.small_spike.get();
++            let candidate_step = (ev | evidence) & majority & h.step_quorum & !nset & big & !huge & !alarm
+@@ -670 +679 @@
+-                | !h.renewal_quorum | Bit::from(h.leap != 0u8))) | (ev & !candidate_step);
++                | !h.renewal_quorum | Bit::from(h.leap != 0u8))) | ((ev | evidence) & !candidate_step);
+@@ -907 +916 @@
+-                & m_ev & m_big & !m_huge & Bit::from(m_st == SPIK) & self.step_wait.get()),
++                & (m_ev | self.m_evidence.get()) & m_big & !m_huge & Bit::from(m_st == SPIK) & self.step_wait.get()),
+@@ -942 +951 @@
+-                "idle without a valid event (none, or valid = 0): nothing changes (holdover)"
++                "idle without an event or confirmed service step holds the correction"
+@@ -1017,0 +1027 @@
++                m_evidence: evidence,
+@@ -1117 +1127 @@
+-                m_quiet: is_idle & !r_ev & !invalidate,
++                m_quiet: is_idle & !r_ev & !confirmed & !invalidate,

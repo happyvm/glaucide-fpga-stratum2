@@ -217,6 +217,8 @@ fn ipv6_echo_preserves_an_odd_final_word() {
     let (lt, _lr) = chan();
     let (beat, _beat) = signal::<U<39>, DefaultClock>();
     let (dst, _dst) = signal::<U<128>, DefaultClock>();
+    let (result, _result) = signal();
+    let (flight, _flight) = signal();
     let mut dut = Icmpv6Word32::default();
     let mut sim = Running::new(cosim::replay_run!(
         dut,
@@ -227,9 +229,11 @@ fn ipv6_echo_preserves_an_odd_final_word() {
             tie(U::from(0u8)),
             tie(Bit::Zero),
             tie(U::from(LOCAL_MAC)),
-            rr
+            rr,
+            tie(Bit::Zero), tie(Bit::Zero), tie(U::<8>::from(0u8)),
+            tie(Bit::Zero), tie(U::<128>::from(0u8)), tie(U::<48>::from(0u8))
         ),
-        (ht, ot, lt, beat, dst)
+        (ht, ot, lt, beat, dst, result, flight, signal::<U<2>, DefaultClock>().0, signal::<U<3>, DefaultClock>().0)
     ));
     mt.send(Ip6Meta {
         rx_epoch: U::from(0u8),
@@ -266,6 +270,176 @@ fn ipv6_echo_preserves_an_odd_final_word() {
     assert_eq!(output, expected);
 }
 
+fn check_ns_timeouts(queued: bool, stall_last: bool) {
+    use ntp_fpga::arp::{ArpTiming, Sim};
+    use ntp_fpga::icmpv6_32::Icmpv6Word32With;
+
+    const LOCAL: u128 = 0xfe80_0000_0000_0000_0000_0000_0000_0001;
+    const FIRST: u128 = 0xfe80_0000_0000_0000_1122_3344_5566_7788;
+    const OTHER: u128 = 0xfe80_0000_0000_0000_9988_7766_5544_3322;
+    let (_mt, mr) = chan();
+    let (_pt, pr) = chan();
+    let (rt, rr) = chan();
+    let (ht, hr) = chan();
+    let (ot, or) = chan::<FrameWord32, DefaultClock>();
+    let (lt, lr) = chan();
+    let (beat, _beat) = signal();
+    let (dst, _dst) = signal();
+    let (result, outcome) = signal();
+    let (flight, held) = signal();
+    let (sfd_o, sfd) = signal();
+    let mut launch = Bit::Zero;
+    let mut dut = Icmpv6Word32With::<Sim>::default();
+    let (attempts, waiting, in_flight, timeout, word) =
+        (dut.attempts, dut.waiting, dut.in_flight, dut.timeout, dut.output_word);
+    let mut sim = Running::new(cosim::replay_run!(
+        dut,
+        (
+            mr,
+            pr,
+            tie(U::from(LOCAL)),
+            tie(U::from(0u8)),
+            tie(Bit::Zero),
+            tie(U::from(LOCAL_MAC)),
+            rr,
+            sfd, tie(Bit::Zero), tie(U::<8>::from(0u8)),
+            tie(Bit::Zero), tie(U::<128>::from(0u8)), tie(U::<48>::from(0u8))
+        ),
+        (ht, ot, lt, beat, dst, result, flight, signal::<U<2>, DefaultClock>().0, signal::<U<3>, DefaultClock>().0)
+    ));
+    let drain = |bytes: &mut Vec<u8>| {
+        if let Some(w) = or.recv() {
+            assert_eq!(w.keep.raw(), 15);
+            assert!(!w.err.to_bool());
+            append(bytes, w);
+            assert_eq!(w.last.to_bool(), bytes.len() == 32);
+        }
+    };
+    rt.send(U::from(FIRST));
+    let targets = [FIRST, if queued { OTHER } else { FIRST }];
+    for (round, target) in targets.into_iter().enumerate() {
+        let group = 0xff02_0000_0000_0000_0000_0001_ff00_0000 | (target & 0xff_ffff);
+        for n in 1..=3u128 {
+            let mut headers = 0;
+            let mut bytes = vec![];
+            let mut hold = if stall_last && round == 0 && n == 3 {
+                2 * Sim::ND_TIMEOUT
+            } else {
+                0
+            };
+            for _ in 0..hold + 40 {
+                if let Some(h) = hr.recv() {
+                    headers += 1;
+                    assert_eq!((h.src_ip.raw(), h.dst_ip.raw()), (LOCAL, group));
+                    assert_eq!((h.next.raw(), h.hop.raw(), h.len.raw()), (58, 255, 32));
+                }
+                // Leave words 6 and 7 in the two-entry output channel.
+                // Word 8 must remain at the producer for the entire stall.
+                if hold > 0 && bytes.len() == 20 {
+                    if word.get().raw() == 7 {
+                        assert_eq!(attempts.get().raw(), n - 1);
+                        assert!(!waiting.get().to_bool());
+                        hold -= 1;
+                    }
+                } else {
+                    drain(&mut bytes);
+                }
+                sim.cycle();
+                assert!(lr.peek().is_none());
+                assert_eq!(outcome.get().raw(), 0);
+                if waiting.get().to_bool() {
+                    break;
+                }
+                assert_eq!(attempts.get().raw(), n - 1);
+            }
+            assert_eq!(hold, 0);
+            assert_eq!(headers, 1);
+            if queued && round == 0 && n == 1 {
+                assert!(rt.ready().to_bool());
+                rt.send(U::from(OTHER));
+            }
+            // Even after the last word is drained, TX may be stopped for
+            // longer than a full interval. No retry or failure is due yet.
+            let delay = if queued { 2 * Sim::ND_TIMEOUT } else { 4 };
+            for _ in 0..delay {
+                assert!(waiting.get().to_bool() && in_flight.get().to_bool());
+                assert_eq!(attempts.get().raw(), n - 1);
+                assert_eq!(timeout.get().raw(), 0);
+                assert_eq!(outcome.get().raw(), 0);
+                assert!(hr.recv().is_none() && lr.peek().is_none());
+                drain(&mut bytes);
+                sim.cycle();
+                assert!(held.get().to_bool());
+            }
+            assert_eq!(bytes.len(), 32);
+            launch = !launch;
+            sfd_o.set(launch);
+            for _ in 0..8 {
+                if !in_flight.get().to_bool() {
+                    break;
+                }
+                assert_eq!(attempts.get().raw(), n - 1);
+                assert_eq!(timeout.get().raw(), 0);
+                sim.cycle();
+            }
+            assert!(!in_flight.get().to_bool());
+            // The producer must now count exactly one full interval,
+            // including the final response window after the third SFD.
+            for elapsed in 0..Sim::ND_TIMEOUT {
+                assert!(waiting.get().to_bool());
+                assert_eq!(attempts.get().raw(), n);
+                assert_eq!(timeout.get().raw(), u128::from(elapsed));
+                assert_eq!(outcome.get().raw(), 0);
+                assert!(hr.recv().is_none() && lr.peek().is_none());
+                assert!(or.peek().is_none());
+                sim.cycle();
+                assert!(!held.get().to_bool());
+            }
+            assert_eq!(&bytes[..2], &[135, 0]);
+            assert_eq!(&bytes[8..24], &target.to_be_bytes());
+            assert_eq!(&bytes[24..26], &[1, 1]);
+            assert_eq!(&bytes[26..], &LOCAL_MAC.to_be_bytes()[2..]);
+            let mut pseudo = LOCAL.to_be_bytes().to_vec();
+            pseudo.extend_from_slice(&group.to_be_bytes());
+            pseudo.extend_from_slice(&[0, 0, 0, 32, 0, 0, 0, 58]);
+            pseudo.extend_from_slice(&bytes);
+            assert_eq!(checksum(&pseudo), 0);
+            assert!(!waiting.get().to_bool());
+            assert_eq!(outcome.get().raw(), if n == 3 { 2 } else { 0 });
+        }
+        assert_eq!(attempts.get().raw(), 0);
+        if queued && round == 0 {
+            continue;
+        }
+        // A terminal result is one pulse. No fourth request can follow
+        // without an explicit new command, even for the same target.
+        for _ in 0..2 * Sim::ND_TIMEOUT {
+            sim.cycle();
+            assert_eq!(outcome.get().raw(), 0);
+            assert!(hr.peek().is_none() && or.peek().is_none() && lr.peek().is_none());
+        }
+        if round == 0 {
+            assert!(rt.ready().to_bool());
+            rt.send(U::from(FIRST));
+        }
+    }
+}
+
+#[test]
+fn nd_three_solicitations_wait_for_final_timeout_and_rearm_on_command() {
+    check_ns_timeouts(false, false);
+}
+
+#[test]
+fn nd_queued_target_waits_for_the_first_resolution_to_finish() {
+    check_ns_timeouts(true, false);
+}
+
+#[test]
+fn nd_blocked_last_word_does_not_start_the_final_timeout() {
+    check_ns_timeouts(false, true);
+}
+
 #[test]
 fn ntp_application_receives_checked_udp_errors_with_the_original_tuple() {
     use ntp_fpga::ntp_icmp::NtpIcmp;
@@ -287,6 +461,8 @@ fn ntp_application_receives_checked_udp_errors_with_the_original_tuple() {
     let (tap4, beat4) = signal();
     let (tap6, beat6) = signal();
     let (dst4, local4) = signal();
+    let (result, _result) = signal();
+    let (flight, _flight) = signal();
     let (dst6, local6) = signal();
     let mut ic4 = IcmpEcho32::default();
     let mut ic6 = Icmpv6Word32::default();
@@ -325,9 +501,11 @@ fn ntp_application_receives_checked_udp_errors_with_the_original_tuple() {
                     tie(U::from(0u8)),
                     tie(Bit::Zero),
                     tie(U::from(LOCAL_MAC)),
-                    nr
+                    nr,
+                    tie(Bit::Zero), tie(Bit::Zero), tie(U::<8>::from(0u8)),
+                    tie(Bit::Zero), tie(U::<128>::from(0u8)), tie(U::<48>::from(0u8))
                 ),
-                (h6, o6, l6, tap6, dst6)
+                (h6, o6, l6, tap6, dst6, result, flight, signal::<U<2>, DefaultClock>().0, signal::<U<3>, DefaultClock>().0)
             ),
         ),
         join2(app4.run((beat4, local4), ()), app6.run((beat6, local6), ())),
@@ -442,3 +620,5 @@ fn ntp_application_receives_checked_udp_errors_with_the_original_tuple() {
         }
     }
 }
+
+include!("support/dad.rs");

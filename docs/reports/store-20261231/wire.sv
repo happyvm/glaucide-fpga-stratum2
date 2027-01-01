@@ -16,7 +16,7 @@ module wire_service;
         end
     end
     wire [47:0] local_mac=48'h020000aabbcc;
-    wire compare=0, eth_tx_tie3=0, reserve=0, st_tx_ready=1;
+    wire compare=0, bench_real_time=0, reserve=0, st_tx_ready=1;
     reg [95:0] fast_time=0;
     wire [139:0] st_tx_data;
     wire [15:0] body_len;

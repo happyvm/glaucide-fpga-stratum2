@@ -1,0 +1,3 @@
+check,slack_ns,clock_group,source,destination,data_ns,levels,logic_ns,routing_ns,clock_skew_ns
+Setup,0.717,clkout0_sys,u_top/core/clock/acc_reg[45]/C,u_top/core/tx_path/store/expire_reg/D,9.106,18,3.950,5.156,-0.134
+Hold,0.010,clkout2_net,u_top/core/ipv6_tx/ha_reg[24]/C,u_top/core/ipv6_tx/ha_reg[56]/D,0.443,1,0.209,0.234,0.262

@@ -1,0 +1,14 @@
+compact PASS
+assertions 12
+compact_bad rejected
+IPv4 48 WAIT
+IPv6 48 WAIT
+IPv4 76 IDLE
+IPv6 76 IDLE
+sfd PASS
+assertions 12
+sfd_bad rejected
+IPv4 48 WAIT
+IPv6 48 WAIT
+IPv4 76 IDLE
+IPv6 76 IDLE

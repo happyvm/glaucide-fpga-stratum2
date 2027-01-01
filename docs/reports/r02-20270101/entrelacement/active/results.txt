@@ -1,0 +1,128 @@
+[ticks]
+ticks PASS
+activity PASS
+overcount rejected
+advance rejected
+[path]
+compact 172 predicates PASS base and induction
+premature rejected by induction
+past rejected by induction
+late rejected by induction
+sfd 172 predicates PASS base and induction
+[queues]
+4 PASS
+4 36 assertions
+4_cover PASS
+4_bad rejected
+6 PASS
+6 40 assertions
+6_cover PASS
+6_bad rejected
+[tail]
+tail PASS
+cover PASS
+bad rejected
+[group]
+compact PASS
+sfd PASS
+prove PASS
+cover PASS
+pause rejected
+early rejected
+step rejected
+retry rejected
+alias rejected
+[formal]
+arty_top_core_arb4 prove PASS
+arty_top_core_arb4 cover PASS
+arty_top_core_arb4 forget rejected
+arty_top_core_arb4 reuse rejected
+arty_top_core_arb4 fresh rejected
+arty_top_core_arb6 prove PASS
+arty_top_core_arb6 cover PASS
+arty_top_core_arb6 forget rejected
+arty_top_core_arb6 reuse rejected
+arty_top_core_arb6 fresh rejected
+arty_top_core_tx_arb prove PASS
+arty_top_core_tx_arb cover PASS
+arty_top_core_tx_arb forget rejected
+arty_top_core_tx_arb reuse rejected
+arty_top_core_tx_arb fresh rejected
+uarb4 cf7a252803cbfd3b04f7e24a2cdf9b230bc0fb70e3b70852da0718db823e80b0 assert=26 cover=11 assume=0
+uarb6 8b8d7517a7fdb1b5356fc78fd2ba7ac54b69b6a6db1fe062ff7a23ad578d6839 assert=26 cover=11 assume=0
+prove PASS 45
+cover PASS 18
+guided cover PASS cycle 357 (SBY step 358)
+[joins]
+joined prove PASS 94 assertions
+empty4 PASS
+empty 4 PASS
+empty6 PASS
+empty 6 PASS
+[idle]
+gaps PASS
+gaps assertions 53
+gaps_cover PASS
+gaps_bad rejected
+chan PASS
+chan assertions 1
+chan_cover PASS
+chan_bad rejected
+fcs PASS
+fcs assertions 3
+fcs_cover PASS
+cross PASS
+cross assertions 24
+cross_cover PASS
+busy PASS
+busy assertions 49
+busy_cover PASS
+busy_bad rejected
+[passage]
+fcs PASS
+fcs 4 assertions
+fcs_cover PASS
+fcs_bad rejected
+eth PASS
+eth 19 assertions
+eth_cover PASS
+eth_bad rejected
+4 PASS
+4 30 assertions
+4_cover PASS
+4_bad rejected
+6 PASS
+6 34 assertions
+6_cover PASS
+6_bad rejected
+[source]
+arp PASS
+arp assertions 4
+arp_cover PASS
+arp_bad rejected
+v4 PASS
+v4 assertions 22
+v4_cover PASS
+v4_bad rejected
+v6 PASS
+v6 assertions 26
+v6_cover PASS
+v6_bad rejected
+ethernet PASS
+ethernet assertions 54
+ethernet_cover PASS
+ethernet_bad rejected
+compact SAT base and induction PASS (111 predicates)
+sfd SAT base and induction PASS (111 predicates)
+[space]
+rtl 7798a03c450f548989100759ca3ee6c42fb69c4682c807d2d64bbfebd6186741
+rtl 66eec582296ce2f0c0ccfab40dd98131a656507732cc35be5b7299a0e13f5c9f
+matched modules excluding SFD observation 16
+bridge PASS
+paths PASS
+early rejected
+space PASS
+short rejected
+bridge induction PASS, assertions 17
+space induction PASS, assertions 60
+bridge covers 6/6, negative controls 2/2

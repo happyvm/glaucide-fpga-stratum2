@@ -29,7 +29,7 @@
 //! | `corrected_at` | `Out<U<64>>` | Local 32.32 time of the last accepted correction, including the offset on a step |
 //!
 //! In a tagged profile `trim` and `synced` also use the current time tag
-//! and the registered leap channel. After an acquisition step, synchronization
+//! and the registered leap channel. After either kind of step, synchronization
 //! requires a correction in the new generation. The step pulse stays registered.
 //!
 //! # Units and constants
@@ -66,7 +66,12 @@
 //! `poll_log2`, `big = a > STEPT_Q`, `huge = a > PANICT_Q`,
 //! `spk = a > max(3·jitter, SPKMIN_Q)` (the gate; `jitter ≥ 2^31` never
 //! gates). An eligible empty selection keeps the current correction but
-//! clears progress toward PANIC recovery. For a valid event, by internal state:
+//! clears progress toward PANIC recovery. In NSET, if the board supplies
+//! an acquisition floor, the proposed date `now + θ` must lie in the
+//! half-open interval from that floor to half an NTP era later. For a
+//! slew, `now` must already be in the interval too. Discarding a date
+//! consumes neither the first correction nor the accepted T4.
+//! For a valid event, by internal state:
 //!
 //! | state | condition | action | next state |
 //! |---|---|---|---|
@@ -78,6 +83,7 @@
 //! | SYNC | `!big & !spk` | process, `KI_SYNC` | SYNC |
 //! | FREQ | `!big` | process, `KI_FREQ`; `fc` = `spk` ? 0 : min(`fc`+1, 4) | SYNC if `fc` reaches 4, else FREQ |
 //! | SPIK (2) / PANIC (5) | `huge` | ignore | PANIC |
+//! | SPIK | confirmed service step (see below) | **step** and require requalification | SPIK |
 //! | SPIK / PANIC | `big & (el ≥ STEPOUT_S \| slw)` | process, **no integral**; `slw` = 1 | SPIK |
 //! | SPIK / PANIC | `big` otherwise | ignore | SPIK |
 //! | SPIK / PANIC | `!big` | process, `KI_SYNC`; `slw` = 0 | SYNC |
@@ -86,12 +92,16 @@
 //! frequency here, the state is never entered (`state` is never 1 and never
 //! above 5; it changes only in a cycle P).
 //!
-//! **Step** (only from NSET, so at most once after reset, and at most once
+//! **Step** (acquisition or confirmed service step, at most once
 //! per event): `stp = θ << 32` (θ sign-extended into the 32.64 accumulator
 //! format, i.e. `{θ, 32'b0}`), `se` = 1 for the single cycle P+1; `tl =
 //! ((now + θ) mod 2^64) >> 16` (the time after the step),
 //! `pl = pn`, `tr = freq`, `muv` = 0. `freq` is untouched (it is 0 in NSET).
-//! A step is never commanded in any other state: after start-up, an offset
+//! The tagged four-source profile allows a step in SPIK on a second disjoint,
+//! agreeing quorum. In a large spike, new corroborating replies can
+//! establish that quorum even while the filtered minimum stays unchanged.
+//! Publication then requires a new generation and
+//! an in-range majority. Without confirmation, an offset
 //! above STEPT is first ignored (SPIK), then slewed at ≤ 500 ppm after
 //! STEPOUT; above PANICT it is never followed (PANIC is reported through
 //! `state` and `synced` = 0). RFC 5905 §11.2.3 recommends termination
@@ -155,8 +165,10 @@
 //!
 //! # Outputs between events (slew expiry)
 //!
-//! Every cycle: `sx <= (el ≥ 2^(16+pl))` and `x8 <= (el ≥ 2^(19+pl))`
-//! (current `time`, registers `tl`, `pl`). `trim = sx ? freq : tr`;
+//! Each cycle `sx` tests `el ≥ 2^(16+pl)`. The lock deadline `x8` tests
+//! the full modular 32.32 age against eight polls. When already locked,
+//! a correction committed on the expiry edge renews lock without a gap.
+//! `trim = sx ? freq : tr`.
 //! A rejected small spike retains synchronization during holdover. Large
 //! offsets and panic still invalidate synchronization immediately. So the slew of an update
 //! lasts one poll interval 2^pl s of local time (the trim falls back to
@@ -200,9 +212,9 @@
 //!
 //! # Deviations from RFC 5905 `local_clock()` (design choices)
 //!
-//! * One step at most, at start-up (NSET); never after (RFC: step after
-//!   STEPOUT in SPIK/FREQ). PANICT is never followed after start-up (RFC:
-//!   exit); it is reported (state PANIC, `synced` = 0).
+//! * After start-up only the tagged four-source profile may step, on two
+//!   agreeing observations 66..=192 selection seconds apart. A PANIC
+//!   offset is reported (state PANIC, `synced` = 0) and never applied.
 //! * No FLL and no initial frequency measurement (RFC FREQ state waits
 //!   STEPOUT and divides): FREQ here is a PI with a larger integral gain for
 //!   4 consecutive non-spike updates; a fixed, fast loop (time constant of
@@ -220,6 +232,8 @@
 use super::clock::MAXTRIM as MAXTRIM_U128;
 use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Unit};
 use super::ntp_types::Selected;
+use crate::config::ConfigSet;
+use std::marker::PhantomData;
 use txhdl::types::{Bit, U};
 use txhdl::{check, cover, lower, with, Trace};
 
@@ -436,13 +450,43 @@ fn in_trim(x: U<32>) -> Bit {
     )
 }
 
+/// Static configuration of the cold-start guard. The standalone servo has
+/// no date constraint. ClientSync elaborates it with the board profile.
+pub trait StartFloor: Default {
+    fn seconds() -> Option<u32>;
+}
+impl StartFloor for () {
+    fn seconds() -> Option<u32> {
+        None
+    }
+}
+impl<C: ConfigSet> StartFloor for PhantomData<C> {
+    fn seconds() -> Option<u32> {
+        C::acquisition_floor()
+    }
+}
+
+fn encoded_floor<F: StartFloor>() -> u128 {
+    // Keep an explicit enable bit: NTP second zero is a valid image date.
+    F::seconds().map_or(0, |secs| (1u128 << 32) | u128::from(secs))
+}
+
 #[derive(Default, Trace)]
-pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
+pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true, F: StartFloor = ()> {
+    _profile: PhantomData<F>,
     pub observed_epoch: Reg<U<16>>,
     pub need_correction: Reg<Bit>,
     /// Keep publication inhibited while steering out of PANIC.
     pub panic_hold: Reg<Bit>,
     pub panic_first: Reg<Bit>,
+    // A second quorum of independent measurements can command a step
+    // only during a sustained loss of lock. Re-qualify before publication.
+    pub armed_step: Reg<Bit>,
+    pub witness_second: Reg<U<32>>,
+    pub witness_offset: Reg<U<64>>,
+    pub requalify: Reg<Bit>,
+    pub m_confirmed: Reg<Bit>,
+    pub m_evidence: Reg<Bit>,
     /// Candidate in FIN2, previous frequency for one cycle after FIN2.
     pub staged_freq: Reg<U<32>>,
     pub just_finished: Reg<Bit>,
@@ -519,11 +563,11 @@ pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
 pub type Servo = ServoOf<false, false>;
 
 #[lower]
-impl<const TAGGED: bool, const DEDUP: bool>
+impl<const TAGGED: bool, const DEDUP: bool, F: StartFloor>
     Unit<
         (Rx<Selected>, In<U<8>>, In<U<96>>, Rx<U<16>>),
         (Out<U<32>>, Out<U<96>>, Out<Bit>, Out<U<3>>, Out<Bit>, Out<U<64>>),
-    > for ServoOf<TAGGED, DEDUP>
+    > for ServoOf<TAGGED, DEDUP, F>
 {
     async fn run(
         &mut self,
@@ -558,6 +602,9 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let now = time.get().slice::<32, 64>();
             let now_s = now.slice::<16, 48>();
             let el = now_s - tl;
+            // Keep the low-bit borrow across rollover. Truncating both dates
+            // separately could withdraw lock up to 15.26 us before eight polls.
+            let holdover_age = (now - last_correction).slice::<16, 48>();
 
             // ------------------------------------------------ IDLE: decision
             let is_idle = Bit::from(ph == IDLE);
@@ -587,9 +634,21 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let eligible = !Bit::from(TAGGED)
                 | (!epoch.bit(15) & !pending_leap & Bit::from(h.epoch == epoch)
                     & (!self.step_wait.get() | step_arrived));
-            let fresh = eligible & (!Bit::from(DEDUP) | !stale);
-            let ev = pop & h.valid & fresh;
             let th = h.offset;
+            let step_time = now + th;
+            // Compare the corrected 32.32 date, including the fractional
+            // carry, with the whole-second image date. Signed modular age
+            // admits the 2036 wrap and excludes the ambiguous half era.
+            let nset = Bit::from(st == NSET);
+            let floor = U::<33>::new(encoded_floor::<F>());
+            let target_age = step_time.slice::<32, 32>() - floor.slice::<0, 32>();
+            // A small correction changes the rate only. Do not publish the
+            // unstepped clock while it is still just below the floor.
+            let live_age = now.slice::<32, 32>() - floor.slice::<0, 32>();
+            let big = above_step(th);
+            let too_early = nset & floor.bit(32) & (target_age.bit(31) | (!big & live_age.bit(31)));
+            let fresh = eligible & (!Bit::from(DEDUP) | !stale) & !too_early;
+            let ev = pop & h.valid & fresh;
             let sg = th.bit(63);
             let th_lo = th.slice::<0, 32>();
             let th_hi = th.slice::<32, 32>();
@@ -602,7 +661,6 @@ impl<const TAGGED: bool, const DEDUP: bool>
             // |signed(th)| > K is the open unsigned interval (K, -K).
             // Constant comparisons avoid a 64-bit negation before the event
             // decision; in particular this handles i64::MIN without overflow.
-            let big = above_step(th);
             let huge = above_panic(th);
             let jt = h.jitter;
             let jbig = Bit::from(jt >= 2_147_483_648u64);
@@ -627,25 +685,55 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let mq = shr_poll(el, pn);
             let el_so = Bit::from(el >= STEPOUT_S) & (!tagged | !el.bit(47));
 
-            let nset = Bit::from(st == NSET);
             let s_freq = Bit::from(st == FREQ);
             let s_sync = Bit::from(st == SYNC);
             let fs = s_freq | s_sync;
             let sp = !nset & !fs;
-            let do_step = ev & nset & big;
+            let alarm = self.panic_hold.get();
+            let armed = self.armed_step.get();
+            let requalify = self.requalify.get();
+            let seconds = now.slice::<32, 32>();
+            let age = seconds - h.step_second;
+            let witness = self.witness_second.get();
+            let elapsed = h.step_second - witness;
+            let difference = th - self.witness_offset.get();
+            // Agreement within 8 ms in 32.32, including either sign.
+            let agrees = Bit::from(difference <= 34_359_738u64)
+                | Bit::from(difference >= -U::<64>::from(34_359_738u64));
+            let majority = tagged & !invalidate & h.renewal_quorum
+                & Bit::from(age <= 1u8) & Bit::from(h.leap == 0u8);
+            let renewed = ev & majority;
+            // In a large spike we may have fresh corroboration while the
+            // minimum-delay T4 stays put. Count only for the service step.
+            // Never feed that T4 to the PI loop or use it for revalidation.
+            let evidence = pop & eligible & h.valid & h.step_refresh
+                & Bit::from(st == SPIK) & !self.small_spike.get();
+            let candidate_step = (ev | evidence) & majority & h.step_quorum & !nset & big & !huge & !alarm
+                & !hold & !requalify & Bit::from(epoch < 32767u16);
+            let paired = armed & agrees & Bit::from(elapsed <= 192u32);
+            let confirmed = candidate_step & paired & Bit::from(elapsed >= 66u8)
+                & Bit::from(st == SPIK) & !self.small_spike.get();
+            let do_step = (ev & nset & big) | confirmed;
+            let cancel = invalidate | (pop & eligible & (!h.valid | !h.step_quorum
+                | !h.renewal_quorum | Bit::from(h.leap != 0u8))) | ((ev | evidence) & !candidate_step);
+            // After a backward step, also wait beyond the previous second.
+            let since_step = seconds - witness;
+            let on_target = Bit::from(th <= SPKMIN_Q)
+                | Bit::from(th >= -U::<64>::from(SPKMIN_Q));
             let p_nset = ev & nset & !big;
             let p_sync = ev & s_sync & !big & !spk;
             let p_freq = ev & s_freq & !big;
-            let p_spkbig = ev & sp & big & !huge & (el_so | (slw & !hold));
+            let p_spkbig = ev & sp & big & !huge & !confirmed & (el_so | (slw & !hold));
             let p_spksmall = ev & sp & !big;
             let proc = p_nset | p_sync | p_freq | p_spkbig | p_spksmall;
             // Count only accepted, quiet updates. A duplicate T4 is not an
             // update, and cannot release an alarm. Preserve the PI dynamics.
-            let alarm = self.panic_hold.get();
             let first = self.panic_first.get();
             let panic_start = tagged & ev & !nset & huge;
             let restart = invalidate | (pop & eligible & !h.valid) | (ev & (big | spk));
             let clean = alarm & proc & !big & !spk & !invalidate;
+            let release = requalify & renewed & proc & on_target & (!alarm | (first & clean))
+                & !since_step.bit(31) & Bit::from(since_step != 0u8);
             let ki_freq = p_nset | p_freq;
             let ien = muv & !hold & !p_spkbig;
             let fc_inc = mux(
@@ -678,7 +766,6 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 ),
             );
             let step_word = th.concat::<32, 96>(U::<32>::from(0u32));
-            let step_time = now + th;
 
             // ------------------------------------------------ MUL1 / MUL2
             let add = mux(mb.bit(0), ma, U::<80>::from(0u32));
@@ -768,7 +855,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let se = self.se.get();
             let stp = self.stp.get();
             let o_trim = mux(hold | self.sx.get(), learned, tr);
-            let o_synced = (fs | self.small_spike.get()) & !self.x8.get() & !hold & !alarm;
+            let o_synced = (fs | self.small_spike.get()) & !self.x8.get() & !hold & !alarm & !requalify;
             let wrote_freq = mux(tagged, Bit::from(m_ph == FIN2), Bit::from(m_ph == FIN));
             let cyc = m_cyc.zext::<8>();
             let cnt8 = cnt.zext::<8>();
@@ -848,10 +935,10 @@ impl<const TAGGED: bool, const DEDUP: bool>
                     | (Bit::from(st == SPIK) & self.small_spike.get()),
                 "synced only in FREQ, SYNC or small-spike holdover"
             );
-            // Step: only from NSET on an offset above STEPT, one cycle, at most once.
+            // One acquisition step, or a separately authorized service step.
             check!(
-                !(se ^ (m_ev & Bit::from(m_st == NSET) & m_big)),
-                "step_en exactly in the cycle after a valid event in NSET with |offset| > STEPT"
+                !(se ^ ((m_ev & Bit::from(m_st == NSET) & m_big) | self.m_confirmed.get())),
+                "registered pulse after acquisition or confirmation"
             );
             check!(
                 !se | (Bit::from(stp.slice::<32, 64>() == self.m_th.get())
@@ -862,7 +949,12 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 se | Bit::from(stp == self.m_stp.get()),
                 "the step word changes only with step_en"
             );
-            check!(!(se & m_done), "at most one step after reset");
+            check!(!(se & m_done) | self.m_confirmed.get(), "no second acquisition step");
+            check!(!self.m_confirmed.get() | (requalify & !o_synced & !alarm
+                & (m_ev | self.m_evidence.get()) & m_big & !m_huge & Bit::from(m_st == SPIK) & self.step_wait.get()),
+                "service step requires a bounded observation and starts an interlock");
+            check!(!requalify | (!o_synced & !armed), "revalidation prevents reuse");
+            check!(!confirmed | (!proc & !o_synced & !alarm), "mutually exclusive corrections");
             check!(
                 !(se | m_done) | !nset,
                 "after a step the state is never NSET again"
@@ -894,7 +986,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                         & Bit::from(stp == self.m_stp.get())
                         & !se
                         & is_idle),
-                "idle without a valid event (none, or valid = 0): nothing changes (holdover)"
+                "idle without an event or confirmed service step holds the correction"
             );
             check!(
                 !(busy & Bit::from(m_ph == IDLE)) | (m_ev & Bit::from(ph == LOAD)),
@@ -969,6 +1061,17 @@ impl<const TAGGED: bool, const DEDUP: bool>
 
             with!(self <= {
                 observed_epoch: epoch,
+                m_confirmed: confirmed,
+                m_evidence: evidence,
+                cancel ? armed_step: Bit::Zero,
+                candidate_step & !paired ? {
+                    armed_step: Bit::One, witness_second: h.step_second, witness_offset: th,
+                },
+                confirmed ? {
+                    armed_step: Bit::Zero, requalify: Bit::One,
+                    witness_second: seconds, slw: Bit::Zero,
+                },
+                release ? requalify: Bit::Zero,
                 panic_hold: panic_start | (alarm & !(first & clean)),
                 panic_first: alarm & !restart & (first ^ clean),
                 just_finished: tagged & commit,
@@ -988,7 +1091,10 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 mag_hi: mag_hi,
                 mag_carry: mag_carry,
                 sx: past_poll(el, pl),
-                x8: past_8polls(el, pl),
+                // proc writes update_time on this edge. Do not expire the
+                // previous reference over its replacement. Once unlocked,
+                // preserve the normal acquisition and recovery pipeline.
+                x8: past_8polls(holdover_age, pl) & !(proc & o_synced),
                 ev ? st: st_n,
                 ev ? small_spike: s_sync & spk,
                 p_freq ? fc: fc_n,
@@ -1056,7 +1162,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                 m_th: th,
                 m_big: r_big,
                 m_huge: r_huge,
-                m_quiet: is_idle & !r_ev & !invalidate,
+                m_quiet: is_idle & !r_ev & !confirmed & !invalidate,
                 m_st: st,
                 m_ph: ph,
                 // A notification can coincide with a new selection.

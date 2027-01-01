@@ -27,6 +27,9 @@ pub trait ArpTiming: Default {
     /// Cycles a resolution waits for its reply before being abandoned
     /// (at least 2, at most 2^31).
     const TIMEOUT: u64;
+    /// Delay from the confirmed IPv6 solicitation SFD. Accelerated test profiles
+    /// use their short ARP delay unless they explicitly set another value.
+    const ND_TIMEOUT: u64 = Self::TIMEOUT;
     /// Cycles between age increments. Independent of the NTP clock.
     const AGE_CYCLES: u64 = 1_000_000_000_000 / super::CLOCK_PERIOD_PS;
 }
@@ -36,6 +39,8 @@ pub trait ArpTiming: Default {
 pub struct Board;
 impl ArpTiming for Board {
     const TIMEOUT: u64 = ARP_TIMEOUT_CYCLES;
+    // Keep 1.34217728 s for both 50 MHz split and 100 MHz native operation.
+    const ND_TIMEOUT: u64 = if super::CLOCK_PERIOD_PS == 20000 { 1 << 26 } else { 1 << 27 };
 }
 
 /// The testbench: a timeout of a few hundred cycles.

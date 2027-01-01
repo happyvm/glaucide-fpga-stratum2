@@ -39,6 +39,30 @@ def tail_stats(log, t_from):
 
 
 class FixedPoint(unittest.TestCase):
+    def test_acquisition_floor_allows_wrap_and_excludes_half_era(self):
+        now = 123 * Q32 + Q32 // 4
+        for seconds in (4_007_750_400, 0):
+            floor = seconds * Q32
+            servo = S.Servo(acquisition_floor=seconds)
+            for local, correction in [(floor - 1, 1), (floor, -1), (floor, 0)]:
+                out = servo.update(True, correction, 0, local, 4)
+                self.assertEqual(out["state"], S.FREQ if not correction else S.NSET)
+                self.assertFalse(out["step_en"])
+            for age in (-1, 0, 1, (1 << 63) - 1, 1 << 63):
+                servo = S.Servo(acquisition_floor=seconds)
+                target = S.u64(floor + age)
+                out = servo.update(True, target - now, 0, now, 4, t4=now)
+                if 0 <= age < 1 << 63:
+                    self.assertTrue(out["step_en"])
+                    self.assertEqual(out["corrected_at"], target)
+                else:
+                    self.assertEqual(out["state"], S.NSET)
+                    self.assertFalse(out["synced"] or out["step_en"])
+                    self.assertIsNone(servo.last_t4)
+                    retry = servo.update(True, floor - now, 0, now, 4, t4=now)
+                    self.assertTrue(retry["step_en"])
+                    self.assertEqual(retry["corrected_at"], floor)
+
     def test_backward_step_restarts_ordering_and_rejects_late_samples(self):
         sv = S.Servo()
         start = 10 * Q32
@@ -92,6 +116,16 @@ class FixedPoint(unittest.TestCase):
         sv = S.Servo()
         o2 = sv.update(True, q(-0.010), q(1e-4), T0, 6)
         self.assertEqual(o2["trim"], -o["trim"])
+
+    def test_holdover_uses_sub_tick_borrow_across_era(self):
+        for poll in range(4, 11):
+            sv = S.Servo()
+            start = S.u64(-Q32 + 14517)
+            sv.update(True, 0, 0, start, poll)
+            limit = S.u64(start + (8 * Q32 << poll))
+            self.assertTrue(sv.outputs(limit - 1)[1])
+            self.assertFalse(sv.outputs(limit)[1])
+            self.assertTrue(sv.update(True, 0, 0, limit, poll)["synced"])
 
     def test_slew_expires_after_one_poll(self):
         sv = S.Servo()

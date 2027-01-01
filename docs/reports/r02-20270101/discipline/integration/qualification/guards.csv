@@ -1,0 +1,9 @@
+case,acquisition,sign,drift_ppm,withdrawal_ns,armed_ns,command_ns,feedback_ns,recovery_ns,after_feedback_ns,step_q32,feedback_error_us,recovery_error_us,first_trim_ns,misses_before,misses_after,samples,discarded,fresh,late_losses,fourth_veto_observed,late_intervals_ns,groups,selection_gap_s,min_gap_q32,release_offset_us,updates_ns
+Fixed,true,1,0,356140600,448758144960,576256145080,576256145400,832257173240,256001027840,4294967296,0,0,,0,0,197,0,4/4/4/3,0,false,,123/123,127,273799870325,0,832257173080
+Fixed,true,-1,0,356140600,448758144960,576256145080,576256145400,832257173240,256001027840,-4294967296,0,0,,0,0,197,0,4/4/4/3,0,false,,123/123,127,273799870325,0,832257173080
+OneShifted,true,1,0,,,,,,,,,,,0,0,283,0,,0,false,,,,,,
+OneShifted,true,-1,0,,,,,,,,,,,0,0,283,0,,0,false,,,,,,
+TwoShifted,true,1,0,128355137600,,,,,,,,,,0,0,283,0,,0,false,,,,,,
+TwoShifted,true,-1,0,128355137600,,,,,,,,,,0,0,283,0,,0,false,,,,,,
+FourthLi,true,1,0,356140600,896758150560,,,2752005154640,,,,,896256147320,0,0,283,0,,0,true,,012,,,,
+FourthLi,true,-1,0,356140600,896758150560,,,2688005154640,,,,,896256147320,0,0,283,0,,0,true,,012,,,,

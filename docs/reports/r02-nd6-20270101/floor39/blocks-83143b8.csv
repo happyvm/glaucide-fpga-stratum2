@@ -1,0 +1,5 @@
+block,lut,logic,lutram,srl,ff,ramb36,ramb18,dsp
+board,33362,31407,1947,8,42858,51,6,5
+client,2761,2541,220,0,1714,0,0,0
+icmp6,1332,1332,0,0,451,0,0,0
+tx_path_store,699,481,218,0,997,1,0,0

@@ -11,7 +11,11 @@ module clock_filter_tb;
     reg [7:0] reach, stratum;
     reg [31:0] ref_id, root_delay, root_disp;
     reg [452:0] expected;
-    wire [452:0] actual;
+    wire [485:0] actual;
+    reg [63:0] latest_offset, latest_t4;
+    wire [64:0] gap = {latest_offset[63],latest_offset} - {offset[63],offset};
+    wire [64:0] distance = gap[64] ? -gap : gap;
+    integer witnesses = 0;
     wire sample_ready, miss_ready, actual_valid;
     arty_top_core_sync_engine_filter dut (
         .clk_sync(clk), .rst_sync(rst), .rst(rst),
@@ -37,6 +41,8 @@ module clock_filter_tb;
                     if (fields != 10) $fatal(1, "bad sample %0d", events);
                     sample = {16'h4005, input_peer, offset, delay_q32, disp, t4, stratum, leap,
                               ref_id, root_delay, root_disp};
+                    latest_offset = offset;
+                    latest_t4 = t4;
                     sample_valid = 1;
                     fields = $sscanf(line, "sample %*d %*s %*s %*s %*s %*d %*d %*s %*s %*s -> %d %d 0x%h 0x%h 0x%h 0x%h %d %d %d 0x%h 0x%h 0x%h 0x%h",
                                      peer, valid, offset, delay_q32, disp, jitter, reach, stratum, leap,
@@ -62,14 +68,23 @@ module clock_filter_tb;
                     cycles = cycles + 1;
                     if (cycles > 640) $fatal(1, "timeout %0d", events);
                 end while (actual_valid !== 1);
-                if (actual !== expected)
+                if (actual[452:0] !== expected)
                     $fatal(1, "event %0d got %h want %h", events, actual, expected);
+                if (actual[485] === 1'bx)
+                    $fatal(1, "unknown witness at event %0d", events);
+                if (actual[485]) begin
+                    if (kind != "sample" || !valid || actual[484:453] !== latest_t4[63:32]
+                            || distance > 34359738)
+                        $fatal(1, "invalid corroboration at event %0d", events);
+                    witnesses = witnesses + 1;
+                end
                 if (cycles > longest) longest = cycles;
                 @(negedge clk);
                 ready = 0; events = events + 1;
             end
         end
         $fclose(fd);
+        if (witnesses == 0 || witnesses == events) $fatal(1, "missing witness contrast");
         if (events < 1100) $fatal(1, "incomplete filter vectors");
         $display("PASS filter: %0d events, longest wait after ready %0d cycles", events, longest);
         $finish;

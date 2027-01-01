@@ -159,6 +159,9 @@ pub struct Sample {
 /// The filtered state of one peer, after the clock filter (RFC 5905 §10).
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct PeerStat {
+    /// Latest usable reply agrees with the published minimum-delay sample.
+    pub witness_valid: Bit,
+    pub witness_second: U<32>,
     pub epoch: U<16>,
     pub peer: U<2>,
     /// At least one sample is in the filter and the peer is usable
@@ -186,6 +189,12 @@ pub struct PeerStat {
 /// with the combined offset the servo must remove.
 #[derive(TransactionDerive, ValueDerive, Clone, Copy, Default, Debug)]
 pub struct Selected {
+    /// At least one survivor corroborated the step in this or the preceding second.
+    pub step_refresh: Bit,
+    /// Fresh, tightly grouped majority on the four-source France profile.
+    pub renewal_quorum: Bit,
+    pub step_quorum: Bit,
+    pub step_second: U<32>,
     pub epoch: U<16>,
     /// A system peer exists (at least one survivor, majority intersection).
     pub valid: Bit,

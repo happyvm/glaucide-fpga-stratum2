@@ -109,10 +109,16 @@ def main(compact, sfd, work):
         .startswith(servo.removesuffix("endmodule"))
     )
     assert "successful proof by k-induction" in (formal / "PASS").read_text()
+    if "input [542:0] sel_data" in servo or "input [543:0] sel_data" in servo:
+        assert "wire confirmed;" in servo and "reg requalify" in servo
+        expected = 51
+    else:
+        assert "input [508:0] sel_data" in servo
+        expected = 48
     assert (formal / "model/design_smt2.smt2").read_text().count(
         "; yosys-smt2-assert "
-    ) == 48
-    print("tagged 48 assertions PASS")
+    ) == expected
+    print(f"tagged {expected} assertions PASS")
     sat = (work / "panic.log").read_text()
     assert sat.splitlines() == [
         "response PASS",

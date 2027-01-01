@@ -185,6 +185,25 @@ fn simulate_generations<C: ConfigSet>(
     snapshots
 }
 
+#[test]
+fn cold_start_holds_stratum_16_until_the_image_date_then_recovers() {
+    use ntp_fpga::config::{BoardFranceOf, ImageDate, ServerCmac};
+    struct Rollover;
+    impl ImageDate for Rollover {
+        fn ntp_seconds() -> u32 {
+            0 // 2036-02-07 06:28:16 UTC
+        }
+    }
+
+    // Four agreeing sources span the rollover at round 9. Before that,
+    // even a zero offset must not allow publication of a pre-image date.
+    let trace = simulate::<ServerCmac<BoardFranceOf<Rollover>>>([(15, 1); 18]);
+    for &(locked, level, _, reference, _) in &trace[..9] {
+        assert_eq!((locked, level, reference), (false, 16, 0));
+    }
+    assert!(trace[9..].iter().all(|s| s.0 && s.1 == 2));
+}
+
 // All four clocks report the same offset. With a full window and
 // equal delays the newest sample ranks first. The remaining seven are
 // successively 16 s older. All offsets are equal, so RMS jitter is zero.

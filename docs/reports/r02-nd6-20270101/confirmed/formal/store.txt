@@ -1,0 +1,9 @@
+store 00f4cc031eb92c537113f6dfd866315f4d3165c240017113162348b62e30e873
+marker 74ae911ccab6218b19ceb8156ab9e28eac401735eef5e776d9981ad0f16c7f73
+marker prove PASS 22 assertions
+mixed b89d6dadb89c52b1531ce460ba26b1755b2388a2c39460bd0a01e02c9f065542
+mixed cover PASS 4 reached, steps 49,53,59,62
+type bmc FAIL expected at step 16
+slot bmc FAIL expected at step 25
+all bmc FAIL expected at step 53
+late bmc FAIL expected at step 59

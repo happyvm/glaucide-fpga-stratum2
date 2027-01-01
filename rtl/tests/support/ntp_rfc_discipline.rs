@@ -310,6 +310,147 @@ fn tagged_panic_requires_two_clean_corrections_in_one_generation() {
     }
 }
 
+// PANIC counts admissible observations. Crossing the holdover deadline
+// independently inhibits the lock output until a correction refreshes it.
+#[test]
+fn tagged_panic_recovery_across_holdover_and_ignored_observations() {
+    const HUGE: i64 = 1000 * Q32 as i64 + 1;
+    for poll in [4, 6, 10] {
+        let period = Q32 << poll;
+        let first = u64::MAX - 2 * period + 1;
+        for gap in [8 * period - (1 << 16), 8 * period, 12 * period] {
+            for interruption in ["silence", "duplicate", "older", "foreign", "empty"] {
+                let mut b = locked(first - 2 * period, poll);
+                let t = first - period;
+                let fault = observe(&mut b, t, t, HUGE, poll);
+                assert_eq!((fault.state, fault.synced), (PANIC, false));
+                let good = observe(&mut b, first, first, 0, poll);
+                assert_eq!((good.state, good.synced), (PANIC, false));
+
+                if interruption != "silence" {
+                    let ignored = Selected {
+                        epoch: U::from(u16::from(interruption == "foreign")),
+                        t4: U::from(match interruption {
+                            "duplicate" => first,
+                            "older" => first - 1,
+                            _ => first + period,
+                        }),
+                        ..sel(interruption != "empty", 0, 0)
+                    };
+                    for o in b.event(ignored, first + period, poll, SETTLE) {
+                        assert_eq!((o.state, o.synced, o.step_en), (PANIC, false, false));
+                    }
+                    assert_eq!(b.corrected_at.get().raw(), u128::from(first));
+                }
+
+                let next = first.wrapping_add(gap);
+                b.set_now(next);
+                for _ in 0..3 {
+                    let o = b.cycle();
+                    assert_eq!((o.state, o.synced, o.step_en), (PANIC, false, false));
+                }
+                let correction = Selected {
+                    t4: U::from(next),
+                    ..sel(true, 0, 0)
+                };
+                let trace = b.event(correction, next, poll, SETTLE);
+                for (i, o) in trace.iter().enumerate() {
+                    let release = interruption != "empty" && i >= 2;
+                    let lock = release && (gap < 8 * period || i >= 3);
+                    assert_eq!(
+                        (o.state, o.synced, o.step_en),
+                        (if release { SYNC } else { PANIC }, lock, false),
+                        "poll={poll}, gap={gap}, {interruption}, cycle={i}"
+                    );
+                }
+                if interruption == "empty" {
+                    let last = next + period;
+                    let o = observe(&mut b, last, last, 0, poll);
+                    assert_eq!((o.state, o.synced), (SYNC, true));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tagged_panic_both_recovery_limits_are_inclusive() {
+    for sign in [-1i64, 1] {
+        for (limit, jitter) in [
+            (4_294_967i64, 0u64),
+            (6_000_000, 2_000_000),
+            (549_755_814, Q32),
+        ] {
+            for excess in [0, 1] {
+                let mut b = locked(0, 4);
+                let huge = sign * (1000 * Q32 as i64 + 1);
+                let fault = observe(&mut b, Q32, Q32, huge, 4);
+                assert_eq!((fault.state, fault.synced), (PANIC, false));
+                for i in 2u64..=5 {
+                    let t = i * Q32;
+                    let offset = if i == 3 { sign * (limit + excess) } else { 0 };
+                    let event = Selected {
+                        t4: U::from(t),
+                        ..sel(true, offset as u64, jitter)
+                    };
+                    let trace = b.event(event, t, 4, SETTLE);
+                    assert!(trace.iter().all(|o| !o.step_en));
+                    let o = trace.last().unwrap();
+                    let expected = i >= if excess == 0 { 3 } else { 5 };
+                    assert_eq!(
+                        (o.state, o.synced),
+                        (if expected { SYNC } else { PANIC }, expected),
+                        "i={i}, limit={limit}, jitter={jitter}, offset={offset}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// A large observation after a long quiet interval first enters SPIK.
+// PANIC interrupts publication without resetting a previously started slew.
+#[test]
+fn tagged_watch_and_active_slew_across_panic() {
+    for sign in [-1i64, 1] {
+        let mut b = locked(0, 4);
+        for (second, offset, state, saturated) in [
+            (901u64, Q32 as i64, SPIK, false),
+            (902, Q32 as i64, SPIK, true),
+            (903, 1000 * Q32 as i64 + 1, PANIC, false),
+            (904, Q32 as i64, PANIC, true),
+        ] {
+            let time = second * Q32;
+            let o = observe(&mut b, time, time, sign * offset, 4);
+            assert_eq!((o.state, o.synced), (state, false));
+            if saturated {
+                assert_eq!(signed32(o.trim), sign * i64::from(MAXTRIM));
+            }
+            let expected = match second {
+                901 => 0,
+                903 => 902,
+                _ => second,
+            };
+            assert_eq!(b.corrected_at.get().raw(), u128::from(expected * Q32));
+        }
+        // Repeated outliers can affect the loop, but never qualify for release.
+        for second in 905..=910 {
+            let t = second * Q32;
+            let o = observe(&mut b, t, t, sign * 8_589_935, 4);
+            assert_eq!((o.state, o.synced), (PANIC, false));
+        }
+        for second in [911, 912] {
+            let t = second * Q32;
+            let o = observe(&mut b, t, t, 0, 4);
+            let restored = second == 912;
+            assert_eq!(
+                (o.state, o.synced),
+                (if restored { SYNC } else { PANIC }, restored)
+            );
+        }
+    }
+}
+
 #[test]
 fn rfc5905_s11_3_watch_restarts_at_an_accepted_correction_after_a_spike() {
     const WATCH: u64 = 900 * Q32;

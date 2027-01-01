@@ -247,7 +247,7 @@ fn run_giga_with_drain<C: ConfigSet, K: TestClock, Observe: FnMut(u64)>(
     {
         let mut sim = Running::new(join2(
             join2(source.run((), (rt, rs_o)), sink.run(tr, (ts_o, un_o))),
-            crate::cosim::replay_run!(core, (rr, rs, ts, un), (tt, mute_out)),
+            crate::cosim::replay_run!(core, (rr, rs, ts, un, txhdl::comp::tie(Bit::One)), (tt, mute_out)),
         ));
         while now() - begin < budget {
             sim.step();
@@ -545,6 +545,36 @@ fn giga_check_reply_ids(requests: &[Vec<u8>], replies: &[TxLog], expected: Vec<u
 fn giga_expect_reply_ids(requests: &[Vec<u8>], frames: Vec<Vec<u8>>, expected: Vec<usize>) {
     let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
     giga_check_reply_ids(requests, &replies, expected);
+}
+
+// Quote the original IPv4 header, including all options and its checksum,
+// then exactly eight payload bytes. Exclude Ethernet padding and FCS.
+fn giga_icmp4_error(request: &[u8], ty: u8, code: u8, pointer: u8) -> Vec<u8> {
+    let ihl = usize::from(request[14] & 15) * 4;
+    let mut msg = vec![ty, code, 0, 0, pointer, 0, 0, 0];
+    msg.extend_from_slice(&request[14..14 + ihl + 8]);
+    let checksum = !fold(sum16(0, &msg));
+    msg[2..4].copy_from_slice(&checksum.to_be_bytes());
+    let mut ip = ip4_hdr(be32(&request[30..34]), be32(&request[26..30]), 1, msg.len());
+    ip.extend_from_slice(&msg);
+    eth(be64(&request[6..12]), be64(&request[..6]), 0x0800, &ip)
+}
+
+fn giga_expect_reply_ids_and_ipv4_error(
+    requests: &[Vec<u8>],
+    frames: Vec<Vec<u8>>,
+    expected: Vec<usize>,
+    first_error: Vec<u8>,
+) {
+    let replies = run_giga::<GigaCfg<false>, DisciplinedClock>(frames);
+    let (ntp, errors): (Vec<_>, Vec<_>) = replies.into_iter()
+        .partition(|(frame, _)| matches!(kind(frame), Kind::Reply(..)));
+    giga_check_reply_ids(requests, &ntp, expected);
+    // Both bursts fit inside one error interval on the split top.
+    assert_eq!(errors.len(), usize::from(ICMP4_ERRORS));
+    if ICMP4_ERRORS {
+        same(&errors[0].0, &first_error, "ICMPv4 error");
+    }
 }
 
 #[test]
@@ -1168,7 +1198,8 @@ fn rfc791_s3_1_only_ipv4_udp_protocol_dispatches_ntp() {
         wire[24..26].copy_from_slice(&checksum.to_be_bytes());
         frames.push(with_fcs(&wire));
     }
-    giga_expect_reply_ids(&requests, frames, vec![usize::from(UDP)]);
+    let error = giga_icmp4_error(&frames[0], 3, 2, 0);
+    giga_expect_reply_ids_and_ipv4_error(&requests, frames, vec![usize::from(UDP)], error);
 }
 
 #[test]
@@ -1424,7 +1455,9 @@ fn rfc1122_s3_2_1_8_ipv4_option_chain_checks_length_padding_and_checksum() {
         }
         expected.push(2 * index + 1);
     }
-    giga_expect_reply_ids(&requests, frames, expected);
+    // Third pair, first datagram. The first option has a zero length.
+    let error = giga_icmp4_error(&frames[4], 12, 0, 21);
+    giga_expect_reply_ids_and_ipv4_error(&requests, frames, expected, error);
 }
 
 #[test]

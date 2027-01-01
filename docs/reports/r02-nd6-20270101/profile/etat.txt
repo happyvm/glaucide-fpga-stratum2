@@ -1,0 +1,18 @@
+compact 7798a03c450f548989100759ca3ee6c42fb69c4682c807d2d64bbfebd6186741
+sfd 66eec582296ce2f0c0ccfab40dd98131a656507732cc35be5b7299a0e13f5c9f
+channel 0546d07c967339adf08429f9a28f62b75181d8a853f0d9fa500a7b20665a67aa
+channel prove PASS 3 assertions
+channel_cover cover PASS 1 reached, steps 2
+codecs afc76221f2c1ecdf3d5b3d1363bc98d5074fb598bd19bb82f24043282d030040
+codecs prove PASS 12 assertions
+codecs_cover cover PASS 4 reached, steps 1,1,1,1
+drop_all bmc FAIL expected at step 1
+merge_groups bmc FAIL expected at step 1
+cache aa72713e3ff9f2f276843cab96f55daafcada254378e5f4a38b43e76bad55c48
+cache prove PASS 63 assertions
+cache_cover cover PASS 5 reached, steps 2,2,2,3,5
+late bmc FAIL expected at step 3
+na 6b7cc2c180cf4c040ebd553bebf37ddfd7016df67c6b9943a9d1e59f29e6d15e
+na prove PASS 22 assertions
+na_cover cover PASS 4 reached, steps 25,25,25,25
+inverted bmc FAIL expected at step 25

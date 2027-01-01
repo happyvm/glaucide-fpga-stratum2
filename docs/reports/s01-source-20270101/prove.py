@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bound Ethernet and IP stalls on the generated transmit datapath."""
 
+import argparse
 import re
 import runpy
 import sys
@@ -35,8 +36,14 @@ def arp(top):
 def lane(top, f):
     text = top.read_text()
     parent = extract(text, core)
+    errors4 = f == "4" and "arty_top_core_unreachable4" in parent
+    if f == "4":
+        # Check both endpoints of every ready/valid/data link, including
+        # the historical direct Echo path when no error producer exists.
+        model["P02"]["credits"]["verify_wiring"](text)
+        assert errors4 == ("module arty_top_core_unreachable4(" in text)
     h = "1" if f == "4" else "2"
-    control = "ie4p" if f == "4" else "ic6p"
+    control = "ic" + f + "p" if errors4 or f == "6" else "ie4p"
     taps = {
         f"uarb{f}": "st pv",
         f"udp{f}_tx": "st:3",
@@ -52,8 +59,26 @@ def lane(top, f):
     ctrl = f"(arb{f}_st && !arb{f}_gr)"
     if f == "4":
         taps["icmp4"] = "reply active"
-        pairs.append(("ie4r", "ie4p", "icmp4_reply", ctrl))
         check = "assert (!icmp4_reply || icmp4_active);"
+        if errors4:
+            taps["unreachable4"] = "sending control_active active tx_st:2"
+            pairs.extend(
+                [
+                    ("ie4r", "ie4p", "icmp4_reply", "unreachable4_control_active"),
+                    (
+                        "ic4r",
+                        "ic4p",
+                        "(unreachable4_control_active || unreachable4_sending)",
+                        ctrl,
+                    ),
+                ]
+            )
+            # A receive completion cannot replace a live error payload.
+            check += """
+        assert (!unreachable4_active || unreachable4_tx_st==0);
+        assert (!(unreachable4_control_active && unreachable4_sending));"""
+        else:
+            pairs.append(("ie4r", "ie4p", "icmp4_reply", ctrl))
     else:
         taps["icmp6"] = "echo sending"
         taps["unreachable6"] = "sending control_active closed tx_st:2"
@@ -77,7 +102,8 @@ def lane(top, f):
     mon = (
         (HERE / "family.svh")
         .read_text()
-        .replace("@D", "0" if f == "4" else "1")
+        # An ICMP packet arbiter adds one channel to the Echo path.
+        .replace("@D", "1" if errors4 or f == "6" else "0")
         .replace("@CHECK@", check)
         .replace("@ECHO", "icmp4_reply" if f == "4" else "icmp6_echo")
     )
@@ -202,19 +228,34 @@ def ntp(top, work):
     print(work.name, "SAT base and induction PASS (111 predicates)")
 
 
-def main(z, f, s):
+def check_failure(folder, model, clause):
+    (line,) = [n for n, s in enumerate(model.splitlines(), 1) if clause in s]
+    log = (folder / "test/FAIL").read_text()
+    assert re.search(rf"failed assertion .*? at store.sv:{line}\.", log)
+
+
+def main(z, f, s, ipv4_only=False, ipv4_plain=None):
     for name, make, depth in [
         ("arp", arp, 4),
         ("v4", lambda p: lane(p, "4"), 5),
         ("v6", lambda p: lane(p, "6"), 5),
         ("ethernet", ethernet, 5),
     ]:
+        if ipv4_only and name != "v4":
+            continue
         rtl = make(z)
         assert rtl == make(f)
+        if name == "v4" and ipv4_plain:
+            assert rtl == make(ipv4_plain)
+            print("v4 compact, SFD and plain models identical")
         run(s / name, rtl, depth=depth, unit="drain")
         smt = (s / name / "test/model/design_smt2.smt2").read_text()
         assert "successful proof by k-induction" in (s / name / "test/PASS").read_text()
-        print(name, "assertions", smt.count("; yosys-smt2-assert "))
+        count = smt.count("; yosys-smt2-assert ")
+        print(name, "assertions", count)
+        arbiter = "module arty_top_core_unreachable4(" in rtl
+        if name == "v4":
+            assert count == (27 if arbiter else 22)
         marker = rtl.rindex("// SPDX-License-Identifier:")
         witness = (
             re.sub(r"^\s*cover \(.*?;", "", rtl[:marker], flags=re.MULTILINE)
@@ -238,17 +279,30 @@ def main(z, f, s):
             "v6": ("!waiting_control || rx_wait[1]", "!waiting_control"),
             "arp": ("!selected || p0_rx_valid", "!selected || !p0_rx_valid"),
         }
-        run(
-            s / (name + "_bad"),
-            once(witness, *bad[name]),
-            "bmc",
-            10,
-            True,
-            unit="drain",
-        )
+        mutant = once(witness, *bad[name])
+        run(s / (name + "_bad"), mutant, "bmc", 10, True, unit="drain")
+        if name == "v4":
+            check_failure(s / "v4_bad", mutant, "assert (header_work);")
+            if arbiter:
+                # The previous one-cycle explanation must now fail.
+                old = "assert (!waiting_control || rx_wait[0]);"
+                mutant = once(witness, "assert (!waiting_control || rx_wait[1]);", old)
+                run(s / "v4_delay", mutant, "bmc", 14, True, unit="drain")
+                check_failure(s / "v4_delay", mutant, old)
+    if ipv4_only:
+        return
     for name, top in [("compact", z), ("sfd", f)]:
         ntp(top, s / name)
 
 
 if __name__ == "__main__":
-    main(*map(Path, sys.argv[1:]))
+    if not __debug__:
+        sys.exit("Enable assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compact", type=Path)
+    parser.add_argument("sfd", type=Path)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--ipv4-only", action="store_true")
+    parser.add_argument("--ipv4-plain", type=Path, help="also compare the plain IPv4 model")
+    args = parser.parse_args()
+    main(args.compact, args.sfd, args.work, args.ipv4_only, args.ipv4_plain)

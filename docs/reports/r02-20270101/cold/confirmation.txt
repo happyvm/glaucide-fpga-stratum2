@@ -1,0 +1,8 @@
+filter PASS
+assertions 19
+selection PASS
+assertions 2
+windows PASS
+assertions 1
+unchanged PASS
+blocked rejected

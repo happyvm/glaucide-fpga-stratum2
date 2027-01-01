@@ -26,6 +26,7 @@ def spans(raw):
 
 def assemble(sources):
     rows = defaultdict(list)
+    review = defaultdict(list)
     refs = defaultdict(list)
     pins = (R01 / "sources.sha256").read_text().splitlines()
     texts = {}
@@ -47,6 +48,17 @@ def assemble(sources):
                 and not Path(path).is_absolute()
             ), (name, i)
             ref = f"{name}-{i}"
+            if status in ("écart", "limité"):
+                # Mixed clauses appear once at the strongest level.
+                terms = set(level.upper().split())
+                if terms & {"MUST", "REQUIRED"}:
+                    group = "Obligation ou interdiction"
+                elif terms & {"SHOULD", "RECOMMENDED"}:
+                    group = "Recommandation"
+                else:
+                    assert level == "DESCRIPTION", ref
+                    group = "Description"
+                review[group, status, name].append(f"[{i}]({name}.psv#L{i})")
             for lf in set(spans(lines)):
                 assert lf <= texts[num].count(b"\n") + 1, (name, i)
                 refs[(num, lf)].append(ref)
@@ -78,12 +90,21 @@ def assemble(sources):
             counts["repères"] += 1
             if matches:
                 counts["liés"] += 1
+    links = sum(
+        1
+        for rules in (R01 / "rules").glob("*.psv")
+        for line in rules.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    )
+    assert links > 0
     stats = Counter(row[2] for group in rows.values() for row in group)
     summary = ", ".join(f"{stats[x]} « {x} »" for x in VERDICTS)
     md = [
         "# R02 · Registre de qualification du 1er janvier 2027",
         "",
-        f"**{sum(stats.values())} fiches sur {len(texts)} RFC** en complément des [291 correspondances R01](../rfc-20261230/matrix.md). Décompte par verdict sur le périmètre indiqué dans chaque fiche, {summary}.",
+        f"**{sum(stats.values())} fiches sur {len(texts)} RFC** en complément des [{links} correspondances R01](../rfc-20261230/matrix.md). Décompte par verdict sur le périmètre indiqué dans chaque fiche, {summary}.",
+        "",
+        "La [relecture finale](finale/README.md) distingue les corrections nécessaires et les décisions de profil. Voir les avis [IPv4 et UDP](finale/ipv4.md), [IPv6 et voisinage](finale/ipv6.md) et [NTP](finale/ntp.md).",
         "",
         "Le verdict « établi » vise la condition et le banc cités. « Limité » précise une hypothèse ou une restriction de portée. « Écart » identifie une différence avec le texte. « Ouvert » demande un résultat supplémentaire. P2 suit les reports explicites R04 à R06. « Hors rôle » inclut aussi les conditions absentes. Une fiche peut regrouper des clauses indissociables ou isoler un cas particulier. Les obligations d’exploitation et celles de l’hôte IP complet ne deviennent pas toutes des critères du service NTP v1.",
         "",
@@ -91,6 +112,24 @@ def assemble(sources):
         "",
         " · ".join(f"[{num}](#rfc-{num})" for num in sorted(rows)),
     ]
+    md.extend(
+        [
+            "",
+            "## Fiches à rapprocher du profil v1",
+            "",
+            "Les numéros renvoient à la ligne du fichier de chaque domaine. La catégorie reprend la force annotée la plus élevée de la fiche. Une restriction peut concerner un autre rôle ou une configuration absente. La [relecture](relecture.md) doit aussi examiner les formulations sans mot clé et vérifier les preuves des fiches établies.",
+            "",
+            "| Force | Verdict | Nombre | IPv4 | IPv6 | NTP |",
+            "|---|---|---:|---|---|---|",
+        ]
+    )
+    for group in ("Obligation ou interdiction", "Recommandation", "Description"):
+        for verdict in ("écart", "limité"):
+            cells = [review[group, verdict, name] for name in ("ipv4", "ipv6", "ntp")]
+            count = sum(map(len, cells))
+            links = " | ".join(" ".join(cell) or "—" for cell in cells)
+            md.append(f"| {group} | {verdict} | {count} | {links} |")
+    assert sum(map(len, review.values())) == stats["écart"] + stats["limité"]
     for num in sorted(rows):
         md.extend(
             [

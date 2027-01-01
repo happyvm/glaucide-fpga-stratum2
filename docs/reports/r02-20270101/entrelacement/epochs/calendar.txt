@@ -1,0 +1,23 @@
+both profiles wiring PASS
+status PASS
+assertions 1
+status_cover PASS
+status_bad rejected
+command PASS PDR 3 assertions
+command_cover PASS
+network PASS PDR 3 assertions
+network_cover PASS
+sync PASS PDR 3 assertions
+sync_cover PASS
+state PASS
+assertions 8
+state_cover PASS
+state_bad rejected
+clock PASS
+assertions 4
+clock_cover PASS
+clock_bad rejected
+server_sfd PASS
+assertions 3
+server PASS
+assertions 3

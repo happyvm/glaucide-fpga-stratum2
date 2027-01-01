@@ -40,7 +40,12 @@ SPECS = {
         None,
         ("sync ? s_in : 8'b00010000", "sync ? s_in : 8'b00000010"),
     ),
-    "recovery": ("sync_engine_servo", 3, (3, 72), ("panic_first & clean", "clean")),
+    "recovery": (
+        "sync_engine_servo",
+        3,
+        (3, 72),
+        ("~(panic_first & clean)", "~(clean)"),
+    ),
     "transport": (
         "drain",
         55,

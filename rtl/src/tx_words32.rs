@@ -125,6 +125,14 @@ pub struct TxWords32G<
     /// NTP server reply (excluding RATE). T2 and slot may both be zero.
     #[distributed]
     pub replies: Mem<U<1>, 64, S>,
+    // One extra bit per committed frame. Keep the NS marker separate
+    // from the NTP timestamp and from the stale-reply mute policy.
+    pub nd_header: Reg<Bit, S>,
+    pub nd_short: Reg<Bit, S>,
+    pub nd_type: Reg<Bit, S>,
+    #[distributed]
+    pub solicitations: Mem<U<1>, 64, S>,
+    pub nd_toggle: Reg<Bit, S>,
     /// Observe the TX clock even when no frames are being sent.
     #[async_reg]
     pub phase1: Reg<U<2>, S>,
@@ -255,6 +263,11 @@ impl<
             cookie_rd: Reg::default(),
             cookie_head: Reg::default(),
             replies: Mem::default(),
+            nd_header: Reg::default(),
+            nd_short: Reg::default(),
+            nd_type: Reg::default(),
+            solicitations: Mem::default(),
+            nd_toggle: Reg::default(),
             phase1: Reg::default(),
             phase2: Reg::default(),
             phase3: Reg::default(),
@@ -325,13 +338,13 @@ impl<
     >
     Unit<
         (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (Tx<TxCompletion, S>, Tx<FrameWord32, C>, Out<Bit, C>),
+        (Tx<TxCompletion, S>, Tx<FrameWord32, C>, Out<Bit, C>, Out<Bit, S>),
     > for TxWords32G<A, D, P, S, C, TAGGED, LAUNCH_SFD>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, C>, In<Bit, C>),
-        (stamps, tx_frames, mute): (Tx<TxCompletion, S>, Tx<FrameWord32, C>, Out<Bit, C>),
+        (stamps, tx_frames, mute, nd_sfd): (Tx<TxCompletion, S>, Tx<FrameWord32, C>, Out<Bit, C>, Out<Bit, S>),
     ) {
         join2(
             // ---------------- clk_sys ----------------
@@ -440,6 +453,15 @@ impl<
 
                     // Timestamp events.
                     let sfd_e = self.sf2.get() ^ self.sf3.get();
+                    // The cookie head is held through SFD until retirement.
+                    // A fixed-layout NS is 14 + 40 + 32 + 4 bytes including FCS.
+                    // A DAD solicitation has no link-layer option. Match both
+                    // the IPv6 payload length and the actual final word.
+                    let nd_last = mux(self.nd_short.get(), U::<5>::from(20u8), U::<5>::from(22u8));
+                    let nd_frame = self.nd_type.get() & Bit::from(pos == nd_last) & Bit::from(b.keep == 12u8);
+                    let nd_head = self.solicitations.read(cookie_rd.slice::<0, 6>()).bit(0);
+                    let nd_start = tagged & sfd_e & nd_head & Bit::from(cookie_wr != cookie_rd);
+                    nd_sfd.set(self.nd_toggle.get());
                     let ok_e = self.ok2.get() ^ self.ok3.get();
                     let bad_e = self.bd2.get() ^ self.bd3.get();
                     // At 100/25 MHz a transition normally arrives every four
@@ -605,6 +627,7 @@ impl<
                             bd3: self.bd2.get(),
                         },
                         sfd_e ? cap: now,
+                        nd_start ? nd_toggle: !self.nd_toggle.get(),
                         watch ? {
                             phase1: self.phase.get(),
                             phase2: self.phase1.get(),
@@ -643,6 +666,15 @@ impl<
                             ip4: Bit::from(b.data.slice::<16,16>() == 0x0800u16),
                             ip6: Bit::from(b.data.slice::<16,16>() == 0x86ddu16),
                         },
+                        // IPv6, 24-byte DAD or 32-byte NS, ICMPv6, hop limit 255, code 0.
+                        tagged & wr & Bit::from(pos == 4u8) ? {
+                            nd_header: ip6 & (Bit::from(lo == 32u8) | Bit::from(lo == 24u8)),
+                            nd_short: Bit::from(lo == 24u8),
+                        },
+                        tagged & wr & Bit::from(pos == 5u8) ? nd_header:
+                            self.nd_header.get() & Bit::from(hi == 0x3affu16),
+                        tagged & wr & Bit::from(pos == 13u8) ? nd_type:
+                            self.nd_header.get() & Bit::from(lo == 0x8700u16),
                         tagged & wr & Bit::from(pos == 5u8) ? udp:
                             (ip4 & Bit::from(b.data.slice::<0,8>() == 17u8))
                             | (ip6 & Bit::from(b.data.slice::<24,8>() == 17u8)),
@@ -670,10 +702,12 @@ impl<
                         tagged & bv & cookie_mid ? cookie_mid: b.data,
                         tagged & bv & cookie_lo ? cookie_lo: hi,
                         tagged & commit ? {
+                            solicitations.at(cookie_wr.slice::<0,6>()): nd_frame.zext::<1>(),
                             cookies.at(cookie_wr.slice::<0,6>()): cookie_data,
                             cookie_wr: cookie_wr + 1u8,
                         },
                         tagged & (commit | rewind) ? {
+                            nd_header: Bit::Zero, nd_short: Bit::Zero, nd_type: Bit::Zero,
                             word_pos: 0, ip4: Bit::Zero, ip6: Bit::Zero,
                             udp: Bit::Zero, ntp_source: Bit::Zero, ntp_destination: Bit::Zero,
                             ntp_request: Bit::Zero, ntp_reply: Bit::Zero,

@@ -1,0 +1,9 @@
+both profiles: RX -494, TX -86, RX 0 becomes 1
+clock PASS
+assertions 4
+clock_cover PASS
+up to 9 SYS edges <= 387 from 10 SYS edges >= 429
+grid PASS
+assertions 2
+grid_cover PASS
+grid_bad rejected

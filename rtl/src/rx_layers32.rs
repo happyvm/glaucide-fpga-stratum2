@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fully word-wide IP/UDP receive composition; only metadata is adapted.
-use super::comp::{chan, join2, tie, Clock, DefaultClock, In, Rx, Tx, Unit};
+use super::comp::{chan, join2, signal, tie, Clock, DefaultClock, In, Out, Rx, Tx, Unit};
 use super::eth_rx::EthMeta;
 use super::ip_rx32::{Desc4, Desc6, IpClass32, IpDesc32};
 use super::ipv4_rx::IpMeta;
@@ -23,14 +23,18 @@ pub struct Ipv4Datagrams32 {
 #[lower]
 impl
     Unit<
-        (Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>),
-        (Tx<IpMeta>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>),
+        (Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>, In<U<32>>),
+        (Tx<IpMeta>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>,
+            Out<U<128>>, Out<U<48>>, Out<U<52>>),
     > for Ipv4Datagrams32
 {
     async fn run(
         &mut self,
-        (em, words, ip): (Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>),
-        (im, iw, um, uw): (Tx<IpMeta>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>),
+        (em, words, ip, netmask): (Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>, In<U<32>>),
+        (im, iw, um, uw, quote4, mac4, observe4): (
+            Tx<IpMeta>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>,
+            Out<U<128>>, Out<U<48>>, Out<U<52>>,
+        ),
     ) {
         let (ht, hr) = chan::<PrefixHead32, DefaultClock>();
         let (pt, pr) = chan::<FrameWord32, DefaultClock>();
@@ -44,12 +48,14 @@ impl
                         hr,
                         pr,
                         ip,
+                        netmask,
                         tie(U::<128>::from(0u8)),
                         tie(U::<128>::from(0u8)),
                         tie(Bit::Zero),
                         tie(U::<24>::from(0u8)),
+                        tie(U::<2>::from(0u8)),
                     ),
-                    (it, iw, um, uw),
+                    (it, iw, um, uw, quote4, mac4, observe4),
                 ),
                 self.mi.run(ir, im),
             ),
@@ -63,15 +69,18 @@ pub struct Ipv4Rx32 {
     pub metadata: Desc4,
 }
 #[lower]
-impl Unit<(Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>), (Tx<IpMeta>, Tx<FrameWord32>, Tx<IpMeta>, Tx<FrameWord32>)> for Ipv4Rx32 {
+impl Unit<(Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>, In<U<32>>), (Tx<IpMeta>, Tx<FrameWord32>, Tx<IpMeta>, Tx<FrameWord32>)> for Ipv4Rx32 {
     async fn run(
         &mut self,
-        (em, words, ip): (Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>),
+        (em, words, ip, netmask): (Rx<EthMeta>, Rx<FrameWord32>, In<U<32>>, In<U<32>>),
         (im, iw, um, uw): (Tx<IpMeta>, Tx<FrameWord32>, Tx<IpMeta>, Tx<FrameWord32>),
     ) {
+        let (quote4, _quote) = signal::<U<128>, DefaultClock>();
+        let (mac4, _mac) = signal::<U<48>, DefaultClock>();
+        let (observe4, _obs) = signal::<U<52>, DefaultClock>();
         let (tx, rx) = chan::<IpDesc32, DefaultClock>();
         join2(
-            self.datagrams.run((em, words, ip), (im, iw, tx, uw)),
+            self.datagrams.run((em, words, ip, netmask), (im, iw, tx, uw, quote4, mac4, observe4)),
             self.metadata.run(rx, um),
         )
         .await;
@@ -116,22 +125,27 @@ impl
             In<U<128>>,
             In<Bit>,
             In<U<24>>,
+            In<U<2>>,
         ),
         (Tx<Ip6Meta>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>),
     > for Ipv6Datagrams32
 {
     async fn run(
         &mut self,
-        (em, words, ll, gua, gv, sn): (
+        (em, words, ll, gua, gv, sn, assigned): (
             Rx<EthMeta>,
             Rx<FrameWord32>,
             In<U<128>>,
             In<U<128>>,
             In<Bit>,
             In<U<24>>,
+            In<U<2>>,
         ),
         (im, iw, um, uw): (Tx<Ip6Meta>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>),
     ) {
+        let (quote4, _quote) = signal::<U<128>, DefaultClock>();
+        let (mac4, _mac) = signal::<U<48>, DefaultClock>();
+        let (observe4, _obs) = signal::<U<52>, DefaultClock>();
         let (ht, hr) = chan::<PrefixHead32, DefaultClock>();
         let (pt, pr) = chan::<FrameWord32, DefaultClock>();
         let (it, ir) = chan::<IpDesc32, DefaultClock>();
@@ -139,8 +153,11 @@ impl
             self.prefix.run(words, (ht, pt)),
             join2(
                 self.core.run(
-                    (em, hr, pr, tie(U::<32>::from(0u8)), ll, gua, gv, sn),
-                    (it, iw, um, uw),
+                    (
+                        em, hr, pr, tie(U::<32>::from(0u8)), tie(U::<32>::from(0u8)),
+                        ll, gua, gv, sn, assigned,
+                    ),
+                    (it, iw, um, uw, quote4, mac4, observe4),
                 ),
                 self.mi.run(ir, im),
             ),
@@ -162,7 +179,7 @@ impl Unit<(Rx<EthMeta>, Rx<FrameWord32>, In<U<128>>, In<U<128>>, In<Bit>, In<U<2
     ) {
         let (tx, rx) = chan::<IpDesc32, DefaultClock>();
         join2(
-            self.datagrams.run((em, words, ll, gua, gv, sn), (im, iw, tx, uw)),
+            self.datagrams.run((em, words, ll, gua, gv, sn, tie(U::<2>::from(3u8))), (im, iw, tx, uw)),
             self.metadata.run(rx, um),
         )
         .await;

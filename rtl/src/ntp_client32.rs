@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Word-wide version; packet grants and control policy are unchanged.
 use super::arp::ArpEntry;
+use super::icmpv6::NdEntry;
 use super::comp::{mux, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit};
 use super::ntp_types::{reply_expired, unsigned_extension_word, valid_server_times, wire_timestamp, PollMiss, Sample, PEERS, PHI_Q32};
 use super::stream::Meta;
@@ -42,7 +43,7 @@ pub const DEADLINE_S: u32 = 2;
 /// Clamp of `poll_log2`.
 pub const POLL_MIN: u8 = 4;
 pub const POLL_MAX: u8 = 17;
-/// Failed lookups per poll before it is abandoned.
+/// IPv4 lookup limit. IPv6 parks after this burst until ND makes progress.
 pub const RES_TRIES: u8 = 8;
 /// Ticks (2^-6 s) between two lookups of one poll.
 pub const RETRY_TICKS: u32 = 2;
@@ -156,6 +157,23 @@ pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     pub res1: Reg<U<4>>,
     pub res2: Reg<U<4>>,
     pub res3: Reg<U<4>>,
+    /// One ICMPv6 resolution at a time. Masks refer to the four static
+    /// upstream slots. Waiting polls share a transaction by next hop.
+    pub nd_active: Reg<U<4>>,
+    /// Group that owns the NS awaiting its SFD. An early NA can free
+    /// nd_active for a different group while this NS is still queued.
+    pub nd_held: Reg<U<4>>,
+    pub nd_waiters: Reg<U<4>>,
+    /// The current intention already received a fresh ND answer. A host
+    /// that still cannot forward ends this poll rather than resolving forever.
+    pub nd_checked: Reg<U<4>>,
+    pub nd_prior: Reg<U<4>>,
+    pub nd_stale: Reg<Bit>,
+    pub nd_settle: Reg<U<2>>,
+    /// Local ICMPv6 Destination Unreachable (type 1, code 3), one pulse
+    /// per pending slot. Retain the verdict until SCAN retires that poll.
+    pub nd_unreachable: Reg<U<4>>,
+    pub nd_failed: Reg<U<4>>,
     pub startup: Reg<U<4>>,
     pub st: Reg<U<4>>,
     /// Slot of the event in progress (reply or request path).
@@ -322,6 +340,15 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
             res1: Default::default(),
             res2: Default::default(),
             res3: Default::default(),
+            nd_active: Default::default(),
+            nd_held: Default::default(),
+            nd_waiters: Default::default(),
+            nd_checked: Default::default(),
+            nd_prior: Default::default(),
+            nd_stale: Default::default(),
+            nd_settle: Default::default(),
+            nd_unreachable: Default::default(),
+            nd_failed: Default::default(),
             startup: Default::default(),
             st: Default::default(),
             cs: Default::default(),
@@ -477,7 +504,9 @@ impl<const TAGGED: bool, C: ConfigSet>
             Rx<Meta>,
             Rx<FrameWord32>,
             Rx<ArpEntry>,
-            Rx<ArpEntry>,
+            Rx<NdEntry>,
+            In<U<2>>,
+            In<Bit>,
             In<U<128>>,
             In<Bit>,
             In<Bit>,
@@ -494,6 +523,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             Tx<Sample>,
             Tx<PollMiss>,
             Out<U<64>>,
+            Out<Bit>,
         ),
     > for NtpClient32Of<TAGGED, C>
 {
@@ -530,6 +560,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             rep,
             arp_rsp,
             nd_rsp,
+            nd_result,
+            nd_flight,
             tx_stamp,
             stamp_present,
             tx_period,
@@ -563,7 +595,9 @@ impl<const TAGGED: bool, C: ConfigSet>
             Rx<Meta>,
             Rx<FrameWord32>,
             Rx<ArpEntry>,
-            Rx<ArpEntry>,
+            Rx<NdEntry>,
+            In<U<2>>,
+            In<Bit>,
             In<U<128>>,
             In<Bit>,
             In<Bit>,
@@ -580,6 +614,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             samples,
             miss,
             rx_stamp,
+            nd_used,
         ): (
             Tx<U<32>>,
             Tx<U<32>>,
@@ -592,6 +627,7 @@ impl<const TAGGED: bool, C: ConfigSet>
             Tx<Sample>,
             Tx<PollMiss>,
             Out<U<64>>,
+            Out<Bit>,
         ),
     ) {
         loop {
@@ -813,7 +849,21 @@ impl<const TAGGED: bool, C: ConfigSet>
             let can_expire = !tx_pending | Bit::from((self.tx_mature.get() & slot_bit) != 0u8);
             let sc_dl_n = s_en & f_out & dl_due & !updating & can_expire;
             let sc_fire_n = s_en & !f_out & !f_pend & due & rate_open;
-            let sc_lkp_n = s_en & !f_out & f_pend & rt_ok & rate_open;
+            // Park a pending IPv6 poll after the short lookup burst. The
+            // independent ND timer, not the age of this poll, owns failure.
+            let nd_active = self.nd_active.get();
+            let nd_held = self.nd_held.get();
+            let nd_owner = mux(Bit::from(nd_held != 0u8), nd_held, nd_active);
+            let nd_busy = Bit::from(nd_active != 0u8);
+            let nd_verdict = self.nd_unreachable.get() | self.nd_failed.get();
+            let nd_expired = s_v6 & Bit::from((nd_verdict & slot_bit) != 0u8);
+            let at_cap = Bit::from(f_tries >= RES_TRIES);
+            // A successful group must be able to read its cache entry even
+            // if another next hop immediately starts a long resolution.
+            let nd_waiters = self.nd_waiters.get();
+            let parked = s_v6 & at_cap & nd_busy & Bit::from((nd_waiters & slot_bit) != 0u8);
+            let sc_lkp_n = s_en & !f_out & f_pend & rate_open
+                & (nd_expired | (rt_ok & !parked));
             // A rebase is due in all four slots on any observed change.
             // Also override a verdict already in the second SCAN stage.
             let rebases = mux(changed, U::<4>::from(15u8), self.rebase_pending.get());
@@ -1110,24 +1160,47 @@ impl<const TAGGED: bool, C: ConfigSet>
             let lookup_done = take_r4 | take_r6;
             let got = lookup_done & !rebase_n;
             let cancel_poll = rebase_n & (is_lkp | lookup_done | is_req);
-            let found = mux(s_v6, r6.found, r4.found);
+            // Direct destinations and remote peers may share a cache key.
+            // Re-evaluate the selected route on every lookup, not just on
+            // the first intent that sees a router become a host.
+            let needs_router = s_v6 & Bit::from(nh6 != s_addr);
+            let host_only = needs_router & r6.found & !r6.router;
+            let checked = Bit::from((self.nd_checked.get() & slot_bit) != 0u8);
+            let no_route = host_only & checked & Bit::from(self.nd_settle.get() == 0u8);
+            let found = mux(s_v6, r6.found & !host_only & !nd_expired, r4.found);
             let rmac = mux(s_v6, r6.mac, r4.mac);
             let fail = got & !found;
-            let tries_n = f_tries + U::<4>::from(1u8);
-            let give_up = Bit::from(tries_n >= U::<4>::from(RES_TRIES));
-            // Never delay cache hits. Only accepted resolution commands arm
-            // the guard, including every slot sharing this static next hop.
+            let tries_n = mux(at_cap, f_tries, f_tries + U::<4>::from(1u8));
+            let give_up = mux(s_v6, nd_expired | no_route, Bit::from(tries_n >= RES_TRIES));
+            // Never delay cache hits. Guard every slot sharing this static
+            // next hop, including after a provisional mapping expires.
             let res_left = mux(c1, mux(c0, self.res3.get(), self.res2.get()),
                 mux(c0, self.res1.get(), self.res0.get()));
             let retry = fail & Bit::from(res_left == 0u8);
             let send_v4 = retry & !s_v6 & arp_resolve.ready();
-            let send_v6 = retry & s_v6 & nd_resolve.ready();
+            // Rotate the pending slots after each grant. Even if the last
+            // owner left the queue, search strictly above it before wrapping.
+            let nd_prior = self.nd_prior.get();
+            // A guarded waiter must not block a different next hop.
+            let eligible = nd_waiters & (Bit::from(self.res0.get() == 0u8).zext::<4>()
+                | (Bit::from(self.res1.get() == 0u8).zext::<4>() << 1u32)
+                | (Bit::from(self.res2.get() == 0u8).zext::<4>() << 2u32)
+                | (Bit::from(self.res3.get() == 0u8).zext::<4>() << 3u32));
+            let above = eligible & !(nd_prior | (nd_prior - 1u8));
+            let choices = mux(Bit::from(above != 0u8), above, eligible);
+            let nd_turn = Bit::from(choices == 0u8)
+                | (Bit::from((choices & slot_bit) != 0u8)
+                    & Bit::from((choices & (slot_bit - 1u8)) == 0u8));
+            let send_v6 = retry & s_v6 & !give_up & !nd_busy & nd_turn
+                & Bit::from(self.nd_settle.get() == 0u8) & nd_resolve.ready();
             let issued = send_v4 | send_v6;
             let res_tick = Bit::from(self.res_div.get() == Self::RES_LAST);
             let arm0 = issued & Bit::from(s_v6 == v0) & Bit::from(nh6 == h0);
             let arm1 = issued & Bit::from(s_v6 == v1) & Bit::from(nh6 == h1);
             let arm2 = issued & Bit::from(s_v6 == v2) & Bit::from(nh6 == h2);
             let arm3 = issued & Bit::from(s_v6 == v3) & Bit::from(nh6 == h3);
+            let nd_group = arm0.zext::<4>() | (arm1.zext::<4>() << 1u32)
+                | (arm2.zext::<4>() << 2u32) | (arm3.zext::<4>() << 3u32);
             if send_v4.to_bool() {
                 arp_resolve.send(nh4);
             }
@@ -1158,6 +1231,7 @@ impl<const TAGGED: bool, C: ConfigSet>
                     len: length.zext::<16>(),
                 });
             }
+            nd_used.set(send_q6);
             if send_q6.to_bool() {
                 req6.send(Udp6TxReq {
                     dst_mac: mac,
@@ -1360,7 +1434,11 @@ impl<const TAGGED: bool, C: ConfigSet>
             let tm_fail = (tm.slice::<32, 64>().zext::<96>() << 32u32) | now_t.zext::<96>();
             let tm_t40 =
                 (now_t.zext::<96>() << 64u32) | (now_s.zext::<96>() << 32u32) | m_rt.zext::<96>();
-            let tm_wd = mux(w_arm | w_fire | w_deny | lost, tm_fire, mux(fail, tm_fail, tm_t40));
+            // A complete ND transaction is longer than the 2 s cold poll.
+            // Start the next interval at retirement, not at the first lookup.
+            let nd_retire = fail & s_v6 & give_up;
+            let tm_wd = mux(w_arm | w_fire | w_deny | lost | nd_retire, tm_fire,
+                mux(fail, tm_fail, tm_t40));
 
             // The first shared interval starts at acceptance. Refresh the
             // interval on a provisional TX and again when the confirmed
@@ -1371,6 +1449,25 @@ impl<const TAGGED: bool, C: ConfigSet>
             let serving = mux(w_rate, rate_targets, group);
             let advance_group = (rotate | w_rate) & Bit::from(serving != 0u8);
             let forget = mux(w_dis | w_deny, slot_bit, U::<4>::from(0u8));
+            // The producer has a single owner and reports 01 on learn, 10
+            // on terminal failure. A registered cache write and its concurrent
+            // miss must drain before the next request can start.
+            let nd_done = nd_busy & Bit::from(nd_result.get() != 0u8);
+            let nd_enabled = e0.zext::<4>() | (e1.zext::<4>() << 1u32)
+                | (e2.zext::<4>() << 2u32) | (e3.zext::<4>() << 3u32);
+            let nd_cancel = mux(changed, U::<4>::from(15u8), forget | !nd_enabled);
+            let nd_leave = nd_cancel | mux(w_rate, rate_targets, U::<4>::from(0u8))
+                | mux((got & found) | nd_retire, slot_bit, U::<4>::from(0u8));
+            let nd_join = mux(fail & s_v6 & !give_up, slot_bit, U::<4>::from(0u8));
+            let nd_live = (nd_waiters | nd_join) & !nd_leave;
+            // STEP cancels the consumers, not a frame already on its way.
+            // A new-generation intention cannot inherit the old failure.
+            let nd_finish = mux(nd_done, nd_active, U::<4>::from(0u8));
+            let nd_error = mux(nd_result.get().bit(1) & !self.nd_stale.get(),
+                nd_finish & nd_live, U::<4>::from(0u8));
+            let answered = mux(nd_result.get().bit(0) & !self.nd_stale.get(),
+                nd_finish & nd_live, U::<4>::from(0u8));
+            let recheck = mux(send_v6, nd_group, U::<4>::from(0u8));
             let prior = self.rate_prior.get();
             let next_prior = mux(advance_group, (prior & !serving) | slot_bit, prior);
             let refresh = anchors | mux(rotate | lost, slot_bit, U::<4>::from(0u8));
@@ -1460,6 +1557,8 @@ impl<const TAGGED: bool, C: ConfigSet>
             check!(!((send_l4 | send_l6 | send_q4 | send_q6) & Bit::from(group != 0u8))
                 | (Bit::from(group_elapsed >= ticks) & Bit::from((pending & group) == 0u8)),
                 "a group under RATE cannot resolve or send before its shared interval");
+            check!(!(got & host_only) | !found, "off-link polls require a router");
+            check!(!(got & no_route) | (nd_retire & !send_v6), "a host cannot be retried forever");
             check!(!w_rate | Bit::from((rate_targets & slot_bit) != 0u8),
                 "a RATE targets the matching server");
             cover!(w_rate & Bit::from(remaining != 0u8), "one RATE paces multiple associations");
@@ -1474,11 +1573,23 @@ impl<const TAGGED: bool, C: ConfigSet>
             cover!(is_miss & self.kr.get(), "a RATE KoD is applied");
 
             with!(self <= {
+                nd_waiters: nd_live & !nd_finish,
+                nd_checked: (self.nd_checked.get() | answered) & !nd_leave & !recheck,
+                nd_failed: nd_verdict & !nd_leave,
+                nd_unreachable: nd_error,
+                nd_stale: nd_busy & !nd_done & (self.nd_stale.get() | changed),
+                nd_settle: mux(nd_done, U::<2>::from(3u8), self.nd_settle.get() >> 1u32),
+                nd_done ? nd_active: U::<4>::from(0u8),
+                send_v6 ? { nd_active: nd_group, nd_prior: slot_bit },
+                // Capture once per NS. Reload through the first edge after
+                // the SFD returns, even if learning already ended the command.
+                // A coincident divider tick cannot shorten the guard.
+                nd_held: mux(nd_flight.get(), nd_owner, U::<4>::from(0u8)),
                 res_div: self.res_div.get() + Self::RES_INC,
-                res0: resolution_delay(self.res0.get(), res_tick, arm0),
-                res1: resolution_delay(self.res1.get(), res_tick, arm1),
-                res2: resolution_delay(self.res2.get(), res_tick, arm2),
-                res3: resolution_delay(self.res3.get(), res_tick, arm3),
+                res0: resolution_delay(self.res0.get(), res_tick, arm0 | nd_held.bit(0)),
+                res1: resolution_delay(self.res1.get(), res_tick, arm1 | nd_held.bit(1)),
+                res2: resolution_delay(self.res2.get(), res_tick, arm2 | nd_held.bit(2)),
+                res3: resolution_delay(self.res3.get(), res_tick, arm3 | nd_held.bit(3)),
                 take_m ? { nonce_hi: Bit::Zero, token_hi: Bit::Zero, oke: Bit::Zero, token_ok: Bit::Zero },
                 origin_hi ? {
                     nonce_hi: Bit::from(data == orgs.slice::<32, 32>()),

@@ -1,0 +1,4 @@
+compact 2 frames 72 words 1608 toggles 48 delay_ns 23
+compact 8 frames 72 words 1608 toggles 48 delay_ns 27
+sfd 2 frames 72 words 1608 toggles 48 delay_ns 23
+sfd 8 frames 72 words 1608 toggles 48 delay_ns 27

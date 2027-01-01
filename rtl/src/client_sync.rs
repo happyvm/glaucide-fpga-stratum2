@@ -143,7 +143,7 @@ pub struct ClientSync<C: ConfigSet, const TAGGED: bool = false> {
     pub filter: ClockFilter,
     pub selection: Selection,
     pub fork: ForkSelected,
-    pub servo: ServoOf<TAGGED>,
+    pub servo: ServoOf<TAGGED, true, PhantomData<C>>,
     pub state: SyncStateOf<TAGGED>,
     pub leap_apply: LeapApply<TAGGED>,
     pub glue: ClientGlue,

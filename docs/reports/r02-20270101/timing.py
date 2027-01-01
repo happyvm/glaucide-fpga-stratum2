@@ -13,9 +13,20 @@ from diagnostics import check_outputs
 HERE = Path(__file__).resolve().parent
 
 
-def check(work):
+def check(work, *, nd6=False, d1=False, witness=False, arty=False):
     base = work / "floor39"
-    reports = HERE / "floor39"
+    # Keep the original capture strict. Each placement has its own evidence.
+    reports = (HERE.parent / "r02-nd6-20270101" if nd6 else HERE) / "floor39"
+    controls = "816" if nd6 else "841"
+    if d1 or witness or arty:
+        assert not nd6 and sum((d1, witness, arty)) == 1
+        # Keep each reviewed placement tied to its own synchronizer inventory.
+        root = HERE / "discipline/integration"
+        reports = (root / "confirmation" if witness else root) / "floor39"
+        if arty:
+            reports = HERE / "arty/floor39"
+        controls = (reports / "controls.txt").read_text().strip()
+        assert controls.isdecimal()
     verify = runpy.run_path(str(HERE.parent / "qualification-20261231/timing.py"))
     verify["main"](
         base / "route",
@@ -24,6 +35,7 @@ def check(work):
         reference=reports / "gray.tsv",
         sync_reference=reports / "sync.tsv",
         r02=True,
+        d1=d1,
     )
     drc = (base / "final/electrical.rpt").read_text()
     for before, after in [
@@ -42,7 +54,7 @@ def check(work):
         re.findall(
             r"Total control sets\s*\|\s*(\d+)", (base / "controls.rpt").read_text()
         )
-    ) == {"841"}
+    ) == {controls}
     for rel in [
         "resets/resets.csv",
         "released/release.csv",
@@ -51,6 +63,9 @@ def check(work):
         "floor39/signoff.txt",
     ]:
         assert (work / rel).read_bytes() == (reports / Path(rel).name).read_bytes(), rel
+    if arty:
+        assert (work / "nd-sfd/sfd.csv").read_bytes() == (reports / "sfd.csv").read_bytes()
+        assert (base / "sites.csv").read_bytes() == (reports / "sites.csv").read_bytes()
     with (work / "notice.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     expected = {
@@ -83,11 +98,20 @@ def check(work):
         float(release[k + "_ns"]) == float(metrics[k]) > 0 for k in ("setup", "hold")
     )
     print(
-        "PASS 841 control sets, 706 diagnostic FF, 3 RTSTAT-10 controls, release, resets"
+        f"PASS {controls} control sets, 706 diagnostic FF, 3 RTSTAT-10 controls, release, resets"
     )
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Enable assertions")
-    check(Path(sys.argv[1]))
+    profiles = ("--nd6", "--d1", "--witness", "--arty")
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in profiles):
+        raise SystemExit(f"usage: timing.py WORK [{'|'.join(profiles)}]")
+    check(
+        Path(sys.argv[1]),
+        nd6=sys.argv[2:] == ["--nd6"],
+        d1=sys.argv[2:] == ["--d1"],
+        witness=sys.argv[2:] == ["--witness"],
+        arty=sys.argv[2:] == ["--arty"],
+    )

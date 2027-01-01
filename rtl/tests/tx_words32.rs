@@ -16,7 +16,7 @@ fn native_commit_store_sustains_one_word_per_cycle() {
     let (otx,orx)=chan::<FrameWord32,DefaultClock>();
     let (stx,_srx)=chan::<TxCompletion,DefaultClock>();
     let mut dut=TxWords32G::<10,1024,11,DefaultClock,DefaultClock>::default();
-    let mut sim=Running::new(crate::cosim::replay_run!(dut, (rx,tie(U::<96>::from(0u8)),tie(Bit::Zero),tie(Bit::Zero)),(stx,otx,signal::<Bit,DefaultClock>().0)));
+    let mut sim=Running::new(crate::cosim::replay_run!(dut, (rx,tie(U::<96>::from(0u8)),tie(Bit::Zero),tie(Bit::Zero)),(stx,otx,signal::<Bit,DefaultClock>().0,signal::<Bit,DefaultClock>().0)));
     let mut sent=0;let mut got=Vec::new();let mut input_cycles=Vec::new();
     for t in 0..500 {
         if sent<64 && tx.ready().to_bool() {
@@ -51,7 +51,7 @@ fn completion_type_and_cookie_follow_only_successful_frames() {
     let (bad, bad_i) = signal::<Bit, DefaultClock>();
     let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true>::default();
     let mut sim = Running::new(crate::cosim::replay_run!(dut,
-        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, bad_i), (stx, otx, signal::<Bit, DefaultClock>().0),
+        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, bad_i), (stx, otx, signal::<Bit, DefaultClock>().0, signal::<Bit, DefaultClock>().0),
     ));
     let mut input = std::collections::VecDeque::new();
     let mut underruns = std::collections::VecDeque::new();
@@ -178,7 +178,7 @@ fn split_stamps_remove_only_the_synchronizer_delay_across_wrap() {
         let mut dut = TxWords32G::<5, 32, 6, DefaultClock, DefaultClock, true, true>::default();
         let time = tie(U::<96>::new((now as u128) << 32));
         let mut sim = Running::new(crate::cosim::replay_run!(
-            dut, (rx, time, sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0),
+            dut, (rx, time, sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0, signal::<Bit, DefaultClock>().0),
         ));
         let cookie = 0xfe01_2345_6789_abcd;
         let input = tagged_frame(v6, client, cookie);
@@ -215,7 +215,7 @@ fn cookie_slices_survive_a_full_tx_store_on_each_beat() {
             let mut dut = TxWords32G::<5, 32, 6, DefaultClock, DefaultClock, true>::default();
             let (wp, rp, pos) = (dut.wptr.clone(), dut.rb.clone(), dut.word_pos.clone());
             let mut sim = Running::new(crate::cosim::replay_run!(dut,
-                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0),
+                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0, signal::<Bit, DefaultClock>().0),
             ));
 
             // Two words can drain into the output channel before it stalls.
@@ -267,7 +267,7 @@ fn full_cookie_fifo_allows_abort_then_stalls_only_the_next_commit() {
     let (wp, rp) = (dut.cookie_wr.clone(), dut.cookie_rd.clone());
     let (commit, pos) = (dut.cptr.clone(), dut.word_pos.clone());
     let mut sim = Running::new(crate::cosim::replay_run!(dut,
-        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0),
+        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, signal::<Bit, DefaultClock>().0, signal::<Bit, DefaultClock>().0),
     ));
 
     // Keep the first SFD pending until all 64 tag slots are occupied.
@@ -371,7 +371,7 @@ fn split_expiry_skips_only_server_replies_across_cookie_wrap() {
             }
         },
         crate::cosim::replay_run!(dut,
-            (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, mute),
+            (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, mute, signal::<Bit, DefaultClock>().0),
         ),
     ));
     let mut sent = 0;
@@ -434,7 +434,7 @@ fn split_cumulative_delay_is_checked_only_at_launch() {
                 }
             },
             crate::cosim::replay_run!(dut,
-                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, mute),
+                (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)), (stx, otx, mute, signal::<Bit, DefaultClock>().0),
             ),
         ));
         let input = tagged_frame(false, false, 77);
@@ -506,7 +506,7 @@ fn split_classic_deadline_uses_wire_t3_and_keeps_interleaved_history() {
     let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true, true>::default();
     let (ok, bad) = (dut.g_ok, dut.g_bad);
     let mut sim = Running::new(crate::cosim::replay_run!(dut,
-        (rx, tie(U::<96>::new(93u128 << 32)), sfd_i, tie(Bit::Zero)), (stx, otx, mute),
+        (rx, tie(U::<96>::new(93u128 << 32)), sfd_i, tie(Bit::Zero)), (stx, otx, mute, signal::<Bit, DefaultClock>().0),
     ));
     let mut sent = 0;
     let mut done = 0;
@@ -534,4 +534,87 @@ fn split_classic_deadline_uses_wire_t3_and_keeps_interleaved_history() {
     assert_eq!((sent, done), (input.len(), results.len()));
     assert_eq!((ok.get().raw(), bad.get().raw()), (8, 8));
     assert_eq!(got, expected);
+}
+
+/// A committed NS owns precisely one SFD, even across a tag FIFO wrap.
+/// Other IPv6 frames and aborted writes must not advance the toggle.
+#[test]
+fn nd_confirmation_follows_only_the_matching_sfd() {
+    let (tx, rx) = chan::<FrameWord32, DefaultClock>();
+    let (otx, orx) = chan::<FrameWord32, DefaultClock>();
+    let (stx, srx) = chan::<TxCompletion, DefaultClock>();
+    let (sfd, sfd_i) = signal::<Bit, DefaultClock>();
+    let (nd_o, nd) = signal::<Bit, DefaultClock>();
+    let mut dut = TxWords32G::<10, 1024, 11, DefaultClock, DefaultClock, true, true>::default();
+    let mut sim = Running::new(crate::cosim::replay_run!(dut,
+        (rx, tie(U::<96>::new(1u128 << 64)), sfd_i, tie(Bit::Zero)),
+        (stx, otx, signal::<Bit, DefaultClock>().0, nd_o),
+    ));
+    let mut input = std::collections::VecDeque::new();
+    let mut expected = std::collections::VecDeque::new();
+    for i in 0..144 {
+        let kind = i % 9;
+        let mut frame = [0u8; 90];
+        frame[12..14].copy_from_slice(&[0x86, 0xdd]);
+        frame[18..22].copy_from_slice(&[0, 32, 58, 255]);
+        frame[54] = 135;
+        match kind {
+            1 => frame[54] = 136, // NA
+            2 => frame[54] = 129, // echo reply
+            3 => frame[20] = 17,  // UDP
+            4 => frame[12] = 8,
+            5 => frame[19] = 31,
+            6 => frame[55] = 1,
+            _ => {}
+        }
+        let abort = kind == 7;
+        for (j, bytes) in frame.chunks(4).enumerate() {
+            let last = j == 22;
+            let mut word = [0; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            input.push_back(FrameWord32 {
+                data: U::from(u32::from_be_bytes(word)),
+                keep: U::from(if last { 12u8 } else { 15u8 }),
+                last: Bit::from_bool(last),
+                err: Bit::from_bool(abort && last),
+            });
+        }
+        if !abort {
+            expected.push_back(kind == 0 || kind == 8);
+        }
+    }
+
+    let mut first = true;
+    let mut level = false;
+    let mut due = None;
+    let mut completed = 0;
+    for t in 0..12_000 {
+        if tx.ready().to_bool() && !input.is_empty() {
+            tx.send(input.pop_front().unwrap());
+        }
+        sfd.set(Bit::Zero);
+        if t > 600 && t % 4 != 0 {
+            if let Some(word) = orx.recv() {
+                if first {
+                    assert!(due.is_none());
+                    sfd.set(Bit::One);
+                    if expected.pop_front().unwrap() {
+                        due = Some(t + 10);
+                    }
+                }
+                first = word.last.to_bool();
+            }
+        }
+        if nd.get().to_bool() != level {
+            assert!(t <= due.take().expect("unexpected NS confirmation"));
+            level = !level;
+        }
+        assert!(due.is_none_or(|deadline| t < deadline), "missing NS confirmation");
+        if srx.recv().is_some() {
+            completed += 1;
+        }
+        sim.cycle();
+    }
+    assert!(input.is_empty() && expected.is_empty() && due.is_none());
+    assert_eq!(completed, 128);
 }

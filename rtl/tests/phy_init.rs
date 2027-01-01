@@ -194,7 +194,7 @@ fn bench(
     let mut u = PhyInit::<Sim>::default();
     let mut sim = Running::new(crate::cosim::replay_run!(u,
         (addr, mi),
-        (rstn_d, mdc_d, mdo_d, oe_d, link_d, idok_d, ready_d),
+        (rstn_d, mdc_d, mdo_d, oe_d, link_d, idok_d, ready_d, signal::<Bit, DefaultClock>().0),
     ));
     let mut phy = Phy::new(chip);
     let mut trace = Vec::with_capacity(cycles);

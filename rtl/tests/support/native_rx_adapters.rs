@@ -23,13 +23,13 @@ pub struct V4 {
 #[lower]
 impl
     Unit<
-        (Rx<EthMeta>, Rx<FrameByte>, In<U<32>>),
+        (Rx<EthMeta>, Rx<FrameByte>, In<U<32>>, In<U<32>>),
         (Tx<IpMeta>, Tx<FrameByte>, Tx<IpMeta>, Tx<FrameByte>),
     > for V4
 {
     async fn run(
         &mut self,
-        (em, bytes, ip): (Rx<EthMeta>, Rx<FrameByte>, In<U<32>>),
+        (em, bytes, ip, netmask): (Rx<EthMeta>, Rx<FrameByte>, In<U<32>>, In<U<32>>),
         (im, iw, um, uw): (Tx<IpMeta>, Tx<FrameByte>, Tx<IpMeta>, Tx<FrameByte>),
     ) {
         let (pt, pr) = chan::<FrameWord32, DefaultClock>();
@@ -38,7 +38,7 @@ impl
         join2(
             self.pack.run(bytes, pt),
             join2(
-                self.native.run((em, pr, ip), (im, it, um, ut)),
+                self.native.run((em, pr, ip, netmask), (im, it, um, ut)),
                 join2(self.i.run(ir, iw), self.u.run(ur, uw)),
             ),
         )
@@ -220,16 +220,20 @@ pub struct Icmp6<T: ArpTiming> {
 }
 #[lower]
 impl<T: ArpTiming> Unit<
-    (Rx<Ip6Meta>, Rx<FrameByte>, In<U<128>>, In<U<128>>, In<Bit>, In<U<48>>, Rx<U<128>>),
+    (Rx<Ip6Meta>, Rx<FrameByte>, In<U<128>>, In<U<128>>, In<Bit>, In<U<48>>, Rx<U<128>>, In<Bit>),
     (Tx<Ip6TxReq>, Tx<FrameByte>, Tx<NdLearn>)
 > for Icmp6<T> {
-    async fn run(&mut self, (meta, data, ll, gua, gv, mac, resolve):
-        (Rx<Ip6Meta>, Rx<FrameByte>, In<U<128>>, In<U<128>>, In<Bit>, In<U<48>>, Rx<U<128>>),
+    async fn run(&mut self, (meta, data, ll, gua, gv, mac, resolve, nd_sfd):
+        (Rx<Ip6Meta>, Rx<FrameByte>, In<U<128>>, In<U<128>>, In<Bit>, In<U<48>>, Rx<U<128>>, In<Bit>),
         (req, out, learn): (Tx<Ip6TxReq>, Tx<FrameByte>, Tx<NdLearn>)) {
         let (wt, wr) = chan::<FrameWord32, DefaultClock>();
         let (pt, pr) = chan::<FrameWord32, DefaultClock>();
         let (beat_o, beat) = signal::<U<39>, DefaultClock>();
         let (dst_o, dst) = signal::<U<128>, DefaultClock>();
-        join2(self.pack.run(data, wt), join2(join2(self.native.run((meta, wr, ll, gua, gv, mac, resolve), (req, pt, learn, beat_o, dst_o)), self.errors.run((beat, dst), ())), self.unpack.run(pr, out))).await;
+        let (result_o, _result) = signal::<U<2>, DefaultClock>();
+        let (flight_o, _flight) = signal::<Bit, DefaultClock>();
+        let (nud_o, _nud) = signal::<U<3>, DefaultClock>();
+        let (dad_o, _dad) = signal::<U<2>, DefaultClock>();
+        join2(self.pack.run(data, wt), join2(join2(self.native.run((meta, wr, ll, gua, gv, mac, resolve, nd_sfd, tie(Bit::Zero), tie(U::<8>::from(0u8)), tie(Bit::Zero), tie(U::<128>::from(0u8)), tie(U::<48>::from(0u8))), (req, pt, learn, beat_o, dst_o, result_o, flight_o, dad_o, nud_o)), self.errors.run((beat, dst), ())), self.unpack.run(pr, out))).await;
     }
 }

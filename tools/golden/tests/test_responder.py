@@ -1,6 +1,7 @@
 import random
 import unittest
 from dataclasses import replace
+from ipaddress import IPv4Address
 
 from golden import arp, eth, icmp, icmpv6, ipv4, ipv6, ntp, udp, vectors as V
 from golden.responder import respond
@@ -53,8 +54,39 @@ class ResponderTest(unittest.TestCase):
         self.assertEqual((e.type, e.ident, e.seq, e.data), (0, 0xABCD, 9, r.data))
         self.assertEqual((ip.src, ip.dst, f.dst, f.src), (V.SRV_IP4, V.CLI_IP4, V.CLI_MAC, V.SRV_MAC))
 
+    def test_ipv4_local_delivery_low_ttl(self):
+        for request in (V.rx_ping4(self.rng, 1, 1, 8), V.rx_ntp4(V.ntp_request(self.rng))):
+            frame = parse_eth(request)
+            ip = ipv4.IPv4Packet.parse(frame.payload)
+            expected = respond(request, CFG)
+            self.assertEqual(len(expected), 1)
+            self.assertEqual(ipv4.IPv4Packet.parse(parse_eth(expected[0]).payload).ttl, 64)
+            for ttl in (1, 0):
+                with self.subTest(protocol=ip.proto, ttl=ttl):
+                    rx = replace(frame, payload=replace(ip, ttl=ttl).build()).build()
+                    self.assertEqual(respond(rx, CFG), expected)
+                    self.assertEqual(respond(V._flip_byte(rx, 14 + 10), CFG), [])  # checksum
+
+    def test_ipv4_directed_broadcast_source(self):
+        req = V.ntp_request(self.rng)
+        # Under /25 the .127 source is local broadcast while .255 is off-link.
+        for local, mask, src, replies in (
+                ("192.0.2.1", 0xFFFF_FF00, "192.0.2.255", 0),
+                ("192.0.2.1", 0xFFFF_FF00, "192.0.2.254", 1),
+                ("192.0.2.1", 0xFFFF_FF00, "198.51.100.255", 1),
+                ("192.0.2.1", 0xFFFF_FF80, "192.0.2.127", 0),
+                ("192.0.2.1", 0xFFFF_FF80, "192.0.2.255", 1),
+                ("192.0.2.1", 0xFFFF_FE00, "192.0.2.255", 1),
+                ("192.0.2.1", 0xFFFF_FFFC, "192.0.2.3", 0),
+                ("192.0.2.2", 0xFFFF_FFFE, "192.0.2.3", 1),
+                ("192.0.2.2", 0xFFFF_FFFF, "192.0.2.3", 1),
+                ("192.0.2.2", 0xFFFF_FFFF, "192.0.2.2", 0)):
+            with self.subTest(local=local, mask=hex(mask), src=src):
+                cfg = replace(CFG, ipv4=IPv4Address(local).packed, netmask4=mask)
+                frame = V.rx_ntp4(req, src=IPv4Address(src).packed, dst=cfg.ipv4, ttl=0)
+                self.assertEqual(len(respond(frame, cfg)), replies)
+
     def test_ping4_negative(self):
-        self.assertEqual(respond(V.rx_ping4(self.rng, 1, 1, 8, ttl=0), CFG), [])
         self.assertEqual(respond(V.rx_ping4(self.rng, 1, 1, 8, dst_mac=eth.BROADCAST), CFG), [])
         self.assertEqual(respond(V.rx_ping4(self.rng, 1, 1, 8, df=False, mf=True), CFG), [])
         self.assertEqual(respond(V.rx_ping4(self.rng, 1, 1, 8, options=b"\x01\x01\x01\x00"), CFG), [])
@@ -230,7 +262,6 @@ class ResponderTest(unittest.TestCase):
         self.assertEqual(respond(V._flip_byte(good, 14 + 10), CFG), [])             # IP checksum
         self.assertEqual(respond(V._flip_byte(good, 14 + 20 + 6), CFG), [])          # UDP checksum
         self.assertEqual(respond(V.rx_ntp4(ok, dport=124), CFG), [])
-        self.assertEqual(respond(V.rx_ntp4(ok, ttl=0), CFG), [])
         self.assertEqual(respond(V.rx_ntp4(ok, df=False, mf=True), CFG), [])
         self.assertEqual(respond(V.rx_ntp4(ok, df=False, frag_offset=5), CFG), [])
         self.assertEqual(respond(V.rx_ntp4(ok, options=b"\x01\x01\x01\x00"), CFG), [])

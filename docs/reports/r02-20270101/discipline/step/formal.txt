@@ -1,0 +1,17 @@
+servo assertions 51
+recovery 47ea06e2e0b77a93db73c4104fed8904843b7e9e5aba34b19de5c4909c266d23
+recovery PASS
+assertions 11
+recovery_bad rejected
+recovery_cover PASS
+selection 4dde5268dc1f520ba9bd87aa324eefee641df50d711c0e8440ea819fccb8b749
+selection PASS
+assertions 5
+selection_cover PASS
+selection_bad rejected
+quorum PASS
+assertions 12
+command PASS
+assertions 11
+command_cover PASS
+command_bad rejected

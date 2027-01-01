@@ -122,7 +122,7 @@ fn chain(
         ),
         join2(
             join2(
-                crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
+                crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r, txhdl::comp::tie(Bit::Zero)), (rq_t, op_t, ln_t)),
                 crate::cosim::replay_run!(d_tx, (rq, op), (h3_t, p3_t)),
             ),
             crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),

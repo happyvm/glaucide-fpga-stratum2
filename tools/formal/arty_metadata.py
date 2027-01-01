@@ -14,7 +14,19 @@ import subprocess
 import tempfile
 
 
-def domains(rtl):
+def dad_sources(rtl):
+    """The three control queues acquired one source bit together."""
+    widths = {name: int(width) for name, width in re.findall(
+        r"  // (ie6r|ic6r|a6r): 336 -> (\d+) bits per slot\n", rtl)}
+    legacy = {"ie6r": 194, "ic6r": 194, "a6r": 195}
+    if widths == legacy:
+        return False
+    if widths != {name: width + 1 for name, width in legacy.items()}:
+        raise ValueError(f"inconsistent IPv6 control channels: {widths}")
+    return True
+
+
+def domains(rtl, *, require_dad=False):
     def constant(name, width):
         value, = re.findall(rf"assign {name} = {width}'b([01]+);", rtl)
         return int(value, 2)
@@ -30,6 +42,10 @@ def domains(rtl):
     yield f"wire [127:0] solicited_node = 128'h{sn:x};"
     yield f"wire [127:0] v4 = 128'h{v4:x};"
     yield f"wire [127:0] v6 = use_ll ? 128'h{ll:x} : 128'h{gua:x};"
+    # x[544] is independent of every other bit of the three TX descriptors.
+    # Exercise :: for any length, hop limit and arbiter selection.
+    source = "x[544] ? 128'd0 : v6" if dad_sources(rtl) or require_dad else "v6"
+    yield f"wire [127:0] control_src = {source};"
     yield "wire [127:0] all_nodes = 128'hff020000000000000000000000000001;"
     # Older generated profiles admitted only solicited-node multicast.
     group = "(nd ? solicited_node : all_nodes)" if "function [2:0] h_destination_class" in rtl else "solicited_node"
@@ -76,10 +92,11 @@ def packets():
     for name, next_header in [("ie6r", "8'd58"), ("ic6r", "8'd58"),
                               ("ut6r", "8'd17"), ("a6r", "proto")]:
         plen = "udp_length" if name == "ut6r" else "x[23:8]"
-        yield name, f"x[335:160], v6, {next_header}, {plen}, hop"
+        src = "v6" if name == "ut6r" else "control_src"
+        yield name, f"x[335:160], {src}, {next_header}, {plen}, hop"
 
 
-def harness(rtl):
+def harness(rtl, *, require_dad=False):
     pattern = r"  // (\w+): (\d+) -> (\d+) bits per slot\n(.*?)\x60ifdef CHECK_METADATA"
     blocks = re.findall(pattern, rtl, re.S)
     expected = dict(packets())
@@ -87,7 +104,7 @@ def harness(rtl):
         raise ValueError("unexpected set of compact channels")
     yield """module check(input [544:0] x, input use_ll, multicast, family,
              signed_pkt, nd, udp, valid, output ok);"""
-    yield from domains(rtl)
+    yield from domains(rtl, require_dad=require_dad)
     checks = []
     for name, full, width, block in blocks:
         if int(width) >= int(full):
@@ -126,9 +143,12 @@ def harness(rtl):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verilog", type=Path, help="compact split-clock arty_top.v")
-    source = parser.parse_args().verilog.read_text()
+    parser.add_argument("--require-dad", action="store_true",
+                        help="include :: even if all three codecs have the legacy width")
+    args = parser.parse_args()
+    source = args.verilog.read_text()
     with tempfile.TemporaryDirectory() as work:
-        Path(work, "check.v").write_text("\n".join(harness(source)))
+        Path(work, "check.v").write_text("\n".join(harness(source, require_dad=args.require_dad)))
         subprocess.run(["yosys", "-q", "-p", "read_verilog -noautowire check.v; "
                         "prep -top check; sat -verify -prove ok 1"], cwd=work, check=True)
     print(f"PASS: {len(dict(packets()))} exact metadata codecs and IPv6 prefix admission, valid and idle outputs")

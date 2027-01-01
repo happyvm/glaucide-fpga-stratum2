@@ -10,6 +10,7 @@
 mod cosim;
 use crate::cosim::Running;
 use ntp_fpga::arp::ArpEntry;
+use ntp_fpga::icmpv6::NdEntry;
 use ntp_fpga::config::{Board, BoardFrance, ConfigSet};
 use ntp_fpga::ntp_client32::{NtpClient32 as NtpClient, DEADLINE_S, RES_TRIES};
 use ntp_fpga::ntp_client32::NtpClient32Of;
@@ -96,6 +97,10 @@ struct Bench<F: Future<Output = ()>> {
     tx_stamp: Out<U<128>>,
     stamp_present: Out<Bit>,
     tx_period: Out<Bit>,
+    nd_result: Out<U<2>>,
+    nd_flight: Out<Bit>,
+    nd_unreachable: Reg<U<4>>,
+    nd_errors: Vec<u8>,
     stamp_wait: Option<Reg<U<5>>>,
     /// The entropy word (`rnd`); 0 unless a test sets it.
     rnd: Out<U<64>>,
@@ -104,7 +109,7 @@ struct Bench<F: Future<Output = ()>> {
     meta_t: Tx<Meta>,
     rep_t: Tx<FrameByte>,
     arp_rsp_t: Tx<ArpEntry>,
-    nd_rsp_t: Tx<ArpEntry>,
+    nd_rsp_t: Tx<NdEntry>,
     arp_lookup: Rx<U<32>>,
     arp_resolve: Rx<U<32>>,
     nd_lookup: Rx<U<128>>,
@@ -127,12 +132,13 @@ struct Bench<F: Future<Output = ()>> {
     tab6: HashMap<u128, u64>,
     /// Every lookup is answered `found` (the table is ignored).
     all_found: bool,
+    gateway_is_host: bool,
     /// A resolve teaches its address at once.
     learn: bool,
     /// Delay ARP / ND acknowledgements while a poll is in progress.
     hold_lookup: bool,
     rsp4: VecDeque<ArpEntry>,
-    rsp6: VecDeque<ArpEntry>,
+    rsp6: VecDeque<NdEntry>,
     lookups: Vec<(bool, u128, usize)>,
     resolves: Vec<(bool, u128, usize)>,
     signed_slots: bool,
@@ -168,6 +174,8 @@ fn bench_profile<const TAGGED: bool>() -> Bench<impl Future<Output = ()>> {
 
 fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output = ()>> {
     let (tx_stamp, tx_stamp_i) = signal::<U<128>, DefaultClock>();
+    let (nd_result, nd_result_i) = signal::<U<2>, DefaultClock>();
+    let (nd_flight, nd_flight_i) = signal::<Bit, DefaultClock>();
     let (tx_period, tx_period_i) = signal::<Bit, DefaultClock>();
     let (stamp_present, stamp_present_i) = signal::<Bit, DefaultClock>();
     let mut up = vec![];
@@ -197,7 +205,7 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
     let (meta_t, meta_r) = chan::<Meta, DefaultClock>();
     let (rep_t, rep_r) = chan::<FrameByte, DefaultClock>();
     let (arp_rsp_t, arp_rsp_r) = chan::<ArpEntry, DefaultClock>();
-    let (nd_rsp_t, nd_rsp_r) = chan::<ArpEntry, DefaultClock>();
+    let (nd_rsp_t, nd_rsp_r) = chan::<NdEntry, DefaultClock>();
     let (al_t, arp_lookup) = chan::<U<32>, DefaultClock>();
     let (ar_t, arp_resolve) = chan::<U<32>, DefaultClock>();
     let (nl_t, nd_lookup) = chan::<U<128>, DefaultClock>();
@@ -214,6 +222,7 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
     let (a2, v2, e2) = it.next().unwrap();
     let (a3, v3, e3) = it.next().unwrap();
     let mut client = NtpClient32Of::<TAGGED, C>::default();
+    let nd_unreachable = client.nd_unreachable.clone();
     let stamp_wait = Some(client.stamp_wait.clone());
     let sim = Running::new(async move {
         // Share the byte-level scoreboard while the DUT receives and
@@ -229,10 +238,10 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
                 (
                     a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i,
                     ll_i, gua_i, gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i,
-                    meta_r, rep_word_r, arp_rsp_r, nd_rsp_r,
+                    meta_r, rep_word_r, arp_rsp_r, nd_rsp_r, nd_result_i, nd_flight_i,
                     tx_stamp_i, stamp_present_i, tx_period_i,
                 ),
-                (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
+                (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o, signal::<Bit, DefaultClock>().0),
             ),
             join2(
                 crate::cosim::replay_run!(input, rep_r, rep_word_t),
@@ -261,6 +270,7 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
         tx_stamp,
         stamp_present,
         tx_period,
+        nd_result, nd_flight, nd_unreachable, nd_errors: vec![],
         stamp_wait,
         rnd,
         rx_stamp,
@@ -285,6 +295,7 @@ fn bench_config<const TAGGED: bool, C: ConfigSet>() -> Bench<impl Future<Output 
         tab4: HashMap::new(),
         tab6: HashMap::new(),
         all_found: true,
+        gateway_is_host: false,
         learn: false,
         hold_lookup: false,
         rsp4: VecDeque::new(),
@@ -354,6 +365,10 @@ impl<F: Future<Output = ()>> Bench<F> {
     fn cycle(&mut self) {
         self.time.set(U::<96>::new(self.now & ((1u128 << 96) - 1)));
         let t = self.t;
+        let mask = self.nd_unreachable.get().raw() as u8;
+        if mask != 0 {
+            self.nd_errors.push(mask);
+        }
         if self.rnd_seq {
             self.rnd.set(U::<64>::from(rnd_of(t)));
         }
@@ -368,7 +383,8 @@ impl<F: Future<Output = ()>> Bench<F> {
             let ip = ip.raw();
             self.lookups.push((true, ip, t));
             let r = self.found(true, ip);
-            self.rsp6.push_back(r);
+            let router = r.found & Bit::from_bool(ip == GW6 && !self.gateway_is_host);
+            self.rsp6.push_back(NdEntry { found: r.found, mac: r.mac, router });
         }
         if let Some(ip) = self.arp_resolve.recv() {
             self.resolves.push((false, ip.raw(), t));
@@ -488,6 +504,15 @@ impl<F: Future<Output = ()>> Bench<F> {
         self.sim.cycle();
         self.t += 1;
         self.now = (self.now + self.tick) & ((1u128 << 96) - 1);
+    }
+
+    // Drive the terminal response of the single ICMPv6 producer.
+    // Its complete NS frames and timer are checked separately in control32.
+    fn finish_nd(&mut self, learned: bool) {
+        self.nd_result.set(U::from(if learned { 1u8 } else { 2u8 }));
+        self.cycle();
+        self.nd_result.set(U::from(0u8));
+        self.run(100);
     }
 
     // Advance one period of the split TX clock observer independently
@@ -1157,6 +1182,22 @@ fn resolution_guard_shares_a_gateway_but_keeps_distinct_targets_independent() {
             b.run(100);
             b.advance(SEC, 64, 80);
             assert_eq!(b.lookups.len(), 4 * usize::from(RES_TRIES));
+            if v6 {
+                // One active target, all four intentions retained. A later
+                // target gets the turn as soon as the previous one finishes.
+                assert_eq!(b.resolves.len(), 1);
+                for (i, &target) in expected.iter().enumerate() {
+                    assert_eq!(b.resolves[i].1, target);
+                    b.finish_nd(false);
+                    b.advance(SEC / 16, 2, 100);
+                }
+                let masks = match expected.len() {
+                    1 => vec![15],
+                    2 => vec![3, 12],
+                    _ => vec![1, 2, 4, 8],
+                };
+                assert_eq!(b.nd_errors, masks);
+            }
             let sent: Vec<_> = b.resolves.iter().map(|&(family, addr, _)| {
                 assert_eq!(family, v6);
                 addr
@@ -1165,6 +1206,153 @@ fn resolution_guard_shares_a_gateway_but_keeps_distinct_targets_independent() {
             assert!(b.reqs.is_empty() && b.misses.is_empty());
         }
     }
+}
+
+struct WarpNd;
+
+impl ConfigSet for WarpNd {
+    const RESOLUTION_SIM_SHIFT: u8 = 16;
+    const LOCAL_MAC: u64 = Board::LOCAL_MAC;
+    const LOCAL_IP4: u32 = Board::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = Board::GATEWAY_IP4;
+    const NETMASK4: u32 = Board::NETMASK4;
+    const GATEWAY_IP6: u128 = Board::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = Board::LOCAL_GUA;
+    const GUA_ENABLED: bool = Board::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = Board::UPSTREAM;
+    const POLL_LOG2: u8 = Board::POLL_LOG2;
+    const PRECISION_LOG2: i8 = Board::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = Board::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = Board::KOD_ENABLE;
+    const RATE_SECRET: u64 = Board::RATE_SECRET;
+    const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
+}
+
+// The 100 MHz guard counts 15 ticks. Phase can steal at most one period.
+// Keep the NTP time source independent from this accelerated divider.
+const ND_PERIOD: usize = 1 << (23 - WarpNd::RESOLUTION_SIM_SHIFT);
+const ND_MIN: usize = 14 * ND_PERIOD;
+const ND_MAX: usize = 15 * ND_PERIOD;
+
+#[test]
+fn neighbor_role_recheck_stops_on_a_host_and_retries_at_the_next_poll() {
+    let mut b = bench_config::<true, WarpNd>();
+    b.gateway_is_host = true;
+    b.slot(0, PEER6_OFF, true, true);
+    b.run(150);
+    assert_eq!(b.resolves.len(), 1);
+    assert_eq!(b.resolves[0].1, GW6);
+    b.finish_nd(true);
+    b.advance(SEC / 32, 1, 200);
+    // Expire the per-neighbor guard independently of the NTP clock.
+    b.run(ND_MAX + 1);
+    b.advance(SEC, 16, 200);
+    assert!(b.reqs.is_empty());
+    assert_eq!(b.resolves.len(), 1, "an answered poll must not resolve indefinitely");
+    assert!(b.nd_errors.is_empty(), "a host response is not a timeout");
+    b.advance(SEC, 16, 200);
+    assert_eq!(b.resolves.len(), 2);
+    b.gateway_is_host = false;
+    b.finish_nd(true);
+    b.advance(SEC / 32, 1, 200);
+    assert_eq!(b.reqs.len(), 1);
+    assert_eq!(b.reqs[0].dst_ip, PEER6_OFF);
+    assert_eq!(b.reqs[0].dst_mac, mac_of(GW6));
+}
+
+#[test]
+fn neighbor_direct_and_routed_polls_share_a_host_mapping_without_sharing_its_role() {
+    let mut b = bench_config::<true, WarpNd>();
+    b.gateway_is_host = true;
+    b.slot(0, PEER6_OFF, true, true);
+    b.slot(1, GW6, true, true);
+    b.run(120);
+    assert_eq!(b.resolves.len(), 1);
+    b.advance(SEC, 32, 120);
+    assert_eq!(b.reqs.len(), 1);
+    assert_eq!(b.reqs[0].dst_ip, GW6);
+    assert_eq!(b.reqs[0].dst_mac, mac_of(GW6));
+    b.finish_nd(true);
+    b.advance(SEC / 2, 16, 120);
+    assert_eq!(b.resolves.len(), 1);
+    assert_eq!(b.reqs.len(), 1);
+}
+
+#[test]
+fn resolution_guard_follows_sfd_for_all_gateway_aliases() {
+    for (slot, alias, phase) in [(1, PEER6_OFF + 1, 0), (2, GW6, 1), (3, PEER6_OFF + 2, ND_PERIOD - 1)] {
+        let mut b = bench_config::<true, WarpNd>();
+        b.all_found = false;
+        b.slot(0, PEER6_OFF, true, true);
+        b.slot(slot, alias, true, true);
+        b.run(100);
+        assert_eq!(b.resolves.len(), 1);
+        assert_eq!(b.resolves[0].1, GW6);
+
+        // A provisional mapping is useful immediately, then disappears
+        // before the next peer starts. The NS is still stuck in TX.
+        b.nd_flight.set(Bit::One);
+        b.run(2);
+        b.tab6.insert(GW6, mac_of(GW6));
+        b.finish_nd(true);
+        b.advance(SEC / 32, 1, 120);
+        assert_eq!(b.reqs.len(), 1);
+        assert_eq!(b.reqs[0].dst_ip, PEER6_OFF);
+        b.tab6.remove(&GW6);
+        b.advance(SEC, 32, 80);
+        b.run((ND_PERIOD + phase - b.t % ND_PERIOD) % ND_PERIOD);
+        assert!(b.t - b.resolves[0].2 > ND_MAX);
+        assert!(b.lookups.len() > 2);
+        assert_eq!(b.resolves.len(), 1, "alias {slot} passed a blocked NS");
+
+        // Drive regular lookup retries across the entire guard, including
+        // a confirmation coincident with the divider's terminal count.
+        b.nd_flight.set(Bit::Zero);
+        b.tick = 1 << 54;
+        b.run(ND_MIN);
+        assert_eq!(b.resolves.len(), 1, "alias {slot} retried too early");
+        b.run(ND_MAX - ND_MIN + 2 * ND_PERIOD);
+        assert_eq!(b.resolves.len(), 2, "alias {slot} never resumed");
+        assert_eq!(b.resolves[1].1, GW6);
+        assert!(b.nd_errors.is_empty());
+    }
+}
+
+#[test]
+fn resolution_guard_skips_held_aliases_without_losing_their_owner() {
+    let mut b = bench_config::<true, WarpNd>();
+    b.all_found = false;
+    b.slot(0, PEER6_OFF, true, true);
+    b.slot(1, PEER6_OFF + 1, true, true);
+    b.slot(2, PEER6, true, true);
+    b.run(100);
+    assert_eq!(b.resolves.len(), 1);
+    assert_eq!(b.resolves[0].1, GW6);
+
+    // Learn on the first flight edge, then lose the cache entry before
+    // the next lookup. Slot 1 is next in round-robin order but guarded.
+    b.nd_flight.set(Bit::One);
+    b.finish_nd(true);
+    b.advance(SEC, 32, 80);
+    assert_eq!(b.resolves.len(), 2);
+    assert_eq!(b.resolves[1].1, PEER6);
+    b.run(ND_MAX);
+
+    // The queued command cannot take ownership of the preceding SFD.
+    // Once its own NS starts, only the on-link target stays held.
+    b.nd_flight.set(Bit::Zero);
+    let confirmed = b.t;
+    b.run(2);
+    b.nd_flight.set(Bit::One);
+    b.run(2);
+    b.finish_nd(true);
+    b.tick = 1 << 54;
+    b.run(ND_MIN - (b.t - confirmed));
+    assert_eq!(b.resolves.len(), 2);
+    b.run(ND_MAX - ND_MIN + 2 * ND_PERIOD);
+    assert_eq!(b.resolves.len(), 3);
+    assert_eq!(b.resolves[2].1, GW6);
+    assert!(b.nd_errors.is_empty());
 }
 
 /// Lookup miss, resolve, retry after the retry delay, hit, request; no miss.
@@ -1201,18 +1389,30 @@ fn tagged_startup_bounds_resolution_and_counts_the_first_real_poll() {
         b.all_found = false;
         b.slot(0, peer, v6, true);
         b.run(300);
-        // Missing neighbour at t = 0, 2, ..., 12 s. At t = 14 s we
-        // should be backing off even though no NTP packet has left.
-        b.advance(14 * SEC, 14 * 64, 50);
-        assert_eq!(b.lookups.len(), 7 * RES_TRIES as usize);
-        // Only NTP time advanced by 14 seconds. The resolution guard
-        // uses the independent network clock (less than 45k cycles here).
-        assert_eq!(b.resolves.len(), 1);
-        assert!(b.reqs.is_empty() && b.misses.is_empty());
-        b.all_found = true;
-        b.advance(61 * SEC, 1, 200);
-        assert!(b.reqs.is_empty());
-        b.advance(SEC, 1, 300);
+        if v6 {
+            // NTP seconds alone cannot time out an in-flight resolution.
+            b.advance(14 * SEC, 14 * 64, 50);
+            assert_eq!(b.lookups.len(), RES_TRIES as usize);
+            assert!(b.nd_errors.is_empty());
+            b.finish_nd(false);
+            assert_eq!(b.nd_errors, [1]);
+            assert_eq!(b.resolves.len(), 1);
+            assert!(b.reqs.is_empty() && b.misses.is_empty());
+            b.all_found = true;
+            b.advance(2 * SEC - SEC / 64, 1, 200);
+            assert!(b.reqs.is_empty());
+            b.advance(SEC / 64, 1, 300);
+        } else {
+            // Seven IPv4 windows at t = 0, 2, ..., 12 s before backoff.
+            b.advance(14 * SEC, 14 * 64, 50);
+            assert_eq!(b.lookups.len(), 7 * RES_TRIES as usize);
+            assert_eq!(b.resolves.len(), 1);
+            assert!(b.reqs.is_empty() && b.misses.is_empty());
+            b.all_found = true;
+            b.advance(61 * SEC, 1, 200);
+            assert!(b.reqs.is_empty());
+            b.advance(SEC, 1, 300);
+        }
         for i in 0..4 {
             assert_eq!(b.reqs.len(), i + 1);
             let q = b.reqs[i].clone();
@@ -2891,4 +3091,141 @@ fn waiting_for_tx_does_not_block_a_different_peer_after_a_step() {
     assert_eq!(b.reqs.len(), 3);
     assert_eq!(b.reqs[2].dst_ip, PEER6);
     assert!(b.misses.is_empty());
+}
+
+#[test]
+fn nd_failure_is_not_replayed_across_a_clock_step_or_disable() {
+    for cancel in [0, 1, 2, 3] {
+        let mut b = bench_profile::<true>();
+        b.all_found = false;
+        b.slot(0, PEER6_OFF, true, true);
+        b.slot(1, PEER6_OFF + 1, true, true);
+        b.run(120);
+        b.advance(SEC, 64, 80);
+        assert_eq!(b.resolves.len(), 1);
+        assert!(b.nd_errors.is_empty());
+        if cancel == 0 {
+            b.now += 1;
+        } else if cancel == 1 {
+            b.now += 1;
+            b.run(150);
+            b.advance(SEC, 64, 80);
+        } else {
+            b.slot(0, PEER6_OFF, true, false);
+            if cancel == 2 {
+                b.run(150);
+            }
+        }
+        b.finish_nd(false);
+        let expected = if cancel >= 2 { vec![2] } else { vec![] };
+        assert_eq!(b.nd_errors, expected);
+        assert!(b.misses.is_empty() && b.reqs.is_empty());
+        b.all_found = true;
+        b.advance(3 * SEC, 96, 90);
+        assert!(b.reqs.iter().any(|q| q.v6));
+        assert_eq!(b.nd_errors, expected);
+    }
+}
+
+#[test]
+fn nd_failure_after_a_real_poll_is_delivered_once_under_backpressure() {
+    let (mut b, q, _) = rfc_poll(true);
+    b.feed(rfc_time_reply(&q, T0));
+    b.all_found = false;
+    b.advance(2 * SEC, 1, 300);
+    b.advance(5 * SEC, 320, 80);
+    assert_eq!(b.resolves.len(), 1);
+    assert!(b.misses.is_empty());
+    b.hold_miss = true;
+    b.finish_nd(false);
+    b.run(500);
+    assert_eq!(b.nd_errors, [1]);
+    assert!(b.misses.is_empty());
+    b.hold_miss = false;
+    b.run(100);
+    assert_eq!(b.misses.len(), 1);
+    assert_eq!(b.misses[0].0, 0);
+    assert!(b.withdrawals.is_empty());
+    b.all_found = true;
+    expect_next_poll(&mut b, 2 * SEC);
+    assert_eq!(b.misses.len(), 1);
+    assert_eq!(b.nd_errors, [1]);
+}
+
+#[test]
+fn nd_success_after_parking_wakes_all_waiters_without_a_loss() {
+    let mut b = bench_profile::<true>();
+    b.all_found = false;
+    for slot in 0..4 {
+        b.slot(slot, PEER6_OFF + slot as u128, true, true);
+    }
+    b.run(100);
+    b.advance(3 * SEC, 192, 90);
+    assert_eq!(b.lookups.len(), 4 * usize::from(RES_TRIES));
+    assert_eq!(b.resolves.len(), 1);
+    b.tab6.insert(GW6, mac_of(GW6));
+    b.finish_nd(true);
+    b.run(600);
+    assert_eq!(b.reqs.len(), 4);
+    assert!(b.reqs.iter().all(|q| q.v6 && q.dst_mac == mac_of(GW6)));
+    assert!(b.misses.is_empty() && b.nd_errors.is_empty());
+}
+
+#[test]
+fn nd_success_releases_its_group_while_another_target_is_resolving() {
+    // Whichever slot SCAN visits first, do not park the successful aliases
+    // behind the following target. No new ND result arrives during the check.
+    for phase in 0..12 {
+        let mut b = bench_profile::<true>();
+        b.all_found = false;
+        for (i, peer) in [PEER6_OFF, PEER6, PEER6_OFF + 1, PEER6_OFF + 2].into_iter().enumerate() {
+            b.slot(i, peer, true, true);
+        }
+        b.run(100);
+        b.advance(SEC, 64, 80);
+        b.run(phase);
+        assert_eq!(b.resolves.len(), 1);
+        assert_eq!(b.resolves[0].1, GW6);
+        b.tab6.insert(GW6, mac_of(GW6));
+        b.finish_nd(true);
+        b.run(400);
+        assert_eq!(b.resolves.len(), 2);
+        assert_eq!(b.resolves[1].1, PEER6);
+        assert_eq!(b.reqs.len(), 3, "phase {phase}");
+        assert!(b.reqs.iter().all(|q| q.v6 && q.dst_mac == mac_of(GW6)));
+        b.finish_nd(false);
+        assert_eq!(b.nd_errors, [2]);
+        assert!(b.misses.is_empty());
+    }
+}
+
+#[test]
+fn nd_failure_skips_denied_aliases_but_reaches_the_other_server_on_that_gateway() {
+    for code in [b"DENY", b"RSTR"] {
+        let mut b = bench_config::<true, BoardFrance>();
+        b.slot(0, PEER6_OFF, true, true);
+        b.until_reqs(1, 300);
+        let q = b.reqs[0].clone();
+        b.confirm(q.t1(), T0);
+        b.all_found = false;
+        b.slot(1, PEER6_OFF, true, true);
+        b.slot(2, PEER6_OFF + 1, true, true);
+        // Arm both slots before advancing time. Slot 2 starts half a second
+        // after arming and needs another seven retry intervals to park.
+        b.run(100);
+        b.advance(3 * SEC / 4, 48, 90);
+        assert_eq!(b.lookups.len(), 1 + 2 * usize::from(RES_TRIES));
+        assert_eq!(b.resolves.len(), 1);
+        assert_eq!(b.resolves[0].1, GW6);
+        b.feed(kod_reply(&q, PEER6_OFF, code));
+        assert_eq!(b.withdrawals, [(0, 0), (1, 0)]);
+        b.finish_nd(false);
+        assert_eq!(b.nd_errors, [4]);
+        assert_eq!(b.misses.len(), 2);
+        b.all_found = true;
+        b.advance(2 * SEC, 1, 300);
+        assert_eq!(b.reqs.len(), 2);
+        assert_eq!(b.reqs[1].dst_ip, PEER6_OFF + 1);
+        assert_eq!(b.nd_errors, [4]);
+    }
 }

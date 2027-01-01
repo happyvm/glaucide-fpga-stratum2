@@ -242,17 +242,17 @@ impl<S: Clock, T: Clock, const TAGGED: bool, const LAUNCH_SFD: bool> Default for
 }
 #[lower]
 impl<S: Clock, T: Clock, const TAGGED: bool, const LAUNCH_SFD: bool>
-    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<TxCompletion, S>, Tx<FrameByte, T>, Out<Bit, T>)>
+    Unit<(Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>), (Tx<TxCompletion, S>, Tx<FrameByte, T>, Out<Bit, T>, Out<Bit, S>)>
     for TxNative32<S, T, TAGGED, LAUNCH_SFD>
 {
     async fn run(
         &mut self,
         (frames, time, sfd, underrun): (Rx<FrameWord32, S>, In<U<96>, S>, In<Bit, T>, In<Bit, T>),
-        (stamps, out, mute): (Tx<TxCompletion, S>, Tx<FrameByte, T>, Out<Bit, T>),
+        (stamps, out, mute, nd_sfd): (Tx<TxCompletion, S>, Tx<FrameByte, T>, Out<Bit, T>, Out<Bit, S>),
     ) {
         let (wt, wr) = chan::<FrameWord32, T>();
         join2(
-            self.store.run((frames, time, sfd, underrun), (stamps, wt, mute)),
+            self.store.run((frames, time, sfd, underrun), (stamps, wt, mute, nd_sfd)),
             self.unpack.run(wr, out),
         )
         .await;

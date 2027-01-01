@@ -53,7 +53,19 @@ def main(compact, sfd, work):
             + rtl[marker:]
         )
         if f == "6":
-            bench = bench.rsplit("endmodule", 1)[0] + (HERE / "guide.svh").read_text()
+            guide = (HERE / "guide.svh").read_text()
+            if "input nud_valid," in rtl:
+                # The local Echo witness does not need parallel DAD/NUD.
+                # Specialize only cover and the negative control after induction.
+                (dad,) = re.findall(r"\.dad_transmits\((\w+)\)", rtl)
+                guide = guide.replace(
+                    "    assume (!cq6_rx_valid",
+                    f"""    // Select ordinary Echo unicast, with no neighbour-control traffic.
+    assume (!nud_valid && !nd_sfd && phy_online && {dad}==0);
+    assume (i6m_rx_data[416:289]==128'hfe800000000000000000000000000002);
+    assume (!cq6_rx_valid""",
+                )
+            bench = bench.rsplit("endmodule", 1)[0] + guide
         run(work / (f + "_cover"), bench, "cover", 28, covers=2, unit="drain")
         run(
             work / (f + "_bad"),

@@ -58,7 +58,7 @@ def guard(ver, index, signed):
                 'cmac' if signed else 'ntp', role='guard')
 
 
-def scenarios():
+def scenarios(icmp4_errors=False):
     # Keep one NTP guard before and after each probe, with no reset between
     # members of a batch. For fragment pairs the two guards bracket the group.
     def batch(ver, *groups):
@@ -79,7 +79,8 @@ def scenarios():
     last = Case('last', v4(u[16:], df=False, frag_offset=2))
     yield 'v4_parts', batch(4, [first, last], [last, first],
         Case('mf_options', v4(u, df=False, mf=True, options=b'\1'*4)),
-        Case('closed_options', v4(udp_ntp(4, 2, port=124), options=b'\1'*4), 'udp'))
+        Case('closed_options', v4(udp_ntp(4, 2, port=124), options=b'\1'*4), 'udp',
+             'port4' if icmp4_errors else 'silent'))
     # Exercise all ten legal lengths and the EOL transition.
     for low, high in ((6, 9), (9, 12), (12, 15), (15, 16)):
         yield f'v4_ihl{low}', batch(4, *[
@@ -91,7 +92,9 @@ def scenarios():
         Case('tlv_min', v4(udp_ntp(4, 2), options=bytes([30, 2, 1, 1])), 'udp', 'ntp'),
         Case('tlv_opaque_value', v4(udp_ntp(4, 3), options=bytes([30, 4, 131, 137])), 'udp', 'ntp'))
     yield 'v4_invalid', batch(4, *[
-        Case(name, v4(u, options=bytes.fromhex(options))) for name, options in [
+        Case(name, v4(u, options=bytes.fromhex(options)),
+             response='parameter4' if icmp4_errors and name == 'length_zero' else 'silent')
+        for name, options in [
             ('length_zero', '1e 00 00 00'), ('length_one', '1e 01 00 00'),
             ('length_missing', '01 01 01 1e'), ('overrun', '01 01 01 1e 06 bb 00 00'),
             ('after_eol', '00 01 00 00'), ('lsrr', '83 03 04 00'), ('ssrr', '89 03 04 00')]])
@@ -159,13 +162,13 @@ def scenarios():
                                    'atomic', 'port', 'sent'))
 
 
-def build(top, folder):
+def build(top, folder, extra_sources=()):
     folder.mkdir(parents=True, exist_ok=True)
     for name, source in [('watch.sv', X/'watch.sv'), ('leap.sv', replay.LEAP)]:
         (folder/name).write_text(source.read_text().replace('dut.tsfd', 'dut.mii_tx.o_sfd'))
     subprocess.run(['iverilog', '-g2012', '-DGLAUCIDE_SEPARATE_PHY_RESET', *replay.ordinary_flags(top),
                     '-DCHECK_METADATA', '-s', 'arty_channels_tb', '-s', 'observe', '-s', 'x02_watch',
-                    '-s', 'ip_watch', '-s', 'integrity_monitor', '-o', 'sim', top, TB,
+                    '-s', 'ip_watch', '-s', 'integrity_monitor', '-o', 'sim', top, *extra_sources, TB,
                     'leap.sv', 'watch.sv', HERE/'watch.sv', HERE.parent/'integrity/monitor.sv'],
                    cwd=folder, check=True, timeout=60)
 
@@ -239,6 +242,15 @@ def reply(case, ver, frame, identity, stamp):
     assert identity == 0
     if ver == 4:
         assert proto == 1 and not ip.options
+        if case.response in ('port4', 'parameter4'):
+            # Both batches start with a fresh error slot. Later malformed
+            # options in the same batch must still be silent.
+            kind = (3, 3, 0) if case.response == 'port4' else (12, 0, 21)
+            assert (data[0], data[1], data[4]) == kind and data[5:8] == bytes(3)
+            assert csum.internet_checksum(data) == 0
+            length = 4*(case.packet[0] & 15) + 8
+            assert data[8:] == case.packet[:length]
+            return case.response, length
         assert icmp.IcmpEcho.parse(data) == icmp.IcmpEcho(0, 123, 7, b'0123456789abcdef')
         return 'echo', 0
     assert proto == 58
@@ -313,6 +325,7 @@ def inspect(batch, cases, ev):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--icmp4-errors', action='store_true', help='split R02 IPv4 error transmitter')
     parser.add_argument('rtl', type=Path)
     parser.add_argument('work', type=Path)
     parser.add_argument('--recheck', action='store_true', help='inspect existing logs only')
@@ -323,7 +336,7 @@ def main():
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(('batch index role name family ip_bytes outer_protocol expected_ip observed_ip '
                      'expected_tx observed_tx error_path cooldown_net quote_bytes rx_tx_sfd_ns').split())
-    for batch, cases in scenarios():
+    for batch, cases in scenarios(args.icmp4_errors):
         if not args.recheck:
             simulate(folder, batch, cases)
         ev = score._events((folder/f'{batch}.log').read_text().splitlines())

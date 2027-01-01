@@ -1,0 +1,33 @@
+top 8c6888791b522021575646af02856ca6ca677151da513c963f76d61b479fd773
+capture PASS assert=19 cover=7
+queue PASS assert=27 cover=17
+wrap PASS assert=0 cover=3
+accuracy PASS assert=14 cover=11
+retirement PASS assert=8 cover=5
+watchdog PASS assert=5 cover=3
+recovery PASS assert=0 cover=2
+rotate PASS commits=192 reads=192 confirmed=96 rejected=96 aborts=9 blocked_full=1
+target_order rejected
+target_read rejected
+target_bit rejected
+marker rejected
+limit rejected
+drop_bias rejected
+lower rejected
+fallback rejected
+t3_halves rejected
+bad_receipt rejected
+wrong_stamp rejected
+threshold rejected
+shorten rejected
+window rejected
+stale_push rejected
+stale_pop rejected
+wrong_tag rejected
+wrong_write rejected
+wrong_read rejected
+no_capture rejected
+one_word rejected
+no_deadline rejected
+too_early rejected
+after_sfd rejected

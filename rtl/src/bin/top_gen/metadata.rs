@@ -27,6 +27,8 @@ enum Encoding {
     // Use one differing bit, not a wide comparator. A separate raw field
     // (family or multicast) may override the two unicast alternatives.
     Pair(u128, u128, Option<(&'static str, bool, u128)>),
+    // Both configured unicast sources, plus :: for a DAD solicitation.
+    PairOrZero(u128, u128),
     // A raw flag selects which of two pairs shares the discriminator bit.
     ByFlag(&'static str, [u128; 2], [u128; 2]),
 }
@@ -64,6 +66,7 @@ fn specialize<T: Value>(rtl: &mut String, module: &str, name: &str, rules: &[(&s
             }
             Fixed(_) => 0,
             Pair(..) | ByFlag(..) => 1,
+            PairOrZero(..) => 2,
         };
         fields.push((field, enc, width));
         width += n;
@@ -92,6 +95,23 @@ fn specialize<T: Value>(rtl: &mut String, module: &str, name: &str, rules: &[(&s
                 format!("{{{}'b0, {}}}", size - n, bits("stored", offset, n))
             }
             Fixed(v) => format!("valid ? {} : {size}'b0", constant(v)),
+            PairOrZero(a, b) => {
+                assert_ne!(a, b);
+                assert!(a != 0 && b != 0);
+                // The first wire identifies one address unambiguously.
+                // With that bit clear, any set bit of the other address
+                // distinguishes it from ::. No 128-bit comparison in RTL.
+                let bit = (a ^ b).trailing_zeros() as usize;
+                let (first, other) = if (a >> bit) & 1 == 1 { (a, b) } else { (b, a) };
+                pack.push(bits(&tx, lo + bit, 1));
+                pack.push(bits(&tx, lo + other.trailing_zeros() as usize, 1));
+                format!(
+                    "valid ? (stored[{}] ? {} : stored[{offset}] ? {} : {size}'b0) : {size}'b0",
+                    offset + 1,
+                    constant(first),
+                    constant(other)
+                )
+            }
             ByFlag(flag, first, second) => {
                 let &(_, Raw, index) = fields.iter().find(|f| f.0 == flag).unwrap() else {
                     panic!("missing raw selector {flag}")
@@ -413,6 +433,13 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
     specialize::<UdpTxReq>(rtl, core, "uq4", &[("len", length)]);
     specialize::<Udp6TxReq>(rtl, core, "uq6", &[("src_ip", local6), ("len", length)]);
 
+    // Carry :: from ICMPv6 through the error mux and the IP arbiter.
+    // If the second constant is zero, the ordinary pair already covers ::.
+    let control6 = if C::DAD_TRANSMITS != 0 && gua != 0 {
+        PairOrZero(ll, gua)
+    } else {
+        local6
+    };
     for name in ["ie6r", "ic6r", "ut6r", "a6r"] {
         let next = match name {
             "ut6r" => Fixed(17),
@@ -420,7 +447,7 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
             _ => Fixed(58),
         };
         let mut rules = vec![
-                ("src_ip", local6),
+                ("src_ip", if name == "ut6r" { local6 } else { control6 }),
                 ("next", next),
                 ("hop", Pair(64, 255, None)),
             ];
@@ -452,12 +479,20 @@ mod tests {
         assert!(rtl.contains(&instance("s6m", 284, "compact_")));
         assert!(rtl.contains(&instance("n4m", 203, "compact_")));
         assert!(rtl.contains(&instance("open6m", 273, "compact_")));
+        assert!(rtl.contains(&instance("ie6r", 195, "compact_")));
+        assert!(rtl.contains(&instance("ic6r", 195, "compact_")));
+        assert!(rtl.contains(&instance("a6r", 196, "compact_")));
+        assert!(rtl.contains(&instance("ut6r", 179, "compact_")));
     }
 
     #[test]
     fn rebuilds_address_from_selected_profile() {
         fn check<C: ConfigSet>() {
             let rtl = split_board::<C>(None, Channels::Compact);
+            let extra = usize::from(C::DAD_TRANSMITS != 0 && C::LOCAL_GUA != 0);
+            for (name, width) in [("ie6r", 194), ("ic6r", 194), ("a6r", 195)] {
+                assert!(rtl.contains(&instance(name, width + extra, "compact_")));
+            }
             let unpack = rtl
                 .lines()
                 .find(|line| line.contains("cm_unpack = "))

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native IPv4/IPv6 header admission, atomic IPv6 UDP fragments and payload trimming.
-use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::csum::csum_ok;
 use super::eth_rx::EthMeta;
 use super::ipv4_rx::IpMeta;
@@ -53,6 +53,18 @@ fn ipv4_option_byte(state: U<11>, byte: U<8>) -> U<11> {
         | (bad.zext::<11>() << 10u32)
 }
 
+// ICMP Parameter Problem points to the first offending octet. The option
+// parser owns admission. This observer never changes that decision.
+#[lower]
+fn option_fault(state: U<11>, byte: U<8>, offset: U<6>, end: U<6>) -> Bit {
+    let at_type = Bit::from(state.slice::<0, 10>() == 0u8);
+    let room = (end - offset).zext::<8>() + 1u8; // Length includes the preceding type
+    let bad_length = state.bit(8) & (Bit::from(byte < 2u8) | Bit::from(byte > room));
+    let missing = at_type & Bit::from(byte > 1u8) & Bit::from(offset + 1u8 == end);
+    let padding = state.bit(9) & Bit::from(byte != 0u8);
+    !state.bit(10) & (bad_length | missing | padding)
+}
+
 #[derive(Trace, Default)]
 pub struct IpClass32<const V6: bool> {
     pub active: Reg<Bit>,
@@ -80,27 +92,35 @@ impl<const V6: bool>
             Rx<PrefixHead32>,
             Rx<FrameWord32>,
             In<U<32>>,
-            In<U<128>>,
-            In<U<128>>,
-            In<Bit>,
-            In<U<24>>,
-        ),
-        (Tx<IpDesc32>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>),
-    > for IpClass32<V6>
-{
-    async fn run(
-        &mut self,
-        (em, head, words, ip, ll, gua, gv, sn): (
-            Rx<EthMeta>,
-            Rx<PrefixHead32>,
-            Rx<FrameWord32>,
             In<U<32>>,
             In<U<128>>,
             In<U<128>>,
             In<Bit>,
             In<U<24>>,
+            In<U<2>>,
         ),
-        (im, iw, um, uw): (Tx<IpDesc32>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>),
+        (Tx<IpDesc32>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>,
+            Out<U<128>>, Out<U<48>>, Out<U<52>>),
+    > for IpClass32<V6>
+{
+    async fn run(
+        &mut self,
+        (em, head, words, ip, netmask, ll, gua, gv, sn, assigned): (
+            Rx<EthMeta>,
+            Rx<PrefixHead32>,
+            Rx<FrameWord32>,
+            In<U<32>>,
+            In<U<32>>,
+            In<U<128>>,
+            In<U<128>>,
+            In<Bit>,
+            In<U<24>>,
+            In<U<2>>,
+        ),
+        (im, iw, um, uw, quote4, mac4, observe4): (
+            Tx<IpDesc32>, Tx<FrameWord32>, Tx<IpDesc32>, Tx<FrameWord32>,
+            Out<U<128>>, Out<U<48>>, Out<U<52>>,
+        ),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -125,21 +145,32 @@ impl<const V6: bool>
             let ip_len = mux(v6, h.data.slice::<272, 16>(), tl - ipv4_header_len);
             let s4 = src.slice::<0, 32>();
             let hi = s4.slice::<24, 8>();
-            let src4 = Bit::from(hi != 0u8)
+            // The configured mask only describes our own subnet. /31 and
+            // /32 have no directed broadcast (RFC 3021, section 2.2).
+            let mask = netmask.get();
+            let directed = Bit::from(mask < 0xffff_fffeu32)
+                & Bit::from(s4 == (ip.get() | !mask));
+            let src4 = !directed
+                & Bit::from(hi != 0u8)
                 & Bit::from(hi != 127u8)
                 & Bit::from(hi < 224u8)
                 & Bit::from(s4 != ip.get());
+            // Final delivery does not decrement TTL or require a minimum
+            // value (RFC 1122 section 3.2.1.7). Preserve it in the descriptor.
             let basic4 = Bit::from(h.data.slice::<156, 4>() == 4u8)
                 & Bit::from(ihl >= 5u8)
                 & !e.multicast
                 & !e.src.bit(40)
                 & Bit::from((h.data.slice::<96, 16>() & 0x3fffu16) == 0u8)
-                & Bit::from(hop != 0u8)
                 & Bit::from(tl > ipv4_header_len)
                 & src4
                 & Bit::from(dst.slice::<0, 32>() == ip.get());
             let own_ll = Bit::from(dst == ll.get());
-            let own = (own_ll | (gv.get() & Bit::from(dst == gua.get()))) & !e.dst.bit(40);
+            // Gate unicast before either UDP path (including atomic fragments)
+            // and echo. Keep multicast reception open throughout DAD.
+            let own = ((assigned.get().bit(0) & own_ll)
+                | (assigned.get().bit(1) & gv.get() & Bit::from(dst == gua.get())))
+                & !e.dst.bit(40);
             let snaddr =
                 U::<128>::from(0xff0200000000000000000001ff000000u128) | sn.get().zext::<128>();
             let snmac = U::<48>::from(0x3333ff000000u64) | sn.get().zext::<48>();
@@ -163,8 +194,7 @@ impl<const V6: bool>
             let w = words.head();
             let word_available = Bit::from(words.peek().is_some());
             let scan_options = !v6 & h.complete & h.payload & basic4
-                & Bit::from(ihl > 5u8)
-                & (Bit::from(outer_proto == 1u8) | Bit::from(outer_proto == 17u8));
+                & Bit::from(ihl > 5u8);
             let opt_done = self.opt_done.get();
             let opt_count = self.opt_count.get();
             let opt_first = Bit::from(opt_count == 0u8);
@@ -267,6 +297,34 @@ impl<const V6: bool>
             let room = (fi & iw.ready()) | (fu & uw.ready());
             let take = self.active.get() & Bit::from(words.peek().is_some()) & (!emit | room);
             let _ = words.recv_if(take | skip_frag_word | take_opt);
+
+            // Passive error path on the split top. Never wait for an ICMP
+            // error slot. Only unicast, unfragmented IPv4 with a complete
+            // checksum and at least eight bytes to quote can start capture.
+            let opt_pos = U::<6>::from(20u8) + (opt_count.zext::<6>() << 2u32);
+            let opt_end = ipv4_header_len.slice::<0, 6>();
+            let bad0 = option_fault(opt_state, w.data.slice::<24, 8>(), opt_pos, opt_end);
+            let bad1 = option_fault(opt_lane0, w.data.slice::<16, 8>(), opt_pos+1u8, opt_end);
+            let bad2 = option_fault(opt_lane1, w.data.slice::<8, 8>(), opt_pos+2u8, opt_end);
+            let bad3 = option_fault(opt_lane2, w.data.slice::<0, 8>(), opt_pos+3u8, opt_end);
+            let fault = mux(bad0, opt_pos, mux(bad1, opt_pos+1u8,
+                mux(bad2, opt_pos+2u8, mux(bad3, opt_pos+3u8, U::<6>::from(0u8)))));
+            let observe = !v6 & take_h & h.complete & h.payload & basic4
+                & csum_ok(header_sum) & Bit::from(outer_proto != 1u8)
+                & Bit::from(ip_len >= 8u8) & Bit::from(tl <= 1500u16)
+                & (Bit::from(ihl == 5u8) | (opt_done & !self.opt_ended_frame.get()));
+            quote4.set(h.data.slice::<32, 128>());
+            mac4.set(e.src);
+            // 51:46 pointer, 45:42 option index, 41 bad options, 40 header,
+            // 39 option, 38 payload, 37 error, 36 last, 35:32 keep, 31:0 data.
+            observe4.set(fault.concat::<4, 10>(opt_count)
+                .concat::<1, 11>((!options_ok).zext::<1>())
+                .concat::<1, 12>(observe.zext::<1>())
+                .concat::<1, 13>(take_opt.zext::<1>())
+                .concat::<1, 14>(take.zext::<1>())
+                .concat::<1, 15>(w.err.zext::<1>())
+                .concat::<1, 16>(w.last.zext::<1>())
+                .concat::<4, 20>(w.keep).concat::<32, 52>(w.data));
             let keep = mux(
                 Bit::from(count > left),
                 word_keep(left.slice::<0, 3>()),

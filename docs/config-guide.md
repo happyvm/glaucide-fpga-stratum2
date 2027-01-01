@@ -16,10 +16,11 @@ clés serveur est lu lors de l’exécution de `top_gen`. Ces étapes sont disti
 | `LOCAL_MAC` | `u64` | adresse MAC de la carte, octet 0 (le premier sur le fil) dans l'octet de poids fort, p. ex. `0x02_4E_54_50_00_01` | 48 bits, **unicast** (bit 0 de l'octet 0 à zéro) : vérifié à la compilation. Choisissez une adresse administrée localement (bit 1 de l'octet 0 à un, p. ex. `02:...`) |
 | `LOCAL_IP4` | `u32` | adresse IPv4, premier octet en poids fort (`0xC000_020A` = 192.0.2.10) | non vérifiée |
 | `GATEWAY_IP4` | `u32` | passerelle IPv4 (résolue par ARP) | non vérifiée ; sert aux destinations hors du masque |
-| `NETMASK4` | `u32` | masque IPv4 (`0xFFFF_FF00` = /24) | non vérifié (continuité des bits à 1 non contrôlée) |
+| `NETMASK4` | `u32` | masque IPv4 du routage et du [contrôle de la diffusion dirigée locale en source](reports/r02-20270101/ipv4/README.md) (`0xFFFF_FF00` = /24) | utiliser un masque contigu, continuité non vérifiée à la compilation |
 | `GATEWAY_IP6` | `u128` | passerelle IPv6 : routeur, en pratique son adresse lien-local (`fe80::1`) ou globale | ni multicast (`ff00::/8`) ni `::` : vérifié à la compilation |
 | `LOCAL_GUA` | `u128` | adresse IPv6 globale **statique** | ses **24 bits de poids faible = ceux de l'adresse lien-local** : vérifié à la compilation (voir 2) |
 | `GUA_ENABLED` | `bool` | l'adresse globale est utilisée | si faux, la carte n'a que son adresse lien-local |
+| `DAD_TRANSMITS` | `u8` | nombre de sollicitations par adresse pour la [détection d’adresse dupliquée](reports/r02-nd6-20270101/dad/README.md) sur le top scindé | `1` sur `BoardFrance`, `0` par défaut (désactivé). Une valeur non nulle exige que tous les amonts actifs soient IPv4. |
 | `UPSTREAM` | `[(bool, u128, bool); 4]` | quatre emplacements d'amont : (est IPv6, adresse, activé). Une adresse IPv4 occupe les 32 bits de poids faible | pas de nom DNS ; un emplacement désactivé (`(false, 0, false)`) est ignoré |
 | `POLL_LOG2` | `u8` | intervalle d'interrogation en puissance de deux secondes (6 = 64 s) | 4 à 10 : vérifié à la compilation |
 | `PRECISION_LOG2` | `i8` | champ *precision* des réponses (-24 = environ 60 ns) | non vérifié |
@@ -57,10 +58,27 @@ l'EUI-64 complet. Exemple : MAC `02:4e:54:50:00:01` impose une adresse globale s
 - **IPv6** : l'amont est joint directement s'il est dans `fe80::/10`, ou si `GUA_ENABLED` et que ses 64 bits de
   poids fort sont ceux de `LOCAL_GUA` (le préfixe est supposé /64) ; sinon via `GATEWAY_IP6`.
   L'adresse source est la lien-local pour un amont `fe80::/10`, sinon l'adresse globale si activée.
+  Pour un amont hors lien, la passerelle doit annoncer son [rôle de routeur](reports/r02-nd6-20270101/cache/README.md)
+  avec le drapeau `R=1`. Une MAC d’hôte reste utilisable pour joindre cet hôte directement.
+  Si la passerelle perd son rôle, le client vérifie à nouveau le prochain saut.
+  Une réponse qui confirme `R=0` interrompt cette tentative hors lien. Le prochain sondage suit le calendrier NTP habituel.
+  Pour les amonts IPv6, sélectionner `DAD_TRANSMITS=0`. Sur ce profil, la [vérification de joignabilité](reports/r02-nd6-20270101/nud/README.md)
+  est automatique. Après trois sollicitations unicast sans réponse et le dernier délai complet, le prochain
+  sondage NTP relance la résolution. Sa date dépend de l’intervalle de sondage configuré.
   **Piège avec `Board`** : l'amont `2001:db8::1` n'a pas le même /64 que `2001:db8:0:1::50:1` ; la requête part
   donc vers `fe80::1` (la passerelle), pas directement.
 - **Réponses** : un amont n'est reconnu que si l'adresse source de la réponse est exactement son adresse
   configurée et le port source 123.
+
+### Conditions du profil France
+
+La [relecture de R02](reports/r02-20270101/finale/README.md) précise les hypothèses à vérifier avant déploiement. Réserver l’adresse IPv4 et une MAC unique sur le lien. Le circuit ne détecte pas lui-même un doublon IPv4. Vérifier que la route statique suffit sans redirection et que la MAC du dernier saut permet d’envoyer la réponse.
+
+Avec `--fr-upstream`, `top_gen` inscrit dans le servo la seconde UTC de génération du Verilog. Pour une construction reproductible, définir `SOURCE_DATE_EPOCH` en secondes Unix décimales et vérifier le message `France cold-start floor`. Conserver cette valeur avec l’image. Les versions claire et mixte appliquent le [même contrôle initial](reports/r02-20270101/cold/README.md). Une date de génération trop avancée maintient le serveur en strate 16 tant que les premières corrections restent en dessous.
+
+Le [retour d’erreur ICMPv4](reports/r02-20270101/icmp4/README.md) du top scindé est automatique. Une erreur peut être admise toutes les 100 ms pour l’ensemble des sources. Le silence reste possible lorsqu’une erreur attend la transmission.
+
+Le [DAD IPv6](reports/r02-nd6-20270101/dad/README.md) suppose la livraison des groupes multicast nécessaires sans rapport MLD et sans retour local des propres sondes de la carte. Le profil France l’active avec des amonts IPv4. Les essais de [joignabilité des amonts IPv6](reports/r02-nd6-20270101/nud/README.md) utilisent un profil distinct, DAD désactivé.
 
 ### Choix des amonts
 
@@ -73,7 +91,8 @@ Les autres codes de strate zéro, dont `INIT` et `STEP`, laissent le sondage en 
 Voir les [risques associés](security.md#refus-des-amonts-r02).
 
 Avec `RANDOMIZE_UPSTREAM_PORT = true`, chaque association reçoit un port distinct de la plage
-49 152 à 65 535, conservé entre sondages. Avec la valeur par défaut `false`, utilisée par
+49 152 à 65 535, conservé entre sondages. Les deux bits de poids faible identifient l’emplacement,
+soit 4 096 valeurs par association. Avec la valeur par défaut `false`, utilisée par
 `BoardChrony`, les associations utilisent toutes UDP/123. Si plusieurs ciblent la même adresse,
 le [premier emplacement en attente](../rtl/src/ntp_client32.rs#L828) par ordre d’indice a priorité.
 En cas d’erreur d’origine ou de CMAC, les autres sondes ouvertes ne sont pas examinées.
@@ -132,7 +151,7 @@ cargo run --offline --locked --release -p ntp_fpga --bin top_gen -- \
 | Option de profil scindé | Jeu | Amonts |
 |---|---|---|
 | Aucune | `Board` | Adresses de documentation |
-| `--fr-upstream` | `BoardFrance` | Quatre amonts IPv4, NTP classique |
+| `--fr-upstream` | `BoardFranceOf<GenerationDate>` | Quatre amonts IPv4, NTP classique |
 | `--aconet-upstream` | `BoardAconet` | Un amont IPv4 |
 | `--cmac-upstream` | `BoardChrony` | [Configuration de banc](bringup-debug.md#chrony-local-comme-amont-aes-cmac), au moins un amont actif signé |
 
@@ -171,6 +190,7 @@ Ils s'exécutent quand le jeu est utilisé (`Checks::<C>::OK`, forcé par `Confi
 | `GATEWAY_IP6` multicast ou `::` | `GATEWAY_IP6 must not be multicast (ff00::/8) nor unspecified (::)` |
 | `LOCAL_MAC` non unicast, ou qui dépasse 48 bits | `LOCAL_MAC must be a 48-bit unicast address` |
 | 24 bits de poids faible de `LOCAL_GUA` différents de ceux de l'adresse lien-local | `LOCAL_GUA and the link-local address must share their low 24 bits (one sn_low)` |
+| `DAD_TRANSMITS` non nul avec un amont IPv6 actif | `local DAD currently requires IPv4-only upstream associations` |
 | `RATE_SECRET` mal réparti sur les suites contrôlées | `RATE_SECRET spreads consecutive addresses badly (rate-limiter hash): pick another value with tools/gen_rate_secret.py` |
 | `POLL_LOG2` hors de 4..=10 | `POLL_LOG2 must be in 4..=10` |
 

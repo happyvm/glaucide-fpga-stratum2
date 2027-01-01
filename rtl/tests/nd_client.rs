@@ -12,11 +12,10 @@ mod rx_adapters;
 #[path = "support/native_tx_adapters.rs"]
 mod tx_adapters;
 use crate::cosim::Running;
-use ntp_fpga::arp::ArpEntry;
 use ntp_fpga::eth_rx::EthMeta;
 use rx_adapters::Eth as EthRx;
 use ntp_fpga::eth_tx::EthHdr;
-use ntp_fpga::icmpv6::NdLearn;
+use ntp_fpga::icmpv6::{NdEntry, NdLearn};
 type Icmpv6 = rx_adapters::Icmp6<ntp_fpga::arp::Board>;
 use ntp_fpga::ipv6_rx::Ip6Meta;
 use rx_adapters::V6 as Ipv6Rx;
@@ -25,7 +24,7 @@ use tx_adapters::Ip6 as Ipv6Tx;
 use ntp_fpga::nbr_cache::NbrCache;
 use ntp_fpga::stream::{FrameByte, RxStamp};
 use tx_adapters::Arb as TxArb;
-use txhdl::comp::{chan, join2, signal, DefaultClock, Unit};
+use txhdl::comp::{chan, join2, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 const MAC: u64 = 0x0200_0000_0001;
@@ -156,7 +155,11 @@ struct Sent {
 struct Bench {
     frames: Vec<(usize, Vec<u8>)>,
     resolves: Vec<(usize, u128)>,
+    /// Simulate a stopped MAC by delaying NS confirmations until this cycle.
+    release_sfd: usize,
     lookups: Vec<(usize, u128)>,
+    /// UDP accepted a datagram using the last lookup result.
+    uses: Vec<usize>,
     flush: Vec<usize>,
     gua_off: bool,
     cycles: usize,
@@ -165,12 +168,20 @@ struct Bench {
 #[derive(Debug, Default)]
 struct Out {
     sent: Vec<Sent>,
-    /// (cycle, ip, mac) seen on icmpv6's `learn` output.
+    /// (cycle, ip, mac) for completions of an outstanding resolution.
     learns: Vec<(usize, u128, u64)>,
     /// (stale, router) on the same accepted transactions.
     learn_flags: Vec<(bool, bool)>,
-    /// (cycle, found, mac) of the cache.
-    rsp: Vec<(usize, bool, u64)>,
+    /// Refresh attempts are separate. Only the cache knows whether the target exists.
+    updates: Vec<NdLearn>,
+    /// Ordered cache responses (found, mac, router).
+    rsp: Vec<(bool, u64, bool)>,
+    /// First cycle of each unicast probe offered to the stopped consumer.
+    probes: Vec<(usize, u128, u64)>,
+}
+
+fn response(r: NdEntry) -> (bool, u64, bool) {
+    (r.found.to_bool(), r.mac.raw() as u64, r.router.to_bool())
 }
 
 fn run(b: &Bench) -> Out {
@@ -220,10 +231,15 @@ fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
     let (opl_t, opl) = chan::<FrameByte, DefaultClock>();
     let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (rs_t, rs_r) = chan::<U<128>, DefaultClock>();
+    let (sfd_o, sfd) = signal::<Bit, DefaultClock>();
     let (ln_t, ln_r) = chan::<NdLearn, DefaultClock>();
     let (cl_t, cl_r) = chan::<NdLearn, DefaultClock>();
     let (lk_t, lk_r) = chan::<U<128>, DefaultClock>();
-    let (rsp_t, rsp_r) = chan::<ArpEntry, DefaultClock>();
+    let (rsp_t, rsp_r) = chan::<NdEntry, DefaultClock>();
+    let (used_o, used) = signal::<Bit, DefaultClock>();
+    let (valid_o, valid) = signal::<Bit, DefaultClock>();
+    let (addr_o, addr) = signal::<U<128>, DefaultClock>();
+    let (dst_o, dst) = signal::<U<48>, DefaultClock>();
     let (mut d_eth, mut d_rx, mut d_icmp, mut d_tx, mut d_arb, mut d_cache) = (
         EthRx::default(),
         Ipv6Rx::default(),
@@ -232,6 +248,8 @@ fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
         TxArb::default(),
         ntp_fpga::nbr_cache::NbrCacheWith::<T>::default(),
     );
+    let (in_flight, attempts, resolving) =
+        (d_icmp.native.in_flight, d_icmp.native.attempts, d_icmp.native.resolving);
     let mut sim = Running::new(join2(
         join2(
             crate::cosim::replay_run!(d_eth, (in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
@@ -239,10 +257,14 @@ fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
         ),
         join2(
             join2(
-                crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
+                crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r, sfd), (rq_t, op_t, ln_t)),
                 join2(
                     crate::cosim::replay_run!(d_tx, (rq, op), (h3_t, p3_t)),
-                    crate::cosim::replay_run!(d_cache, (cl_r, lk_r, fl), (rsp_t,)),
+                    crate::cosim::replay_run!(
+                        d_cache,
+                        (cl_r, lk_r, fl, used, tie(U::<3>::from(RX_IDLE))),
+                        (rsp_t, valid_o, addr_o, dst_o),
+                    ),
                 ),
             ),
             crate::cosim::replay_run!(d_arb, (h0, p0, h1, p1, h2, p2, h3, p3), (oh_t, opl_t)),
@@ -254,8 +276,12 @@ fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
     let mut open: Vec<FrameByte> = vec![];
     let (mut fi, mut bi, mut ri, mut li, mut stamps) = (0usize, 0usize, 0usize, 0usize, 0u64);
     let mut fwd: Option<NdLearn> = None;
+    let mut launch = Bit::Zero;
+    let mut pending = None;
+    let mut offering = false;
     for t in 0..b.cycles {
         fl_o.set(Bit::from_bool(b.flush.contains(&t)));
+        used_o.set(Bit::from_bool(b.uses.contains(&t)));
         if stamps < b.frames.len() as u64 && st_t.ready().to_bool() {
             stamps += 1;
             st_t.send(RxStamp::from(stamps));
@@ -282,8 +308,13 @@ fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
         // icmpv6.learn -> cache.learn (recorded on the way).
         if fwd.is_none() {
             if let Some(l) = ln_r.recv() {
-                out.learns.push((t, l.ip.raw(), l.mac.raw() as u64));
-                out.learn_flags.push((l.stale.to_bool(), l.router.to_bool()));
+                if l.update.to_bool() {
+                    out.updates.push(l);
+                } else {
+                    assert!(!l.from_ns.to_bool() && l.has_mac.to_bool());
+                    out.learns.push((t, l.ip.raw(), l.mac.raw() as u64));
+                    out.learn_flags.push((l.stale.to_bool(), l.router.to_bool()));
+                }
                 fwd = Some(l);
             }
         }
@@ -294,7 +325,7 @@ fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
             }
         }
         if let Some(r) = rsp_r.recv() {
-            out.rsp.push((t, r.found.to_bool(), r.mac.raw() as u64));
+            out.rsp.push(response(r));
         }
         if let Some(h) = oh.recv() {
             hdrs.push((h.dst.raw() as u64, h.ethertype.raw() as u16));
@@ -304,12 +335,32 @@ fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
             open.push(x);
             if x.last.to_bool() {
                 let (d, e) = hdrs[out.sent.len()];
-                let data = open.iter().map(|b| b.data.raw() as u8).collect();
+                let data: Vec<u8> = open.iter().map(|b| b.data.raw() as u8).collect();
+                if data.get(40) == Some(&135) && !x.err.to_bool() {
+                    let target = u128::from_be_bytes(data[48..64].try_into().unwrap());
+                    assert!(pending.replace(target).is_none(), "overlapping solicitations");
+                }
                 out.sent.push(Sent { dst_mac: d, ethertype: e, data, err: x.err.to_bool() });
                 open.clear();
             }
         }
+        // This byte-stream bench stops at the Ethernet arbiter. The mock
+        // MAC confirms only complete NS frames, never an NA or echo reply.
+        if let Some(target) = pending {
+            assert!(in_flight.get().to_bool());
+            assert_eq!(resolving.get().raw(), target);
+            assert_eq!(attempts.get().raw(), 0, "no retry is due on this short bench");
+            if t >= b.release_sfd {
+                launch = !launch;
+                sfd_o.set(launch);
+                pending = None;
+            }
+        }
         sim.cycle();
+        if valid.get().to_bool() && !offering {
+            out.probes.push((t, addr.get().raw(), dst.get().raw() as u64));
+        }
+        offering = valid.get().to_bool();
     }
     assert!(open.is_empty(), "a frame was left open");
     assert_eq!(hdrs.len(), out.sent.len(), "a hdr without its frame");
@@ -332,6 +383,19 @@ fn bench(frames: Vec<(usize, Vec<u8>)>, resolves: Vec<(usize, u128)>, cycles: us
 
 // ------------------------------------------------------------ NS generation
 
+/// Queue all commands at once. Each reply releases the producer for the
+/// next target, even while another resolution is pending in the channel.
+fn resolve_in_order(targets: &[u128]) -> Out {
+    let frames = targets.iter().enumerate().map(|(i, &target)| {
+        (200 + 300 * i, na_frame(target, &opt(2, PEER_MAC), ns_src(target)))
+    }).collect();
+    let resolves = targets.iter().map(|&target| (0, target)).collect();
+    let out = run(&bench(frames, resolves, 300 * targets.len() + 200));
+    let learned: Vec<_> = out.learns.iter().map(|&(_, target, _)| target).collect();
+    assert_eq!(learned, targets);
+    out
+}
+
 #[test]
 fn ns_literals_from_python_model() {
     // tools/golden/responder.py::solicit (checked against scapy), full frames.
@@ -340,7 +404,7 @@ fn ns_literals_from_python_model() {
         (PEER_LL, "3333ff00000202000000000186dd6000000000203afffe80000000000000000000fffe000001ff0200000000000000000001ff00000287007c9700000000fe80000000000000000000fffe0000020101020000000001"),
         (FAR, "3333ff34567802000000000186dd6000000000203aff20010db8000000000000000000000001ff0200000000000000000001ff34567887007a780000000020010db8123456789abcdef0123456780101020000000001"),
     ];
-    let o = run(&bench(vec![], lit.iter().map(|(t, _)| (0usize, *t)).collect(), 400));
+    let o = resolve_in_order(&lit.map(|(target, _)| target));
     let want: Vec<(u64, Vec<u8>)> = lit
         .iter()
         .map(|(_, h)| {
@@ -359,7 +423,7 @@ fn ns_literals_from_python_model() {
 fn ns_source_selection() {
     // Global target: global source when valid; link-local target: link-local;
     // global target without a valid global address: link-local.
-    let o = run(&bench(vec![], vec![(0, PEER), (0, PEER_LL)], 300));
+    let o = resolve_in_order(&[PEER, PEER_LL]);
     check_frames("gua", &o.sent, &[exp_ns(PEER, GUA), exp_ns(PEER_LL, LL)]);
     let mut b = bench(vec![], vec![(0, PEER)], 200);
     b.gua_off = true;
@@ -370,7 +434,7 @@ fn ns_source_selection() {
 fn ns_all_solicited_node_bytes() {
     // Several targets with different low 24 bits (multicast address and MAC).
     let ts = [0x2001_0db8u128 << 96 | 0x00ab_cdef, 0x2001_0db8u128 << 96 | 0xff00_0001, 0xfe80u128 << 112 | 0x0102_0304];
-    let o = run(&bench(vec![], ts.iter().map(|t| (0usize, *t)).collect(), 500));
+    let o = resolve_in_order(&ts);
     let want: Vec<_> = ts.iter().map(|t| exp_ns(*t, if *t >> 112 == 0xfe80 { LL } else { GUA })).collect();
     check_frames("targets", &o.sent, &want);
 }
@@ -559,14 +623,18 @@ fn na_without_matching_resolution_is_not_learned() {
 }
 
 #[test]
-fn na_after_a_learn_is_ignored() {
-    // One learn per solicitation: the entry is not rebound by a second solicited-looking NA.
-    let o = learns_for(
-        Some(PEER),
-        vec![na_frame(PEER, &opt(2, AA_MAC), GUA), na_frame(PEER, &opt(2, PEER_MAC), GUA)],
-    );
+fn na_after_a_learn_refreshes_without_completing_a_second_resolution() {
+    let o = run(&Bench {
+        frames: vec![(200, na_frame(PEER, &opt(2, AA_MAC), GUA)), (500, na_frame(PEER, &opt(2, PEER_MAC), GUA))],
+        resolves: vec![(0, PEER)],
+        lookups: vec![(400, PEER), (800, PEER)],
+        cycles: 900,
+        ..Default::default()
+    });
     let got: Vec<(u128, u64)> = o.learns.iter().map(|(_, i, m)| (*i, *m)).collect();
     assert_eq!(got, vec![(PEER, AA_MAC)]);
+    assert_eq!(o.updates.len(), 1);
+    assert_eq!(o.rsp, [(true, AA_MAC, false), (true, PEER_MAC, false)]);
     // A new solicitation re-arms the unit.
     let b = Bench {
         frames: vec![(200, na_frame(PEER, &opt(2, AA_MAC), GUA)), (500, na_frame(PEER, &opt(2, PEER_MAC), GUA))],
@@ -577,6 +645,27 @@ fn na_after_a_learn_is_ignored() {
     let o = run(&b);
     let got: Vec<(u128, u64)> = o.learns.iter().map(|(_, i, m)| (*i, *m)).collect();
     assert_eq!(got, vec![(PEER, AA_MAC), (PEER, PEER_MAC)]);
+}
+
+#[test]
+fn na_before_sfd_keeps_the_next_resolution_behind_the_old_confirmation() {
+    let msg = na_msg(PEER, 0x20, &opt(2, AA_MAC), PEER, GUA);
+    let b = Bench {
+        resolves: vec![(0, PEER), (0, PEER_LL)],
+        frames: vec![
+            (200, eth6(MAC, PEER, GUA, 255, &msg)),
+            (900, na_frame(PEER_LL, &opt(2, PEER_MAC), LL)),
+        ],
+        release_sfd: 650,
+        cycles: 1300,
+        ..Default::default()
+    };
+    let o = run(&b);
+    check_frames("delayed SFD", &o.sent, &[exp_ns(PEER, GUA), exp_ns(PEER_LL, LL)]);
+    let learned: Vec<_> = o.learns.iter().map(|&(_, ip, mac)| (ip, mac)).collect();
+    assert_eq!(learned, [(PEER, AA_MAC), (PEER_LL, PEER_MAC)]);
+    assert_eq!(o.learn_flags, [(true, false), (false, false)]);
+    assert!(o.learns[0].0 < b.release_sfd && o.learns[1].0 > b.release_sfd);
 }
 
 #[test]
@@ -601,7 +690,7 @@ fn neighbours_sharing_multicast_group_keep_distinct_pending_targets_and_cache_en
             (200, na_frame(other, &opt(2, PEER_MAC), GUA)),
             (400, na_frame(PEER, &opt(2, AA_MAC), GUA)),
             (900, na_frame(PEER, &opt(2, PEER_MAC), GUA)),
-            (1100, na_frame(other, &opt(2, PEER_MAC), GUA)),
+            (1100, na_frame(other, &opt(2, AA_MAC), GUA)),
         ],
         lookups: vec![(350, other), (650, PEER), (1400, PEER), (1420, other)],
         cycles: 1600,
@@ -614,15 +703,17 @@ fn neighbours_sharing_multicast_group_keep_distinct_pending_targets_and_cache_en
         &[exp_ns(PEER, GUA), exp_ns(other, GUA)],
     );
     let learned: Vec<_> = o.learns.iter().map(|&(_, ip, mac)| (ip, mac)).collect();
-    assert_eq!(learned, [(PEER, AA_MAC), (other, PEER_MAC)]);
-    let lookups: Vec<_> = o.rsp.iter().map(|&(_, found, mac)| (found, mac)).collect();
+    assert_eq!(learned, [(PEER, AA_MAC), (other, AA_MAC)]);
+    // The first update misses, the second changes PEER while 'other' is pending.
+    let updates: Vec<_> = o.updates.iter().map(|l| (l.ip.raw(), l.mac.raw() as u64)).collect();
+    assert_eq!(updates, [(other, PEER_MAC), (PEER, PEER_MAC)]);
     assert_eq!(
-        lookups,
-        [(false, 0), (true, AA_MAC), (true, AA_MAC), (true, PEER_MAC)]
+        o.rsp,
+        [(false, 0, false), (true, AA_MAC, false), (true, PEER_MAC, false), (true, AA_MAC, false)]
     );
 }
 
-// ------------------------------------------------------------ NS never teaches (F5)
+// ------------------------------------------------------------ NS cannot create an entry
 
 fn ns_frame(src: u128, dst: u128, target: u128, opts: &[u8], hop: u8) -> Vec<u8> {
     let dmac = if dst >> 120 == 0xff { sn_mac(dst) } else { MAC };
@@ -632,7 +723,7 @@ fn ns_frame(src: u128, dst: u128, target: u128, opts: &[u8], hop: u8) -> Vec<u8>
 #[test]
 fn ns_learning_table() {
     let slla = opt(1, AA_MAC);
-    // (what, frame, expected NA): F5, no case learns, answers are unchanged.
+    // (what, frame, expected NA). An NS never completes a resolution.
     let na = |dst, mac| Some(exp_na(GUA, dst, mac));
     let cases: Vec<(&str, Vec<u8>, Option<(u64, Vec<u8>)>)> = vec![
         ("multicast NS with SLLA", ns_frame(PEER, sn_of(GUA), GUA, &slla, 255), na(PEER, AA_MAC)),
@@ -647,10 +738,10 @@ fn ns_learning_table() {
     for (what, f, na) in cases {
         // Without and with an outstanding solicitation for the NS's own source.
         let o = learns(vec![f.clone()]);
-        assert!(o.learns.is_empty(), "{what}: an NS teaches nothing");
+        assert!(o.learns.is_empty(), "{what}: an NS cannot allocate a mapping");
         check_frames(what, &o.sent, &na.clone().into_iter().collect::<Vec<_>>());
         let o = learns_for(Some(PEER), vec![f]);
-        assert!(o.learns.is_empty(), "{what}: an NS teaches nothing (resolving its source)");
+        assert!(o.learns.is_empty(), "{what}: an NS cannot finish a pending resolution");
         let mut want = vec![exp_ns(PEER, GUA)];
         want.extend(na);
         check_frames(what, &o.sent, &want);
@@ -671,10 +762,13 @@ fn exp_dad_na() -> (u64, Vec<u8>) {
 
 #[test]
 fn ns_learning_through_link_local_target() {
-    // Still answered, to the SLLA, but nothing is learnt.
+    // Still answered to the SLLA, with a refresh for existing entries only.
     let f = ns_frame(PEER_LL, sn_of(LL), LL, &opt(1, AA_MAC), 255);
     let o = learns(vec![f]);
     assert!(o.learns.is_empty());
+    assert_eq!(o.updates.len(), 1);
+    assert!(o.updates[0].from_ns.to_bool());
+    assert_eq!(o.updates[0].ip.raw(), PEER_LL);
     check_frames("na", &o.sent, &[exp_na(LL, PEER_LL, AA_MAC)]);
 }
 
@@ -693,36 +787,36 @@ fn cache_run(s: &CacheScript, cycles: usize, rsp_gap: usize) -> Vec<(bool, u64)>
 }
 
 fn cache_run_t<T: ntp_fpga::arp::ArpTiming>(s: &CacheScript, cycles: usize, rsp_gap: usize) -> Vec<(bool, u64)> {
-    let (fl_o, fl) = signal::<Bit, DefaultClock>();
-    let (lt, lr) = chan::<NdLearn, DefaultClock>();
-    let (kt, kr) = chan::<U<128>, DefaultClock>();
-    let (st, sr) = chan::<ArpEntry, DefaultClock>();
-    let mut dut = ntp_fpga::nbr_cache::NbrCacheWith::<T>::default();
-    let mut sim = Running::new(crate::cosim::replay_run!(dut, (lr, kr, fl), (st,)));
-    let (mut li, mut ki) = (0, 0);
-    let mut out = vec![];
-    for t in 0..cycles {
-        fl_o.set(Bit::from_bool(s.flush.contains(&t)));
-        if li < s.learns.len() && t >= s.learns[li].0 && lt.ready().to_bool() {
-            let (_, ip, mac) = s.learns[li];
-            lt.send(NdLearn {
-                ip: U::<128>::from(ip), mac: U::<48>::from(mac),
-                stale: Bit::Zero, router: Bit::Zero,
-            });
-            li += 1;
-        }
-        if ki < s.lookups.len() && t >= s.lookups[ki].0 && kt.ready().to_bool() {
-            kt.send(U::<128>::from(s.lookups[ki].1));
-            ki += 1;
-        }
-        if rsp_gap == 0 || t % (rsp_gap + 1) == 0 {
-            if let Some(r) = sr.recv() {
-                out.push((r.found.to_bool(), r.mac.raw() as u64));
-            }
-        }
-        sim.cycle();
+    let learns: Vec<_> = s.learns.iter().map(|&(t, ip, mac)| (t, resolved(ip, mac))).collect();
+    cache_events::<T>(&learns, &s.lookups, &s.flush, cycles, rsp_gap)
+        .into_iter().map(|(found, mac, _)| (found, mac)).collect()
+}
+
+fn resolved(ip: u128, mac: u64) -> NdLearn {
+    NdLearn {
+        ip: U::<128>::from(ip),
+        mac: U::<48>::from(mac),
+        override_mac: Bit::One,
+        has_mac: Bit::One,
+        ..Default::default()
     }
-    out
+}
+
+fn cache_events<T: ntp_fpga::arp::ArpTiming>(
+    events: &[(usize, NdLearn)],
+    lookups: &[(usize, u128)],
+    flush: &[usize],
+    cycles: usize,
+    rsp_gap: usize,
+) -> Vec<(bool, u64, bool)> {
+    run_nud::<T>(NudScript {
+        events,
+        lookups,
+        flush,
+        cycles,
+        rsp_gap,
+        ..Default::default()
+    }).rsp
 }
 
 fn ip(n: u128) -> u128 {
@@ -856,8 +950,7 @@ fn resolve_na_learn_lookup() {
     check_frames("ns", &o.sent, &[exp_ns(PEER, GUA)]);
     assert_eq!(o.learns.len(), 1);
     assert_eq!((o.learns[0].1, o.learns[0].2), (PEER, AA_MAC));
-    let r: Vec<(bool, u64)> = o.rsp.iter().map(|(_, f, m)| (*f, *m)).collect();
-    assert_eq!(r, vec![(false, 0), (false, 0), (true, AA_MAC), (false, 0)]);
+    assert_eq!(o.rsp, [(false, 0, false), (false, 0, false), (true, AA_MAC, false), (false, 0, false)]);
     // The NS precedes the learn.
     assert!(o.learns[0].0 > 300);
 }
@@ -873,8 +966,7 @@ fn resolve_with_flush() {
         cycles: 800,
         ..Default::default()
     };
-    let r: Vec<(bool, u64)> = run(&b).rsp.iter().map(|(_, f, m)| (*f, *m)).collect();
-    assert_eq!(r, vec![(true, AA_MAC), (false, 0)]);
+    assert_eq!(run(&b).rsp, [(true, AA_MAC, false), (false, 0, false)]);
 }
 
 // ------------------------------------------------------------ lowering
@@ -962,7 +1054,7 @@ fn na_during_resolution_sets_stale_and_router_once() {
 }
 
 #[test]
-fn stale_neighbor_delay_starts_at_first_lookup_and_is_not_renewed() {
+fn stale_neighbor_delay_starts_at_first_use_and_is_not_renewed() {
     let msg = na_msg(PEER, 0x80, &opt(2, AA_MAC), PEER, ALL_NODES);
     let b = Bench {
         frames: vec![
@@ -970,15 +1062,19 @@ fn stale_neighbor_delay_starts_at_first_lookup_and_is_not_renewed() {
             (1000, na_frame(PEER, &opt(2, PEER_MAC), GUA)),
         ],
         resolves: vec![(0, PEER), (800, PEER)],
-        // The first use is well after six ticks from the initial learn.
-        // Four ticks later it still hits. Seven ticks later it must miss.
+        // The first lookup alone cannot arm DELAY. The second use cannot
+        // postpone PROBE. The entry stays usable until refresh or failure.
         lookups: vec![(512, PEER), (576, PEER), (624, PEER), (1320, PEER)],
+        uses: vec![580, 628],
         cycles: 1400,
         ..Default::default()
     };
     let o = run_with_cache::<FastAge>(&b);
     check_frames("re-resolution", &o.sent, &[exp_ns(PEER, GUA), exp_ns(PEER, GUA)]);
     assert_eq!(o.learn_flags, [(true, true), (false, false)]);
-    let hits: Vec<_> = o.rsp.iter().map(|&(_, found, mac)| (found, mac)).collect();
-    assert_eq!(hits, [(true, AA_MAC), (true, AA_MAC), (false, 0), (true, PEER_MAC)]);
+    assert_eq!(o.probes, [(580 + 5 * 16, PEER, AA_MAC)]);
+    assert_eq!(o.rsp, [(true, AA_MAC, true), (true, AA_MAC, true), (true, AA_MAC, true), (true, PEER_MAC, false)]);
 }
+
+include!("support/nd_refresh.rs");
+include!("support/nud.rs");

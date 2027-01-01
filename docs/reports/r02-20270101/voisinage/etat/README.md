@@ -1,5 +1,9 @@
 # R02 · Première utilisation d’un voisin IPv6 provisoire
 
+Preuves sur `83143b8`. Le [nouveau producteur ICMPv6](../../../r02-nd6-20270101/confirmed/formal/README.md) conserve la décision sur les annonces et modifie l’armement du délai.
+
+Le [rejeu sur le producteur actuel](../../../r02-nd6-20270101/profile/README.md#vérification-et-rejeu) utilise [le contrat avec retour SFD](wait_sfd.svh). Pour reproduire les résultats ci-dessous sur l’ancien producteur, le pilote insère [le contrat initial](wait.svh) dans le même moniteur d’apprentissage.
+
 **1er janvier 2027.** Une annonce valide pour la cible en résolution fournit sa MAC au prochain accès au cache. Avec S=0, l’entrée est provisoire. Sa première utilisation laisse **au plus six ticks** avant expiration, sans renouvellement par les consultations suivantes. Avec S=1, l’annonce doit viser une adresse unicast et le délai ordinaire s’applique.
 
 ## Du groupe IPv6 à la consultation

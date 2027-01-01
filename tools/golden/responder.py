@@ -43,6 +43,7 @@ class Config:
     recv_ts: int = 0                            # T2: timestamp of the request's arrival
     xmit_ts: int = 0                            # T3: timestamp of the reply's departure
     synchronised: bool = True
+    netmask4: int = 0xFFFF_FF00                 # local IPv4 mask, as in ConfigSet::NETMASK4
 
     def v6_addresses(self):
         return [a for a in (self.ipv6_ll, self.ipv6_global) if a is not None]
@@ -101,18 +102,21 @@ def _ipv4(f: eth.EthFrame, cfg: Config) -> List[bytes]:
     # I3 (RFC 791 section 3.2): fragments (MF or offset != 0) are not reassembled -> drop.
     if p.is_fragment:
         return []
-    # I4 (RFC 791 / RFC 1812 section 5.3.1): TTL 0 must not be accepted.
-    if p.ttl == 0:
-        return []
+    # I4 (RFC 1122 section 3.2.1.7): local delivery also accepts TTL 0 and 1.
     # I5: destination is exactly our unicast address.
     if p.dst != cfg.ipv4:
         return []
     # I6 (RFC 1122 section 3.2.1.3, RFC 6890; F8): the source must be a valid unicast host address: never
     # 0.0.0.0/8, 127.0.0.0/8 (loopback), 224.0.0.0/4 (multicast), 240.0.0.0/4 (class E, includes
     # 255.255.255.255) or our own address. Link-local 169.254/16, private and documentation prefixes are
-    # allowed. The subnet-directed broadcast is not known to the RTL (no netmask): not filtered.
+    # allowed. Only our own subnet's directed broadcast can be identified from this mask.
     if p.src[0] in (0, 127) or p.src[0] >= 224 or p.src == cfg.ipv4:
         return []
+    host_mask = cfg.netmask4 ^ 0xFFFF_FFFF
+    if host_mask > 1:  # /31 and /32 have no directed broadcast
+        broadcast = int(ipaddress.IPv4Address(cfg.ipv4)) | host_mask
+        if p.src == broadcast.to_bytes(4, "big"):
+            return []
     if p.proto == ipv4.PROTO_ICMP:
         return _icmp4(f, p, cfg)
     if p.proto == ipv4.PROTO_UDP:

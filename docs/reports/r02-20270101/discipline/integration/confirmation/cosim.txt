@@ -1,0 +1,2 @@
+selection d1_all_survivors_must_corroborate_across_era PASS 1
+clock_filter d1_latest_reply_must_corroborate_retained_minimum PASS 1

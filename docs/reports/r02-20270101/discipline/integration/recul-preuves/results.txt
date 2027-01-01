@@ -1,0 +1,20 @@
+compact 8c6888791b522021575646af02856ca6ca677151da513c963f76d61b479fd773 98 modules ND6
+sfd 78080df317cff2cf2267353293aa6cb4fda11c4c2fb720670583665b4b6f0db0 98 modules ND6
+common store 00f4cc031eb92c537113f6dfd866315f4d3165c240017113162348b62e30e873
+active TX 433297 524288 90991
+continuous ns 9613820 1983383180 1973769360
+compact_guard PASS
+assert 2 assume 0 depth 2
+sfd_guard PASS
+assert 2 assume 0 depth 2
+compact PASS
+assert 45 assume 0 depth 3
+compact_cover PASS
+ignore_abort rejected
+compact_late PASS
+assert 53 assume 1 depth 5
+sfd PASS
+assert 45 assume 0 depth 3
+sfd_cover PASS
+sfd_late PASS
+assert 53 assume 1 depth 5

@@ -243,13 +243,15 @@ impl<T: PhyTiming>
             Out<Bit>,
             Out<Bit>,
             Out<Bit>,
+            Out<Bit>,
         ),
     > for PhyInit<T>
 {
     async fn run(
         &mut self,
         (phy_addr, mdio_i): (In<U<5>>, In<Bit>),
-        (pin_rstn, pin_mdc, pin_mdo, pin_oe, pin_link, pin_idok, pin_ready): (
+        (pin_rstn, pin_mdc, pin_mdo, pin_oe, pin_link, pin_idok, pin_ready, online): (
+            Out<Bit>,
             Out<Bit>,
             Out<Bit>,
             Out<Bit>,
@@ -434,6 +436,7 @@ impl<T: PhyTiming>
             pin_link.set(self.link.get());
             pin_idok.set(self.idok.get());
             pin_ready.set(self.ready.get());
+            online.set(self.ready.get() & self.link.get());
         }
     }
 }

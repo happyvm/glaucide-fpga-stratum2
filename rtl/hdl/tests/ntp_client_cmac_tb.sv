@@ -31,7 +31,7 @@ module ntp_client_cmac_tb;
         .poll_log2(8'd4), .precision(8'he8), .tx_latency4(64'd0), .tx_latency6(64'd0),
         .time_rw({now, 32'd0}), .rnd(entropy), .tx_stamp({request[223:160], T1}), .stamp_present(stamp),
         .arp_lookup_ready(1'b1), .arp_resolve_ready(1'b1), .nd_lookup_ready(1'b1), .nd_resolve_ready(1'b1),
-        .arp_rsp_valid(1'b1), .arp_rsp_data({1'b1, 48'd1}), .nd_rsp_valid(1'b1), .nd_rsp_data({1'b1, 48'd1}),
+        .arp_rsp_valid(1'b1), .arp_rsp_data({1'b1, 48'd1}), .nd_rsp_valid(1'b1), .nd_rsp_data({1'b1, 48'd1, 1'b1}),
         .req4_ready(1'b1), .req4_data(req4), .req4_valid(q4v),
         .req6_ready(1'b1), .req6_data(req6), .req6_valid(q6v),
         .pay4_ready(allow), .pay4_data(p4), .pay4_valid(p4v),

@@ -16,7 +16,7 @@ EXPECTED = {'False Path': (3, 5, 5), 'Clock Groups': (2, 74, 74), 'Multicycle Pa
 
 
 def verify(timing, exceptions, ignored, checks, drc, methodology, *, extra_gray=False,
-           control_sets=None, reviewed_pdrc=None, block_trial=False, ram_inventory=None, r02=False):
+           control_sets=None, reviewed_pdrc=None, block_trial=False, ram_inventory=None, r02=False, d1=False):
     clocks = re.findall(r'^\s*(\w+)\s+\{[0-9. ]+\}\s+([0-9.]+)\s+([0-9.]+)\s*$', timing, re.M)
     require(len(clocks) == len(PERIODS), 'clock count')
     require({c: (float(p), float(f)) for c, p, f in clocks} ==
@@ -53,10 +53,13 @@ def verify(timing, exceptions, ignored, checks, drc, methodology, *, extra_gray=
         names = re.findall(r'^The timing for the instance (\S+), implemented as a RAM block,', methodology, re.M)
         require(not block_trial and sorted(names) == sorted(ram_inventory), 'RAM warning inventory')
         alerts['SYNTH-6'] = len(ram_inventory)
+    # D1 colocates all seven monitored pairs. Prior R02 routes have one
+    # separated pair. Both profiles must match their own TSV evidence.
+    require(not d1 or r02, 'D1 requires the R02 diagnostic checks')
+    expected_pdrc = 3 if d1 else 4
     if reviewed_pdrc is not None:
-        # The two server runs colocate all seven monitored pairs.
         # Three reset warnings remain in every reviewed placement.
-        counts = (4,) if r02 else (3, 6, 7, 9)
+        counts = (expected_pdrc,) if r02 else (3, 6, 7, 9)
         require(extra_gray and reviewed_pdrc in counts, 'unexpected placement inventory')
         alerts['PDRC-190'] = reviewed_pdrc
     if control_sets is not None:
@@ -67,7 +70,7 @@ def verify(timing, exceptions, ignored, checks, drc, methodology, *, extra_gray=
     inventory = {'CFGBVS-1': 1, 'DPIP-1': 3, 'DPOP-1': 3, 'DPOP-2': 5}
     if r02:
         import runpy
-        require(reviewed_pdrc == 4, 'R02 synchronizer review required')
+        require(reviewed_pdrc == expected_pdrc, 'R02 synchronizer review required')
         check = runpy.run_path(str(Path(__file__).resolve().parents[1]/'r02-20270101/diagnostics.py'))
         check['check_outputs'](drc)
         inventory['RTSTAT-10'] = 1
@@ -137,7 +140,7 @@ def review_gray(route, directory, methodology, *, reference=None, sync_reference
 
 
 def main(route, paths, gray=None, *, reference=None, control_sets=None, sync_reference=None,
-         block_trial=False, ram_inventory=None, r02=False):
+         block_trial=False, ram_inventory=None, r02=False, d1=False):
     metrics = {row[0]: row[1] for row in report(route, paths)}
     folder = route / 'reports'
     texts = [f.read_text() for f in (folder/'timing_hold50.rpt', paths/'exceptions.rpt',
@@ -146,7 +149,7 @@ def main(route, paths, gray=None, *, reference=None, control_sets=None, sync_ref
     if gray is not None:
         pdrc = review_gray(route, gray, texts[-1], reference=reference, sync_reference=sync_reference)
     options = dict(extra_gray=gray is not None, control_sets=control_sets, reviewed_pdrc=pdrc,
-                   block_trial=block_trial, ram_inventory=ram_inventory, r02=r02)
+                   block_trial=block_trial, ram_inventory=ram_inventory, r02=r02, d1=d1)
     verify(*texts, **options)
     controls = [
         (0, '0.050ns', '0.000ns'), (0, '100.000', '90.000'), (1, 'False Path', 'New Path'),

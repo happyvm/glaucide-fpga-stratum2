@@ -11,9 +11,9 @@ module selection_tb;
     reg [63:0] offset, delay_q32, disp, jitter, t4, distance;
     reg [7:0] reach, stratum;
     reg [31:0] ref_id, root_delay, root_disp;
-    reg [452:0] stats;
+    reg [485:0] stats;
     reg [508:0] expected;
-    wire [508:0] selected;
+    wire [543:0] selected;
     wire stats_ready, selected_valid;
     arty_top_core_sync_engine_selection dut (
         .clk_sync(clk), .rst_sync(rst), .rst(rst),
@@ -37,7 +37,7 @@ module selection_tb;
             end else if ($sscanf(line, "stat %h %h %h %h %h %h %h %h %h %h %h %h %h %h",
                          now, peer, valid, offset, delay_q32, disp, jitter, reach, stratum,
                          leap, ref_id, root_delay, root_disp, t4) == 14) begin
-                stats = {16'h4005, peer, valid, offset, delay_q32, disp, jitter, reach,
+                stats = {valid, t4[63:32], 16'h4005, peer, valid, offset, delay_q32, disp, jitter, reach,
                          stratum, leap, ref_id, root_delay, root_disp, t4};
                 if (!$fgets(line, fd)) $fatal(1, "missing result after stat");
                 fields = $sscanf(line, "sel %h %h %h %h %h %h %h %h %h %h %h %h %h",
@@ -61,7 +61,16 @@ module selection_tb;
                     cycles = cycles + 1;
                     if (cycles > 545) $fatal(1, "timeout in %0s", name);
                 end while (selected_valid !== 1);
-                if (selected !== expected)
+                // The original golden vectors describe the low 509 bits.
+                // Authorization implies a valid four-slot selection, with
+                // the sampled second carried unchanged through stalls.
+                if (selected[543] === 1'bx || (selected[543] && !selected[541]) ||
+                    selected[542] === 1'bx || selected[541] === 1'bx ||
+                    (selected[541] && !selected[542]) ||
+                    (selected[542] && (!valid || n_en != 4)) ||
+                    selected[540:509] !== (selected[542] ? now[63:32] : 32'd0))
+                    $fatal(1, "%0s event %0d invalid service step metadata", name, events);
+                if (selected[508:0] !== expected)
                     $fatal(1, "%0s event %0d got %h expected %h", name, events, selected, expected);
                 @(negedge clk);
                 selected_ready = 0;

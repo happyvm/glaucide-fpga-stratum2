@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(stages.matches("arty_top_txhdl_chan_event #(").count(), 8);
         for name in ["sel", "sv", "ss"] {
             assert!(stages.contains(&format!(
-                "arty_top_txhdl_chan_selected #(.W(509)) {name}_chan("
+                "arty_top_txhdl_chan_selected #(.W(544)) {name}_chan("
             )));
         }
         assert_eq!(

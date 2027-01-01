@@ -175,6 +175,7 @@ fn parse_vectors() -> Vec<(Ev, Stat)> {
 #[derive(Debug)]
 struct Result {
     stat: Stat,
+    witness: Option<u32>,
     epoch: u16,
     /// Cycle `send` was called / cycle `recv` returned the PeerStat.
     sent: usize,
@@ -268,6 +269,7 @@ fn run_events(
                 let k = out.len();
                 out.push(Result {
                     stat: stat_of(&p),
+                    witness: p.witness_valid.to_bool().then_some(p.witness_second.raw() as u32),
                     epoch: p.epoch.raw() as u16,
                     sent: sent_at[k],
                     got: t,
@@ -1248,6 +1250,33 @@ fn queued_misses_cannot_age_a_different_generation() {
             assert_eq!(reports, expected);
         } else {
             assert_eq!(reports, [(0, false)]);
+        }
+    }
+}
+
+#[test]
+fn d1_latest_reply_must_corroborate_retained_minimum() {
+    // One minimum followed by positive and negative differences at both
+    // sides of the limit. The latest slot may be last in the delay ranking.
+    let start = 0u64.wrapping_sub(128 * SEC);
+    let at = |i: u64| start.wrapping_add(i * 64 * SEC);
+    let sample = |i: u64, diff: i64| {
+        Ev::S(Smp::new(0, -(SEC as i64) + diff, (i + 1) * MS, MS, at(i)))
+    };
+    let mut withdrawn = Smp::new(0, -(SEC as i64), MS, MS, at(7));
+    withdrawn.leap = 3;
+    let input = [
+        sample(0, 0), sample(1, 34_359_738), sample(2, 34_359_739),
+        sample(3, -34_359_738), sample(4, -34_359_739), Ev::M(0),
+        sample(6, 0), Ev::S(withdrawn),
+    ];
+    let got = run(&input, true, |t| t % 701 == 0);
+    for (i, event) in got.iter().enumerate() {
+        let expected = matches!(i, 0 | 1 | 3 | 6).then_some((at(i as u64) >> 32) as u32);
+        assert_eq!(event.witness, expected, "event {i}");
+        if i < 7 {
+            assert_eq!(event.stat.t4, start);
+            assert_eq!(event.stat.offset, 0u64.wrapping_sub(SEC));
         }
     }
 }

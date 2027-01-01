@@ -2,6 +2,8 @@
 
 Le profil mixte du serveur natif accepte les requêtes NTP classiques et les requêtes AES-CMAC en IPv4 et IPv6. Sans extension, elles occupent respectivement 48 et 68 octets. Il applique le même limiteur par source aux deux formats. Une requête signée doit porter un identifiant provisionné et un tag valide pour atteindre le limiteur. Le serveur signe la réponse, y compris un éventuel KoD `RATE`, avec la clé de la requête.
 
+**Compatibilité du clair.** Le serveur mixte attend exactement 48 octets de charge NTP en clair. Une requête de 76 octets avec le complément de somme `0x2005` reste sans réponse, même avec une somme UDP correcte. En signé, ce type est exclu à chaque début de champ. Les mêmes octets sont autorisés dans le corps d’un champ opaque. Un amont configuré en clair peut fournir des extensions valides. Voir les [formats vérifiés en IPv4 et IPv6](reports/r02-20270101/extensions/README.md).
+
 Le serveur et le client FPGA vérifient le tag sur l’en-tête NTP de 48 octets
 et chaque octet des extensions reçues, après validation de leurs longueurs.
 La requête émise par le client et la réponse signée émise par le serveur

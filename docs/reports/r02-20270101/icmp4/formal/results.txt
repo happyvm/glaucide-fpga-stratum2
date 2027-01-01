@@ -1,0 +1,11 @@
+compact sha256 a0353915bbd6f6c326ce9e3454e8757529f16954070177863f8dc6a71f0a7c5a
+compact-prove induction PASS 32 assertions
+compact-cover cover PASS steps 4,4,4,5,9,13
+plain sha256 a0353915bbd6f6c326ce9e3454e8757529f16954070177863f8dc6a71f0a7c5a
+plain-prove induction PASS 32 assertions
+plain-cover cover PASS steps 4,4,4,5,9,13
+sfd sha256 a0353915bbd6f6c326ce9e3454e8757529f16954070177863f8dc6a71f0a7c5a
+sfd-prove induction PASS 32 assertions
+sfd-cover cover PASS steps 4,4,4,5,9,13
+early expected counterexample at step 4
+stall expected counterexample at step 5

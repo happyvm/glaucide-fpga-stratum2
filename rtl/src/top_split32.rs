@@ -17,15 +17,16 @@ use crate::net50::eth_tx::EthHdr;
 use crate::net50::eth_tx32::EthTx32 as EthTx;
 use crate::net50::fcs32::FcsCheck32 as FcsCheck;
 use crate::net50::icmp6_unreachable32::Icmp6Unreachable32;
-use crate::net50::icmpv6::NdLearn;
+use crate::net50::icmpv6::{NdEntry, NdLearn};
 use crate::net50::ntp_icmp::NtpIcmp;
 use crate::net50::ip_arb32::{IpArb432 as IpArb4, IpArb632 as IpArb6};
 use crate::net50::ip_rx32::IpDesc32;
 use crate::net50::ipv4_rx::IpMeta;
+use crate::net50::icmp4_unreachable32::Icmp4Unreachable32;
 use crate::net50::ipv4_tx32::{IpTxReq, Ipv4Tx32 as Ipv4Tx};
 use crate::net50::ipv6_rx::Ip6Meta;
 use crate::net50::ipv6_tx32::{Ip6TxReq, Ipv6Tx32 as Ipv6Tx};
-use crate::net50::nbr_cache::NbrCache;
+use crate::net50::nbr_cache::{NbrCache, NudEvents, NudFeedback};
 use crate::net50::ntp_client32::NtpClient32Of;
 use crate::net50::ntp_demux32::NtpDemux32 as NtpDemux;
 use crate::net50::ntp_reply_route32::{
@@ -117,6 +118,7 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, con
     pub arp: Arp,
     pub ipv4_rx: Ipv4Rx,
     pub icmp4: IcmpEcho,
+    pub unreachable4: Icmp4Unreachable32,
     pub errors4: NtpIcmp<false>,
     pub errors6: NtpIcmp<true>,
     pub udp4_rx: UdpDatagrams32<false, true>,
@@ -132,6 +134,8 @@ pub struct ArtyCoreSplit32<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, con
     pub entropy_receive: EntropyEventReceive,
     pub entropy_send: EntropyEventSend,
     pub nbr: NbrCache,
+    pub nud_events: NudEvents,
+    pub nud_feedback: NudFeedback,
     pub server: NtpServer32Of<C, true>,
     pub route: NtpReplyRoute,
     pub lat: TxSchedule<T>,
@@ -178,6 +182,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
             arp: Default::default(),
             ipv4_rx: Default::default(),
             icmp4: Default::default(),
+            unreachable4: Default::default(),
             errors4: Default::default(),
             errors6: Default::default(),
             udp4_rx: Default::default(),
@@ -193,6 +198,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
             entropy_receive: Default::default(),
             entropy_send: Default::default(),
             nbr: Default::default(),
+            nud_events: Default::default(),
+            nud_feedback: Default::default(),
             server: Default::default(),
             route: Default::default(),
             lat: Default::default(),
@@ -225,12 +232,12 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> TopCore<R, T, true>
 
 #[lower]
 impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool>
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), (Tx<FrameByte, T>, Out<Bit, T>)>
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>, In<Bit, Fast>), (Tx<FrameByte, T>, Out<Bit, T>)>
     for ArtyCoreSplit32<R, T, C, K, MII_ADMISSION>
 {
     async fn run(
         &mut self,
-        (raw, rx_sfd, tx_sfd, tx_underrun): (Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>),
+        (raw, rx_sfd, tx_sfd, tx_underrun, phy_online): (Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>, In<Bit, Fast>),
         (tx_frames, tx_mute): (Tx<FrameByte, T>, Out<Bit, T>),
     ) {
         // Configuration wires.
@@ -262,10 +269,15 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
         let local_mac_c = local_mac.clone();
         let local_mac_d = local_mac.clone();
         let local_mac_e = local_mac.clone();
+        let netmask_rx = netmask.clone();
         let local_ip4_b = local_ip4.clone();
         let local_ip4_c = local_ip4.clone();
         let local_ip4_d = local_ip4.clone();
         let local_ip4_e = local_ip4.clone();
+        let local_ip4_f = local_ip4.clone();
+        let (quote4_o, quote4) = signal::<U<128>, DefaultClock>();
+        let (mac4_o, mac4) = signal::<U<48>, DefaultClock>();
+        let (observe4_o, observe4) = signal::<U<52>, DefaultClock>();
         let local_ll_b = local_ll.clone();
         let local_ll_c = local_ll.clone();
         let local_gua_b = local_gua.clone();
@@ -381,6 +393,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
         let (uy6_tx, uy6_rx) = chan::<FrameWord32, DefaultClock>();
         let (ie4r_tx, ie4r_rx) = chan::<IpTxReq, DefaultClock>();
         let (ie4p_tx, ie4p_rx) = chan::<FrameWord32, DefaultClock>();
+        let (ic4r_tx, ic4r_rx) = chan::<IpTxReq, DefaultClock>();
+        let (ic4p_tx, ic4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ut4r_tx, ut4r_rx) = chan::<IpTxReq, DefaultClock>();
         let (ut4p_tx, ut4p_rx) = chan::<FrameWord32, DefaultClock>();
         let (ie6r_tx, ie6r_rx) = chan::<Ip6TxReq, DefaultClock>();
@@ -416,9 +430,21 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
         let (res_tx, res_rx) = chan::<U<32>, DefaultClock>();
         let (lk_tx, lk_rx) = chan::<U<32>, DefaultClock>();
         let (lr_tx, lr_rx) = chan::<ArpEntry, DefaultClock>();
+        let (dad_status_o, dad_status) = signal::<U<2>, DefaultClock>();
+        let (nd_sfd_o, nd_sfd) = signal::<Bit, Fast>();
+        let (nd_flight_o, nd_flight) = signal::<Bit, DefaultClock>();
+        let (nd_result_o, nd_result) = signal::<U<2>, DefaultClock>();
         let (ndres_tx, ndres_rx) = chan::<U<128>, DefaultClock>();
+        let (nud_event_tx, nud_event_rx) = chan::<U<4>, DefaultClock>();
+        let (used_o, used) = signal::<Bit, DefaultClock>();
+        let (status_o, status) = signal::<U<3>, DefaultClock>();
+        let (nd_used_o, nd_used) = signal::<Bit, DefaultClock>();
+        let (nud_status_o, nud_status) = signal::<U<3>, DefaultClock>();
+        let (nud_valid_o, nud_valid) = signal::<Bit, DefaultClock>();
+        let (nud_ip_o, nud_ip) = signal::<U<128>, DefaultClock>();
+        let (nud_mac_o, nud_mac) = signal::<U<48>, DefaultClock>();
         let (ndlk_tx, ndlk_rx) = chan::<U<128>, DefaultClock>();
-        let (ndr_tx, ndr_rx) = chan::<ArpEntry, DefaultClock>();
+        let (ndr_tx, ndr_rx) = chan::<NdEntry, DefaultClock>();
         let (err4beat_o, err4beat) = signal::<U<39>, DefaultClock>();
         let (err4dst_o, err4dst) = signal::<U<128>, DefaultClock>();
         let (err6beat_o, err6beat) = signal::<U<39>, DefaultClock>();
@@ -528,8 +554,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                                     (h0_tx, p0_tx, lr_tx),
                                 ),
                                 self.ipv4_rx.run(
-                                    (v4m_rx, v4p_rx, local_ip4_b),
-                                    (i4m_tx, i4p_tx, u4m_tx, u4p_tx),
+                                    (v4m_rx, v4p_rx, local_ip4_b, netmask_rx),
+                                    (i4m_tx, i4p_tx, u4m_tx, u4p_tx, quote4_o, mac4_o, observe4_o),
                                 ),
                             ),
                         ),
@@ -537,7 +563,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                     join2(
                         join2(
                             self.ipv6_rx.run(
-                                (v6m_rx, v6p_rx, local_ll, local_gua, gua_valid, sn_low_b),
+                                (v6m_rx, v6p_rx, local_ll, local_gua, gua_valid, sn_low_b, dad_status),
                                 (i6m_tx, i6p_tx, u6m_tx, u6p_tx),
                             ),
                             join2(
@@ -545,11 +571,24 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                                     self.icmp4.run((i4m_rx, i4p_rx), (ie4r_tx, ie4p_tx, err4beat_o, err4dst_o)),
                                     self.errors4.run((err4beat, err4dst), ()),
                                 ),
-                                self.udp4_rx.run((u4m_rx, u4p_rx), (n4m_tx, n4p_tx)),
+                                join2(
+                                    self.unreachable4.run(
+                                        (quote4, mac4, observe4, local_ip4_f, ie4r_rx, ie4p_rx),
+                                        (ic4r_tx, ic4p_tx),
+                                    ),
+                                    self.udp4_rx.run((u4m_rx, u4p_rx), (n4m_tx, n4p_tx)),
+                                ),
                             ),
                         ),
                         join2(
                             join2(
+                                join2(
+                                    self.nud_events.run(nud_event_rx, (used_o, status_o)),
+                                    self.nbr.run(
+                                        (ndl_rx, ndlk_rx, tie(Bit::Zero), used, status),
+                                        (ndr_tx, nud_valid_o, nud_ip_o, nud_mac_o),
+                                    ),
+                                ),
                                 self.icmp6.run(
                                     (
                                         i6m_rx,
@@ -558,11 +597,11 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                                         local_gua_b,
                                         gua_valid_b,
                                         local_mac_c,
-                                        ndres_rx,
+                                        ndres_rx, nd_sfd, phy_online, tie(U::<8>::from(C::DAD_TRANSMITS)),
+                                        nud_valid, nud_ip, nud_mac,
                                     ),
-                                    (ie6r_tx, ie6p_tx, ndl_tx, err6beat_o, err6dst_o),
+                                    (ie6r_tx, ie6p_tx, ndl_tx, err6beat_o, err6dst_o, nd_result_o, nd_flight_o, dad_status_o, nud_status_o),
                                 ),
-                                self.errors6.run((err6beat, err6dst), ()),
                             ),
                             join2(
                                 join2(
@@ -591,7 +630,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                             .run((c4m_rx, c4p_rx, c6m_rx, c6p_rx), (cm_tx, cp_tx)),
                     ),
                     join2(
-                        self.nbr.run((ndl_rx, ndlk_rx, tie(Bit::Zero)), (ndr_tx,)),
+                        self.errors6.run((err6beat, err6dst), ()),
                         self.eth_tx.run(
                             (eh_rx, ep_rx, local_mac_d, compare_i,
                              tie(Bit::from_bool(MII_ADMISSION && K::REAL_TIME))),
@@ -663,17 +702,20 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                                                 cm_rx,
                                                 cp_rx,
                                                 lr_rx,
-                                                ndr_rx,
+                                                ndr_rx, nd_result, nd_flight,
                                                 client_stamp,
                                                 client_present,
                                                 tx_period,
                                             ),
                                             (
                                                 lk_tx, res_tx, ndlk_tx, ndres_tx, cq4_tx, cy4_tx,
-                                                cq6_tx, cy6_tx, smp_tx, miss_tx, rx_stamp_o,
+                                                cq6_tx, cy6_tx, smp_tx, miss_tx, rx_stamp_o, nd_used_o,
                                             ),
                                         ),
-                                        self.entropy_send.run(rx_stamp, entropy_event_tx),
+                                        join2(
+                                            self.entropy_send.run(rx_stamp, entropy_event_tx),
+                                            self.nud_feedback.run((nd_used, nud_status), nud_event_tx),
+                                        ),
                                     ),
                                 ),
                                 join2(
@@ -692,7 +734,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                                     join2(
                                         self.udp6_tx.run((uq6_rx, uy6_rx), (ut6r_tx, ut6p_tx)),
                                         self.arb4
-                                            .run((ie4r_rx, ie4p_rx, ut4r_rx, ut4p_rx, reserve4), (a4r_tx, a4p_tx, control4_o)),
+                                            .run((ic4r_rx, ic4p_rx, ut4r_rx, ut4p_rx, reserve4), (a4r_tx, a4p_tx, control4_o)),
                                     ),
                                     join2(
                                         self.arb6
@@ -740,7 +782,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource, const MII_ADMISSION: bool
                             ),
                             self.tx_path.run(
                                 (fast_words_rx, fast_tx_time, tx_sfd, tx_underrun),
-                                (st_tx, tx_frames, tx_mute),
+                                (st_tx, tx_frames, tx_mute, nd_sfd_o),
                             ),
                         ),
                         join2(

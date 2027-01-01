@@ -134,6 +134,8 @@ fn load() -> Vec<Scenario> {
 
 fn to_hw(s: &Stat) -> PeerStat {
     PeerStat {
+        witness_valid: Bit::from_bool(s.valid != 0),
+        witness_second: U::from((s.t4 >> 32) as u32),
         epoch: U::from(s.epoch),
         peer: U::<2>::from(s.peer),
         valid: Bit::from_bool(s.valid != 0),
@@ -173,6 +175,7 @@ fn from_hw(s: &Selected) -> Sel {
 /// the input channel) and the cycle it was received from the output channel.
 struct Got {
     sel: Sel,
+    step: (bool, bool, bool),
     sent: usize,
     recv: usize,
 }
@@ -227,6 +230,7 @@ fn drive(
                 assert_eq!(s.epoch.raw() as u16, events[i].1.epoch, "selection {i}");
                 out.push(Got {
                     sel: from_hw(&s),
+                    step: (s.renewal_quorum.to_bool(), s.step_quorum.to_bool(), s.step_refresh.to_bool()),
                     sent: sent_at[i],
                     recv: t,
                 });
@@ -1326,4 +1330,37 @@ fn selection_fails_over_then_recovers_with_one_source() {
             assert_eq!(result.sel.valid, 0);
         }
     }
+}
+
+#[test]
+fn d1_all_survivors_must_corroborate_across_era() {
+    let second = 1u64 << 32;
+    let now = 3 * second;
+    let stat = |peer, age: u64, leap| {
+        (now, Stat {
+            peer,
+            valid: 1,
+            reach: 1,
+            stratum: 1,
+            ref_id: 0x4750_5300 + peer,
+            delay: second / 100,
+            // Zero jitter makes equal offsets tie at the cluster cutoff
+            // and removes one of the four peers before the veto scan.
+            jitter: 1 << 20,
+            t4: now.wrapping_sub(age * second),
+            offset: second,
+            leap,
+            ..Stat::default()
+        })
+    };
+    let input = [
+        stat(0, 64, 0), stat(1, 3, 0), stat(2, 2, 0), stat(3, 1, 0),
+        stat(0, 65, 0), stat(0, 64, 1), stat(0, 64, 0),
+    ];
+    let got = drive(4, &input, true, |_| 0, |t| t % 613 == 0);
+    assert_eq!(got[2].step, (true, true, false));
+    assert_eq!(got[3].step, (true, true, true));
+    assert_eq!(got[4].step, (true, false, false));
+    assert_eq!(got[5].step, (true, false, false));
+    assert_eq!(got[6].step, (true, true, true));
 }

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the local servo-to-status timing contract and synthetic UART decode."""
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]/'tools'/'ntpperf'))
-from test_uart_load import line, Telemetry
+from test_uart_load import Telemetry, line
 
 SCRIPT = """
 read_verilog -sv -noautowire test.sv
@@ -32,7 +32,7 @@ def main(source, work):
     text = source.read_text()
     units = []
     for name in ('servo', 'state'):
-        module, = re.findall(r'^module arty_top_core_sync_engine_'+name+r'\(.*?^endmodule$', text, re.S | re.M)
+        module, = re.findall(r'^module arty_top_core_sync_engine_'+name+r'\(.*?^endmodule$', text, re.DOTALL | re.MULTILINE)
         if name == 'servo':
             # The diagnostic can remain PANIC after the internal state
             # has changed. Classify the event at its actual point of
@@ -49,7 +49,11 @@ def main(source, work):
                        'debug_servo_loss, debug_sync_loss, state_o, synced, ssync, debug_seen'):
         if connection not in text:
             raise ValueError(connection)
-    model = '\n'.join(['`undef FORMAL', *units, (HERE/'panic.svh').read_text()])
+    widths = {re.search(r'input \[(\d+):0\] sel_data,', unit)[1] for unit in units}
+    if widths not in ({"508"}, {"542"}, {"543"}):
+        raise ValueError(widths)
+    harness = (HERE/'panic.svh').read_text().replace('[508:0]', f'[{widths.pop()}:0]')
+    model = '\n'.join(['`undef FORMAL', *units, harness])
     for name, old, new in [
         ('response', condition, condition),
         ('panic', indicator + " ? 3'b101", indicator + " ? 3'b100"),
@@ -62,7 +66,7 @@ def main(source, work):
         stage.mkdir(parents=True)
         (stage/'test.sv').write_text(once(model, old, new))
         with (stage/'log').open('w') as stream:
-            result = subprocess.run(['yosys', '-p', SCRIPT], cwd=stage, stdout=stream, stderr=subprocess.STDOUT)
+            result = subprocess.run(['yosys', '-p', SCRIPT], cwd=stage, stdout=stream, stderr=subprocess.STDOUT, check=False)
         verdict = 'no model found: SUCCESS' if name == 'response' else 'model found: FAIL'
         log = (stage/'log').read_text()
         if result.returncode or 'SAT proof finished - '+verdict not in log:

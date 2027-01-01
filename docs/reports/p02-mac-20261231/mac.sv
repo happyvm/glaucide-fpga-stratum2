@@ -14,7 +14,7 @@ module mac;
   wire [47:0] local_mac=@MAC;
   wire [31:0] local_ip4=@IP;
   wire compare=$test$plusargs("expired") || $test$plusargs("classic");
-  wire eth_tx_tie3=1;
+  wire bench_real_time=1;
   reg [95:0] fast_time=0;
   wire [139:0] st_tx_data;
   wire [15:0] body_len;

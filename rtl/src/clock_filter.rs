@@ -428,6 +428,7 @@ pub struct ClockFilter {
     pub t40: Reg<U<64>>,
     /// Report the current window without writing a new accepted estimate.
     pub refresh: Reg<Bit>,
+    pub latest_ok: Reg<Bit>,
     /// Divider (dividend in `dv`, quotient in `q`, remainder, divisor) and
     /// square root (radicand in `dv`, root in `q`, remainder) state.
     pub dv: Reg<U<80>>,
@@ -791,6 +792,8 @@ impl Unit<(Rx<Sample>, Rx<PollMiss>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for C
                 // Refresh the distance of the retained best sample while
                 // the window fills, without advancing its timestamp.
                 stats.send(PeerStat {
+                    witness_valid: valid & self.latest_ok.get(),
+                    witness_second: tnow.slice::<32, 32>(),
                     epoch,
                     peer: cp,
                     valid,
@@ -1260,6 +1263,12 @@ impl Unit<(Rx<Sample>, Rx<PollMiss>, In<U<96>>, In<U<128>>), Tx<PeerStat>> for C
                     st: U::<4>::from(S_RANK),
                 },
                 // Keep the decision stable through the divider and output stalls.
+                // Each usable slot is ranked once. At rank zero the new
+                // reply is the minimum itself. Otherwise reuse the jitter
+                // distance to that minimum. Misses have no slot at age 0.
+                take ? latest_ok: Bit::Zero,
+                s_pick & Bit::from(bj == 0u8) ? latest_ok: pick0 | Bit::from(dd <= 34_359_738u64),
+                s_fin & !evaluate ? latest_ok: Bit::Zero,
                 s_fin ? { refresh: retained, st: U::<4>::from(S_OUT) },
                 fin_one ? {
                     q: U::<80>::from(0u8),

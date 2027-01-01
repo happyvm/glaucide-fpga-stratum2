@@ -1,0 +1,18 @@
+store 36f3ab875d26809bd4a26c1a8ea01046af027304343c4f39aad57a34b137571e
+marker 9d5ada6f83cf150eb85c69210df3fb6f1154457cd6b78062bd0301707c291c0f
+marker prove PASS 24 assertions
+ns24_last20 ca783c86880932a2760203942755d8b97cd428629dfdca76a20c2eed9a74a596
+ns24_last20 cover PASS 4 reached, steps 47,53,59,62
+ns32_last22 e8a1a4c13e2857fd395f1e9ab5dcb8883af440d1775c61ceb3edf80c38ea7372
+ns32_last22 cover PASS 4 reached, steps 49,53,59,62
+ns24_last22 23e28301c00ae4c0bfebf282cd0a96624b0a7c2492ab73108efc2edc78f110cf
+ns24_last22 cover PASS 4 reached, steps 49,53,59,62
+ns32_last20 81065b623605f2302184868fc08aeab98f47ace5b33bc0aded2362899020c54c
+ns32_last20 cover PASS 4 reached, steps 47,53,59,62
+short bmc FAIL expected at step 30
+last20 bmc FAIL expected at step 47
+last22 bmc FAIL expected at step 49
+type bmc FAIL expected at step 16
+slot bmc FAIL expected at step 25
+all bmc FAIL expected at step 53
+late bmc FAIL expected at step 59

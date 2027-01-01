@@ -21,7 +21,7 @@ class MatrixTest(unittest.TestCase):
         lines[1], lines[2] = lines[2], lines[1]
         replay, evidence = m.extract("\n".join(lines), self.ids)
         self.assertEqual(self.log, replay)
-        self.assertEqual(len(evidence), 309)
+        self.assertEqual(len(evidence), 314)
 
     def test_long_case_still_requires_a_result(self):
         notice = self.first.split(" ...")[0] + " has been running for over 60 seconds"

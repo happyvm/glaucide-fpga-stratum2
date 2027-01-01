@@ -9,7 +9,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]/'tools/formal'))
-from arty_metadata import domains, packets
+from arty_metadata import dad_sources, domains, packets
 from store import once
 
 
@@ -172,6 +172,14 @@ def main(top, work):
         model = once(miter(text, by_name[name]), old, new)
         prove(work/label, model, faulty=True)
         print(name, label, 'rejected', flush=True)
+    if dad_sources(text):
+        # Corrupt only the valid :: alternative, keeping both configured
+        # unicast addresses and the idle output intact.
+        for name in ('ie6r', 'ic6r', 'a6r'):
+            model = once(miter(text, by_name[name]),
+                         ": 128'b0) : 128'b0", ": 128'd1) : 128'b0")
+            prove(work/(name + '_dad'), model, faulty=True)
+            print(name, 'dad rejected', flush=True)
 
 
 if __name__ == '__main__':

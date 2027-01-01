@@ -1,0 +1,7 @@
+link,analysis,source_site,target_site,loads,data_ns,slack_ns
+sys,min,SLICE_X29Y59,SLICE_X29Y59,1,0.340,0.219
+sys,max,SLICE_X29Y59,SLICE_X29Y59,1,1.054,8.811
+sys_net,min,SLICE_X10Y64,SLICE_X8Y69,2,0.736,0.120
+sys_net,max,SLICE_X10Y64,SLICE_X8Y69,2,1.711,7.828
+net,min,SLICE_X8Y69,SLICE_X8Y69,1,0.363,0.249
+net,max,SLICE_X8Y69,SLICE_X8Y69,1,1.114,18.792

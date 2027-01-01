@@ -99,12 +99,13 @@ impl<S: Clock, C: Clock>
     ) {
         let (words_tx, words_rx) = chan::<FrameWord32, S>();
         let (completion_tx, completion_rx) = chan::<TxCompletion, S>();
+        let (nd_sfd, _nd) = signal::<Bit, S>();
         let (mute, _unused) = signal::<Bit, C>();
         join2(
             self.pack.run(frames, words_tx),
             join2(
                 self.path
-                    .run((words_rx, time, sfd, underrun), (completion_tx, out, mute)),
+                    .run((words_rx, time, sfd, underrun), (completion_tx, out, mute, nd_sfd)),
                 self.stamp_only.run(completion_rx, stamps),
             ),
         )

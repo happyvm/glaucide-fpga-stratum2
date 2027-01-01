@@ -1,0 +1,3 @@
+check,slack_ns,clock_group,source,destination,data_ns,levels,logic_ns,routing_ns,clock_skew_ns
+Setup,1.215,clkout0_sys,u_top/core/clock/acc_reg[34]/C,u_top/core/tx_path/store/expire_reg/D,8.689,22,3.965,4.724,-0.054
+Hold,0.020,clkout0_sys,u_top/core/command_cross/mem_reg_0_7_84_89/RAMA/CLK,u_top/core/fast_commands_chan/head_reg[84]/D,0.611,0,0.492,0.119,0.320

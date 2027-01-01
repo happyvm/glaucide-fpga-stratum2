@@ -887,6 +887,8 @@ fn chain(
     let (mac_o, mac) = signal::<U<48>, DefaultClock>();
     let mac2 = mac.clone();
     let (ip_o, ip1) = signal::<U<32>, DefaultClock>();
+    let (mask_o, mask) = signal::<U<32>, DefaultClock>();
+    mask_o.set(U::from(0xffff_ff00u32));
     let ip2 = ip1.clone();
     let ip3 = ip1.clone();
     mac_o.set(U::<48>::from(MAC));
@@ -935,7 +937,7 @@ fn chain(
         join2(
             join2(
                 crate::cosim::replay_run!(d_eth, (in_r, mac, sn, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
-                crate::cosim::replay_run!(d_rx, (v4m, v4p, ip1), (im_t, i_t, um_t, u_t)),
+                crate::cosim::replay_run!(d_rx, (v4m, v4p, ip1, mask), (im_t, i_t, um_t, u_t)),
             ),
             join2(
                 crate::cosim::replay_run!(d_urx, (um, u), (nm_t, np_t)),
@@ -1125,7 +1127,7 @@ fn chain_negative_vectors() {
         "neg_udp_port.hex",
         "neg_ipv4_checksum.hex",
         "neg_ipv4_fragment.hex",
-        "neg_ipv4_ttl0.hex",
+        "neg_ipv4_directed_broadcast.hex",
         "neg_foreign_mac.hex",
     ];
     for name in names {

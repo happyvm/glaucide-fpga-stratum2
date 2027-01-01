@@ -23,8 +23,9 @@ from tests.test_vectors import EXPECTED, read_hex
 def _good_frames():
     for name in sorted(EXPECTED):
         steps = read_hex(os.path.join(V.DEFAULT_OUT, name + ".hex"))
-        if name.startswith("neg_"):
-            steps = steps[:2]  # the third line is the deliberately broken frame
+        # A local broadcast source is disallowed even with valid IP/UDP checksums.
+        if name.startswith("neg_") and name != "neg_ipv4_directed_broadcast":
+            steps = steps[:2]
         for d, fr in steps:
             yield name, d, fr
 

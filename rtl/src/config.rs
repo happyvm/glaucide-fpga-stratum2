@@ -92,6 +92,12 @@ use std::marker::PhantomData;
 
 /// The configuration of one build: every constant the design reads.
 pub trait ConfigSet {
+    /// Earliest acceptable first correction, in whole NTP seconds. Implementations
+    /// must return a constant for the duration of elaboration and simulation.
+    fn acquisition_floor() -> Option<u32> {
+        None
+    }
+
     /// Use a distinct ephemeral port for each native upstream association.
     const RANDOMIZE_UPSTREAM_PORT: bool = false;
     /// Offer RFC 9769 interleaving in the native upstream client.
@@ -122,6 +128,10 @@ pub trait ConfigSet {
     const LOCAL_GUA: u128;
     /// Whether the global address is in use.
     const GUA_ENABLED: bool;
+    /// Split-clock interface. Zero disables local Duplicate Address Detection.
+    /// The France profile checks each configured address once before use.
+    /// IPv6 upstream polling is not supported with this server-only gate.
+    const DAD_TRANSMITS: u8 = 0;
     /// Up to four upstream servers: (is IPv6, address, in use). An IPv4
     /// address is in the low 32 bits of the `u128`.
     const UPSTREAM: [(bool, u128, bool); 4];
@@ -159,6 +169,10 @@ pub trait ConfigSet {
 /// Keep the board and upstream configuration, with authenticated serving enabled.
 pub struct ServerCmac<C>(PhantomData<C>);
 impl<C: ConfigSet> ConfigSet for ServerCmac<C> {
+    fn acquisition_floor() -> Option<u32> {
+        C::acquisition_floor()
+    }
+
     const RANDOMIZE_UPSTREAM_PORT: bool = C::RANDOMIZE_UPSTREAM_PORT;
     const UPSTREAM_XLEAVE: bool = C::UPSTREAM_XLEAVE;
     const SERVER_CMAC: bool = true;
@@ -172,6 +186,7 @@ impl<C: ConfigSet> ConfigSet for ServerCmac<C> {
     const GATEWAY_IP6: u128 = C::GATEWAY_IP6;
     const LOCAL_GUA: u128 = C::LOCAL_GUA;
     const GUA_ENABLED: bool = C::GUA_ENABLED;
+    const DAD_TRANSMITS: u8 = C::DAD_TRANSMITS;
     const UPSTREAM: [(bool, u128, bool); 4] = C::UPSTREAM;
     const POLL_LOG2: u8 = C::POLL_LOG2;
     const PRECISION_LOG2: i8 = C::PRECISION_LOG2;
@@ -234,12 +249,35 @@ impl ConfigSet for BoardAconet {
     const ENTROPY_SEED: u64 = Board::ENTROPY_SEED;
 }
 
+/// Generation date of a French-profile image. A type parameter keeps the
+/// simulator independent of the host clock and environment.
+pub trait ImageDate {
+    fn ntp_seconds() -> u32;
+}
+
+#[derive(Default)]
+pub struct BenchDate;
+impl ImageDate for BenchDate {
+    fn ntp_seconds() -> u32 {
+        3_944_678_400 // 2025-01-01 00:00:00 UTC, before the D1 traces
+    }
+}
+
+/// Reproducible profile for Rust benches. The board generator supplies its
+/// own image date when elaborating `--fr-upstream`.
+pub type BoardFrance = BoardFranceOf<BenchDate>;
+
 /// French stratum-1 sources for this individual LAN prototype. DNS and
 /// NTP replies checked on 2026-12-15. Revalidate before rebuilding for a
 /// different site. No DNS resolution is performed by the FPGA.
 #[derive(Default)]
-pub struct BoardFrance;
-impl ConfigSet for BoardFrance {
+pub struct BoardFranceOf<D: ImageDate>(PhantomData<D>);
+impl<D: ImageDate> ConfigSet for BoardFranceOf<D> {
+    fn acquisition_floor() -> Option<u32> {
+        Some(D::ntp_seconds())
+    }
+
+    const DAD_TRANSMITS: u8 = 1;
     const RANDOMIZE_UPSTREAM_PORT: bool = true;
     const LOCAL_MAC: u64 = BoardAconet::LOCAL_MAC;
     const LOCAL_IP4: u32 = BoardAconet::LOCAL_IP4;
@@ -420,6 +458,15 @@ impl<C: ConfigSet> Checks<C> {
             crate::ntp_server::rl_secret_ok(C::RATE_SECRET),
             "RATE_SECRET spreads consecutive addresses badly (rate-limiter hash): pick another value with tools/gen_rate_secret.py"
         );
+        let mut peer = 0;
+        while peer < 4 {
+            let (ipv6, _, enabled) = C::UPSTREAM[peer];
+            assert!(
+                C::DAD_TRANSMITS == 0 || !ipv6 || !enabled,
+                "local DAD currently requires IPv4-only upstream associations"
+            );
+            peer += 1;
+        }
         assert!(
             C::POLL_LOG2 >= 4 && C::POLL_LOG2 <= 10,
             "POLL_LOG2 must be in 4..=10"

@@ -266,6 +266,15 @@ fn shared_rate_stops_pending_resolution_then_yields_after_last_failure() {
         assert_eq!(b.lookups.len(), 1 + RES_TRIES as usize);
         // Advancing NTP time alone does not reopen the neighbour guard.
         assert_eq!(b.resolves.len(), 1);
+        if v6 {
+            // Only the alias whose RATE window has reopened is waiting.
+            // Its eighth cache miss cannot hand off the turn by itself.
+            b.advance(SEC, 1, 200);
+            assert_eq!(b.lookups.len(), 1 + RES_TRIES as usize);
+            assert!(b.nd_errors.is_empty());
+            b.finish_nd(false);
+            assert_eq!(b.nd_errors, [2]);
+        }
         b.all_found = true;
         let next = one_group_grant(&mut b, 32, 0);
         assert_eq!(next.bytes[2], 5);

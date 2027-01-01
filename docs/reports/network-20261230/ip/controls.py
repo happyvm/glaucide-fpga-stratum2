@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Negative controls on saved traces only. Keep the RTL and inputs untouched."""
 from pathlib import Path
-import sys
+import argparse
 import check
 
 
@@ -14,9 +14,9 @@ def reject(f, *args):
     raise AssertionError('mutated trace accepted')
 
 
-def controls(work):
+def controls(work, icmp4_errors=False):
     count = 0
-    for name, cases in check.scenarios():
+    for name, cases in check.scenarios(icmp4_errors):
         events = check.score._events((work/f'{name}.log').read_text().splitlines())
         list(check.inspect(name, cases, events))
         for index, case in enumerate(cases):
@@ -53,4 +53,8 @@ def controls(work):
 
 
 if __name__ == '__main__':
-    controls(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('work', type=Path)
+    parser.add_argument('--icmp4-errors', action='store_true')
+    args = parser.parse_args()
+    controls(args.work, args.icmp4_errors)

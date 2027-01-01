@@ -1,0 +1,8 @@
+ipv4_rx.v sha256 ddb06d589c6d70124f0083150093f7449062a3d11d5d94a7472a4d18392bdd62
+rtl mask=/24 cfg -> client + ipv4_rx, prefix + core match PASS
+synth/rtl mask=/24 cfg -> client + ipv4_rx, prefix + core match PASS
+plain mask=/24 cfg -> client + ipv4_rx, prefix + core match PASS
+ipv4_rx BMC depth=22 PASS
+ipv4_rx COVER 12/12 PASS
+ttl negative control FAIL as expected, assertion failure and VCD present
+mask negative control FAIL as expected, assertion failure and VCD present

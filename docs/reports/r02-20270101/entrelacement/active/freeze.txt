@@ -1,0 +1,7 @@
+compact PASS
+assertions 12
+compact_cover PASS
+ignore_abort rejected
+sfd PASS
+assertions 12
+sfd_cover PASS

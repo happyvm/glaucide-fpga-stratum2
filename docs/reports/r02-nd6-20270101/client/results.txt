@@ -1,0 +1,8 @@
+compact 7822f50e602b60d4873c4d3025309f70137471ad9723d5768e8636f0bc4b7a9b monitor 0316c484efd45040a3f0f5e35527386abe8637bc29168641114d79af3f5e84e8
+compact prove PASS 20 assertions
+sfd a006acb4278c0878743c6575812c8f4b5914bce1affc211ffb86b2e1d7dd418d monitor 59283fe364676a12636307bb3da4324e72438e42248860e418951aea85ace99d
+sfd prove PASS 20 assertions
+group cover PASS 4 reached, steps 47,56,57,70
+step cover PASS 2 reached, steps 50,56
+disable cover PASS 1 reached, steps 56
+success cover PASS 2 reached, steps 55,56

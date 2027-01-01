@@ -1,5 +1,7 @@
 # R02 · Cadence des résolutions vers une passerelle commune
 
+Ce relevé porte sur `83143b8`. Voir le [temporisateur corrigé au SFD](../../r02-nd6-20270101/confirmed/README.md) et la [garde par voisin entre résolutions](../../r02-nd6-20270101/guard/README.md). La [suite ND6](../../r02-nd6-20270101/README.md) remplace le comportement IPv6 en cas d’absence prolongée, y compris le rôle des huit consultations de cache.
+
 **1er janvier 2027. Une seule demande de résolution par fenêtre de démarrage au lieu de 32, sans ralentir les consultations du cache.** Le [client NTP](../../../../rtl/src/ntp_client32.rs#L1115) limite les admissions par famille et prochain saut à moins d’une par seconde sur le profil statique. Le banc des deux premières fenêtres confirme une trame MII par fenêtre. Les horloges des bancs sont accélérées. La durée en secondes se déduit des compteurs NET.
 
 | Texte local et condition | Verdict sur le profil étudié |

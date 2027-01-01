@@ -1,0 +1,15 @@
+family,register,flops
+4,notice,1
+4,error_count,16
+4,last_kind,16
+4,last_ports,32
+4,last_info,32
+4,last_local,128
+4,last_remote,128
+6,notice,1
+6,error_count,16
+6,last_kind,16
+6,last_ports,32
+6,last_info,32
+6,last_local,128
+6,last_remote,128

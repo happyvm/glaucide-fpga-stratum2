@@ -116,7 +116,9 @@ def processing_cycles(poll: int) -> int:
 class Servo:
     """Bit-exact model of rtl/src/servo.rs (registers named as in the RTL)."""
 
-    def __init__(self):
+    def __init__(self, *, acquisition_floor=None):
+        # Whole NTP seconds, e.g. 3_944_678_400 for the France benches.
+        self.acquisition_floor = acquisition_floor
         self.st = NSET
         self.freq = 0  # signed trim LSB, |freq| <= MAXTRIM
         self.tr = 0  # clamp(freq + slew) of the last processed update
@@ -153,7 +155,7 @@ class Servo:
         el = self.elapsed(now)
         expired = el >= (1 << (16 + self.pl))
         trim = self.freq if expired else self.tr
-        recent = el < (1 << (16 + self.pl + RECENT_SHIFT))
+        recent = u64(now - self.corrected_at) < (1 << (32 + self.pl + RECENT_SHIFT))
         synced = (self.st in (FREQ, SYNC) or self.small_spike) and recent
         return trim, synced
 
@@ -172,6 +174,13 @@ class Servo:
         offset, jitter, now = u64(offset), u64(jitter), u64(now)
         step_en = False
         kind = "ignore"
+        if self.st == NSET and self.acquisition_floor is not None:
+            # Use full 32.32 arithmetic as an independent reference for
+            # the equivalent upper-word comparison in the RTL.
+            floor = self.acquisition_floor << 32
+            valid = valid and s64(now + offset - floor) >= 0
+            if abs(s64(offset)) <= STEPT_Q:
+                valid = valid and s64(now - floor) >= 0
         if t4 is not None:
             if self.wait_epoch is not None and self.wait_epoch != epoch:
                 self.wait_epoch = None

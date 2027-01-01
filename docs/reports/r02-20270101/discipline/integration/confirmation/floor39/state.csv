@@ -1,0 +1,13 @@
+block,register,flops
+tx_path/store,nd_header,1
+tx_path/store,nd_type,1
+tx_path/store,nd_toggle,1
+icmp6,sfd1,1
+icmp6,sfd2,1
+icmp6,sfd_seen,1
+icmp6,in_flight,1
+icmp6,attempts,2
+client,nd_active,0
+client,nd_held,0
+client,nd_waiters,0
+client,nd_prior,0

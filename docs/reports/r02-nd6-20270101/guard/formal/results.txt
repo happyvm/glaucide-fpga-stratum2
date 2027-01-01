@@ -1,0 +1,14 @@
+compact 92fe765265596102b56a12874d6b698e72b2e895f1fbf851f5a1468b9a2890d5 monitor e83bfc90ff9b3b140b951a10f9f83d49c33c601f7cef0e2e13de67877047b692
+compact-client prove PASS 13 assertions
+compact linked monitor 4c3cceb905d58e1a387e09e21a631484ec6c5d41e94a936dbcb1b04c87441cd0
+compact-product prove PASS 31 assertions
+sfd 98a5cbf1eeddb438f1f83c185e4b2505526bde26fa2d9861b520690f5e0d01c0 monitor 6cd946729259dd6970ed9c441a69f56a3757ff79f76b500adf3bba35deb61793
+sfd-client prove PASS 13 assertions
+sfd linked monitor dc9a6481ad6fbf732951c74209f04ed914d116f60f3a64dc34f9ad4d9706d029
+sfd-product prove PASS 31 assertions
+witness 408acf80f4fd6c64e294dd68a9bc1e11004b24fda026141d22be3099fe10cf98
+handover cover PASS 5 reached, steps 48,60,61,62,77
+short bmc FAIL expected at step 25
+reload bmc FAIL expected at step 45
+forget bmc FAIL expected at step 50
+mix bmc FAIL expected at step 62

@@ -36,6 +36,12 @@ def assemble(top):
     body = '\n'.join(parts+instances)
     for src, dst in [('tsfd','tx_sfd'), ('und','tx_underrun'), ('mute','tx_mute')]:
         body = once(body, f'({src})', f'({dst})')
+    # Tie numbering depends on elaboration, including the RX hierarchy.
+    # Require the production constant before binding the named bench switch.
+    tie, = re.findall(r'\.real_time\((eth_tx_tie\d+)\)', body)
+    if rtl.count(f"  assign {tie} = 1'b1;") != 1:
+        raise ValueError(f"unexpected real_time driver: {tie}")
+    body = once(body, f'.real_time({tie})', '.real_time(bench_real_time)')
     body = body.replace('(tx_frames_', '(txf_tx_')
     return once((HERE/'wire.sv').read_text(), '    // NETLIST', body)
 

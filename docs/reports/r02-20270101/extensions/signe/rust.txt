@@ -1,0 +1,26 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+
+running 20 tests
+test rfc4493_s4_empty_and_incomplete_block_vectors_use_k2 ... ok
+test rfc4493_s4_cmac_full_block_vectors ... ok
+test rfc4493_s2_3_key_schedule_and_provisioned_subkeys_agree_for_sparse_keys ... ok
+test rfc4493_s2_4_padding_matches_openssl_at_every_final_block_length ... ok
+test rfc7821_s3_4_checksum_complement_cannot_complete_an_authenticated_poll ... ok
+test rfc7821_s3_4_upstream_checks_each_signed_field_type ... ok
+test rfc7821_s3_4_mixed_server_checks_each_signed_field_type ... ok
+test rfc8573_s3_independent_tags_cover_the_header_but_exclude_the_key_id ... ok
+test rfc8573_s3_mtu_extended_request_and_short_requests_coexist_on_mii ... ok
+test rfc8573_s3_signed_server_requests_also_require_a_valid_udp_checksum ... ok
+test rfc8573_s3_signed_replies_cover_the_published_sync_state_during_loss_and_recovery ... ok
+test rfc7822_s3_mixed_server_validates_signed_extensions_before_rate_limiting ... ok
+test rfc8573_s3_sparse_key_ids_select_the_correct_key_in_both_directions ... ok
+test rfc8573_s3_upstream_keeps_poll_open_after_signed_malformed_extensions ... ok
+test rfc8573_s3_upstream_checks_every_reply_byte_before_updating_the_filter ... ok
+test rfc8573_s3_upstream_rejects_truncated_and_extended_tags_without_downgrade ... ok
+test rfc8573_s3_upstream_keys_and_authentication_are_isolated_by_association ... ok
+test rfc8573_s3_upstream_authenticates_the_complete_extension_chain ... ok
+test rfc9769_s2_upstream_interleaved_cmac_covers_the_timestamps_and_extensions ... ok
+test rfc8573_s3_every_provisioned_slot_signs_ipv4_and_ipv6_replies ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; finished in 54.82s

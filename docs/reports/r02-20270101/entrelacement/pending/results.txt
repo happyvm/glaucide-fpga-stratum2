@@ -1,0 +1,18 @@
+compact 7798a03c450f548989100759ca3ee6c42fb69c4682c807d2d64bbfebd6186741
+compact PASS
+assertions 33
+witness singleton 37
+witness collision 60
+witness rebase 71
+nonce rejected
+ambiguous rejected
+early rejected
+sfd 66eec582296ce2f0c0ccfab40dd98131a656507732cc35be5b7299a0e13f5c9f
+sfd PASS
+assertions 33
+witness singleton 37
+witness collision 60
+witness rebase 71
+nonce rejected
+ambiguous rejected
+early rejected

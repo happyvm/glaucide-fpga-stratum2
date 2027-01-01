@@ -54,7 +54,9 @@ def assemble(top):
             )
         items.append(raw)
 
-    for f, ctrl, port, width in [("4", "ie4", 1, 104), ("6", "ic6", 2, 336)]:
+    # Inject control packets at the IP arbiter, downstream of ICMP arbitration.
+    control4 = "ic4" if "arty_top_core_unreachable4" in rtl else "ie4"
+    for f, ctrl, port, width in [("4", control4, 1, 104), ("6", "ic6", 2, 336)]:
         for unit in ("arb" + f, "ipv" + f + "_tx"):
             instances.append(only(rf"^  arty_top_core_{unit} {unit}\(.*?^  \);", rtl))
         for bus, size in [("r", width), ("p", 38)]:

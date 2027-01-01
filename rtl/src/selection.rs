@@ -301,6 +301,7 @@ pub struct Selection {
     pub jit3: Reg<U<64>>,
     #[distributed]
     pub t4: Mem<U<64>, 4, DefaultClock>,
+    pub evidence: Mem<U<33>, 4, DefaultClock>,
     pub str0: Reg<U<8>>,
     pub str1: Reg<U<8>>,
     pub str2: Reg<U<8>>,
@@ -462,6 +463,10 @@ pub struct Selection {
     pub ok: Reg<Bit>,
     /// Monitor (check!/cover! only): the decision left at least one survivor.
     pub m_ne: Reg<Bit>,
+    pub step_votes: Reg<U<3>>,
+    pub step_veto: Reg<Bit>,
+    pub recent_member: Reg<Bit>,
+    pub oldest_veto: Reg<Bit>,
     pub res_off: Reg<U<64>>,
     pub res_jit: Reg<U<35>>,
 }
@@ -852,6 +857,24 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
             let sq = self.sq.get();
             let cmb_skip = s_cmbi & !sv_i;
             let cmb_go = s_cmbi & sv_i;
+            // Each surviving slot passes CMBI exactly once. Compare to the
+            // chosen system peer, using direct, unsigned modular age.
+            // The published minimum can be up to eight polls old. Each
+            // survivor must also have a corroborating latest reply in
+            // [now_s - 64, now_s]. Two such windows 66 s apart are disjoint.
+            // Retain the veto on spread, leap votes and jitter.
+            let step_age = now_r - t4i;
+            let near = Bit::from(delta <= 34_359_738u64)
+                | Bit::from(delta >= -U::<64>::from(34_359_738u64));
+            let proof = self.evidence.read(meta_peer);
+            let proof_age = now_r.slice::<32, 32>() - proof.slice::<0, 32>();
+            let agrees = near & proof.bit(32) & Bit::from(proof_age <= 64u8)
+                & Bit::from(vote == 0u8) & Bit::from(jit_a <= 68_719_477u64);
+            // The new generation starts with empty filters. Allow the
+            // eight-slot windows to keep different best-delay samples.
+            let renewed = Bit::from(n_en.get() == 4u8)
+                & Bit::from(self.step_votes.get() >= 3u8) & !self.oldest_veto.get();
+            let step_quorum = renewed & !self.step_veto.get();
             let cmb_sq = cmb_w & Bit::from(ms == 0);
             let cmb_n = cmb_w & Bit::from(ms == 1);
             let cmb_j1 = cmb_w & Bit::from(ms == 2);
@@ -943,6 +966,10 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
             let out_go = s_out & selected.ready();
             if out_go.to_bool() {
                 selected.send(Selected {
+                    step_refresh: ok & step_quorum & self.recent_member.get(),
+                    renewal_quorum: ok & renewed,
+                    step_quorum: ok & step_quorum,
+                    step_second: mux(ok & renewed, now_r.slice::<32, 32>(), U::<32>::from(0u8)),
                     epoch: self.epoch.get(),
                     valid: ok,
                     peer: mux(ok, sp, U::<2>::from(0u8)),
@@ -1159,6 +1186,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                 take ? dly.at(pk): ps.delay,
                 take ? dsp.at(pk): ps.disp,
                 take ? t4.at(pk): ps.t4,
+                take ? evidence.at(pk): ps.witness_valid.zext::<1>().concat::<32, 33>(ps.witness_second),
                 take ? rid.at(pk): ps.ref_id,
                 take ? rdl.at(pk): ps.root_delay,
                 take ? rds.at(pk): ps.root_disp,
@@ -1303,7 +1331,15 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                     jj: U::<95>::from(0u8),
                 },
                 // Combine.
+                s_sys2 ? {
+                    recent_member: Bit::Zero,
+                    step_votes: U::<3>::from(0u8), step_veto: Bit::Zero, oldest_veto: Bit::Zero,
+                },
                 cmb_go ? {
+                    step_votes: self.step_votes.get() + 1,
+                    recent_member: self.recent_member.get() | Bit::from(proof_age <= 1u8),
+                    step_veto: self.step_veto.get() | !agrees,
+                    oldest_veto: self.oldest_veto.get() | Bit::from(step_age >= 2_199_023_255_552u64),
                     cmb_neg: dneg,
                     st: U::<5>::from(DIVW),
                     dr: U::<34>::from(0x100_0000u64),

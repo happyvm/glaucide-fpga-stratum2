@@ -1,0 +1,3 @@
+check,slack_ns,clock_group,source,destination,data_ns,levels,logic_ns,routing_ns,clock_skew_ns
+Setup,0.168,clkout2_net,u_top/core/icmp6/st_reg[1]/C,u_top/core/errors6/error_count_reg[10]/CE,19.326,22,6.249,13.077,-0.219
+Hold,0.013,clkout1_25,u_top/core/time_sync/cdc/mem_reg_0_7_60_65/RAMA/CLK,u_top/core/time_sync/c_chan/head_reg[60]/D,0.595,0,0.492,0.103,0.317

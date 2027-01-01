@@ -1713,7 +1713,7 @@ fn clocks_with_keys_and_clock<R: Clock, T: Clock, C: ConfigSet, K: TestClock>(
                     (tsfd_o, und_o),
                 ),
             ),
-            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), (txf_tx, mute_out)),
+            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und, txhdl::comp::tie(Bit::One)), (txf_tx, mute_out)),
         ));
         let mut seen = 0;
         while now() - t0 < max_ticks {

@@ -554,6 +554,93 @@ fn rfc7821_s3_4_checksum_complement_cannot_complete_an_authenticated_poll() {
     check_signed_upstream_checksum_complement::<Signed6>(true);
 }
 
+// Only a field header identifies a Checksum Complement. The same four
+// octets in an opaque field's value must not affect the next boundary.
+fn signed_field_chain(header: &[u8], id: u32, complement: Option<usize>) -> Vec<u8> {
+    let mut packet = header.to_vec();
+    for i in 0..3 {
+        let mut field = [0u8; 28];
+        if complement == Some(i) {
+            field[..4].copy_from_slice(&[0x20, 0x05, 0, 28]);
+        } else {
+            field[..4].copy_from_slice(&[0xf9, 0x14, 0, 28]);
+            field[4..8].copy_from_slice(&[0x20, 0x05, 0, 28]);
+        }
+        packet.extend_from_slice(&field);
+    }
+    let tag = cmac_test_message(&packet, CMAC_KEY);
+    packet.extend_from_slice(&id.to_be_bytes());
+    packet.extend_from_slice(&tag);
+    packet
+}
+
+#[test]
+fn rfc7821_s3_4_mixed_server_checks_each_signed_field_type() {
+    type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;
+    const NONCE: u64 = 0x7821_0000_0000_0000;
+    for v6 in [false, true] {
+        let mut frames = Vec::new();
+        for (i, position) in [Some(0), Some(1), Some(2), None].into_iter().enumerate() {
+            let header = build_request(6, PREC, NONCE + i as u64);
+            let packet = signed_field_chain(&header, 1, position);
+            frames.push((rfc_request_from_port(v6, 43000 + i as u16, &packet), 12));
+        }
+        let mut replies = 0;
+        let sent = clocks_with_keys::<Rx40b, Tx40b, Mixed, DisciplinedClock>(
+            &frames,
+            80_000,
+            &[U::from(CMAC_KEY)],
+            |frame, _, _, _| {
+                let eth = body(frame, frame.len() - 4, "RFC 7821 signed chain");
+                let off = if v6 { 62 } else { 42 };
+                let response = &eth[off..];
+                assert_eq!(&eth[off - 6..off - 4], &43003u16.to_be_bytes());
+                assert_eq!(response.len(), 68);
+                assert_eq!(be64(&response[24..32]), NONCE + 3);
+                assert_eq!(&response[48..52], &1u32.to_be_bytes());
+                assert_eq!(&response[52..], &cmac48(&response[..48]));
+                replies += 1;
+                (vec![], false)
+            },
+        );
+        assert_eq!(sent.len(), frames.len());
+        assert_eq!(replies, 1, "IPv6={v6}");
+    }
+}
+
+fn check_signed_upstream_field_types<C: ConfigSet + 'static>(v6: bool) {
+    let mut board = pins::<C, WarpClock<1_000>>();
+    let poll = next_upstream_poll(&mut board, v6, 60_000);
+    let Kind::Req(_, nonce) = kind(&poll.bytes) else {
+        unreachable!()
+    };
+    let t = board.up_time(poll.sfd_tick, 0);
+    let reference = u32::from_be_bytes(*b"GPS\0");
+    let good = build_reply(1, reference, nonce, t, t + 1);
+    let deny = build_reply(0, u32::from_be_bytes(*b"DENY"), nonce, 0, 0);
+    let slot = usize::from(v6);
+    for header in [&good, &deny] {
+        for position in 0..3 {
+            let packet = signed_field_chain(header, CMAC_ID, Some(position));
+            board.send(&client_upstream_frame(v6, &packet), 12);
+            assert!(board.run(1_500).is_empty());
+            assert!(board.p.out(slot), "field {position}, IPv6={v6}");
+            assert_eq!(board.p.t40.get().raw() | board.p.t41.get().raw(), 0);
+        }
+    }
+    let valid = signed_field_chain(&good, CMAC_ID, None);
+    board.send(&client_upstream_frame(v6, &valid), 12);
+    assert!(board.run(2_000).is_empty());
+    assert!(!board.p.out(slot));
+    check_upstream_sample(&board.p, v6, reference);
+}
+
+#[test]
+fn rfc7821_s3_4_upstream_checks_each_signed_field_type() {
+    check_signed_upstream_field_types::<CmacPeer>(false);
+    check_signed_upstream_field_types::<Signed6>(true);
+}
+
 #[test]
 fn rfc8573_s3_sparse_key_ids_select_the_correct_key_in_both_directions() {
     type Mixed = ntp_fpga::config::ServerCmac<GigaCfg<false>>;

@@ -60,7 +60,16 @@ def verify_wiring(top):
     only(rf"^  assign {track} = 1'b1;$", core)
     channel("rm", "server.reply_meta", "route.meta")
     channel("rp", "server.reply", "route.reply")
-    for family, control, index in (("4", "ie4", 1), ("6", "ic6", 2)):
+    # R02 adds a packet arbiter between IPv4 Echo and the IP dispatcher.
+    # Check both links on current images, retain the direct path on old images.
+    errors4 = "arty_top_core_unreachable4" in core
+    if errors4:
+        ports("ipv4_rx", quote4="quote4", mac4="mac4", observe4="observe4", ip="local_ip4")
+        ports("unreachable4", prefix="quote4", source_mac="mac4", observe="observe4",
+              local_rw="local_ip4")
+        channel("ie4r", "icmp4.req", "unreachable4.control_meta")
+        channel("ie4p", "icmp4.out_payload", "unreachable4.control_data")
+    for family, control, index in (("4", "ic4" if errors4 else "ie4", 1), ("6", "ic6", 2)):
         udp, ip = "uarb" + family, "arb" + family
         tx, enc = f"udp{family}_tx", f"ipv{family}_tx"
         ports(udp, reserve="reserve", poll="poll" + family)
@@ -71,8 +80,10 @@ def verify_wiring(top):
             channel(pre + "y" + family, f"{producer}.pay{family}", f"{udp}.p{j}")
         channel("uq" + family, udp + ".req", tx + ".req")
         channel("uy" + family, udp + ".payload", tx + ".payload")
-        channel(control + "r", "icmp4.req" if index == 1 else "unreachable6.icmp_meta", ip + ".r0")
-        channel(control + "p", "icmp4.out_payload" if index == 1 else "unreachable6.icmp_data", ip + ".p0")
+        channel(control + "r", "icmp4.req" if control == "ie4" else
+                f"unreachable{family}.icmp_meta", ip + ".r0")
+        channel(control + "p", "icmp4.out_payload" if control == "ie4" else
+                f"unreachable{family}.icmp_data", ip + ".p0")
         channel(f"ut{family}r", tx + ".ip_req", ip + ".r1")
         channel(f"ut{family}p", tx + ".ip_payload", ip + ".p1")
         channel(f"a{family}r", ip + ".req", enc + ".req")

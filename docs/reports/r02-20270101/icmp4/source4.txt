@@ -1,0 +1,6 @@
+v4 compact, SFD and plain models identical
+v4 PASS
+v4 assertions 27
+v4_cover PASS
+v4_bad rejected
+v4_delay rejected

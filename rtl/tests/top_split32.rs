@@ -12,6 +12,7 @@ include!("support/ntp_rfc_ports_and_modes.rs");
 // specialization and the real-clock throughput regression keep admission on.
 type GigaCoreW<C, K> = ntp_fpga::top_split32::ArtyCoreSplit32<GigaRx, GigaTx, C, K, false>;
 const SERVER_XLEAVE: bool = true;
+const ICMP4_ERRORS: bool = true;
 include!("support/native_gigabit_cases.rs");
 
 crate::cosim::replay_combination!(round_column, ntp_fpga::ntp_cmac::round_column, (state: U<128>, key: U<128>, i: U<2>, last: Bit) -> U<32>);
@@ -765,3 +766,6 @@ fn gigabit_split_clock_returns_rx_stamp_credits_after_dense_icmp() {
     );
     giga_check_mixed_replies(&requests, replies, expected);
 }
+
+include!("support/ipv4_client_delivery.rs");
+include!("support/icmp4_errors.rs");

@@ -22,6 +22,7 @@ mod word_io;
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
 use crate::cosim::Running;
 use ntp_fpga::arp::ArpEntry;
+use ntp_fpga::icmpv6::NdEntry;
 use ntp_fpga::arp32::ArpWord32 as Arp;
 use ntp_fpga::arp::{ArpTiming, Board, Sim};
 use ntp_fpga::eth_rx::EthMeta;
@@ -99,7 +100,7 @@ struct Bench<F: Future<Output = ()>> {
     meta_t: Tx<Meta>,
     rep_t: Tx<FrameByte>,
     arp_rsp_t: Tx<ArpEntry>,
-    nd_rsp_t: Tx<ArpEntry>,
+    nd_rsp_t: Tx<NdEntry>,
     arp_lookup: Rx<U<32>>,
     arp_resolve: Rx<U<32>>,
     nd_lookup: Rx<U<128>>,
@@ -114,7 +115,7 @@ struct Bench<F: Future<Output = ()>> {
     now: u128,
     tick: u128,
     rsp4: VecDeque<ArpEntry>,
-    rsp6: VecDeque<ArpEntry>,
+    rsp6: VecDeque<NdEntry>,
     open: Option<ReqOut>,
     reqs: Vec<ReqOut>,
     samples_got: Vec<Sample>,
@@ -152,7 +153,7 @@ fn bench() -> Bench<impl Future<Output = ()>> {
     let (meta_t, meta_r) = chan::<Meta, DefaultClock>();
     let (rep_t, rep_r) = chan::<FrameByte, DefaultClock>();
     let (arp_rsp_t, arp_rsp_r) = chan::<ArpEntry, DefaultClock>();
-    let (nd_rsp_t, nd_rsp_r) = chan::<ArpEntry, DefaultClock>();
+    let (nd_rsp_t, nd_rsp_r) = chan::<NdEntry, DefaultClock>();
     let (al_t, arp_lookup) = chan::<U<32>, DefaultClock>();
     let (ar_t, arp_resolve) = chan::<U<32>, DefaultClock>();
     let (nl_t, nd_lookup) = chan::<U<128>, DefaultClock>();
@@ -196,9 +197,9 @@ fn bench() -> Bench<impl Future<Output = ()>> {
             (
                 a0, v0, e0, a1, v1, e1, a2, v2, e2, a3, v3, e3, lip_i, nm_i, gw_i, gw6_i, ll_i, gua_i,
                 gv_i, mac_i, poll_i, prec_i, lat4_i, lat6_i, time_i, rnd_i, meta_r, rep_word_r, arp_rsp_r,
-                nd_rsp_r, tie(U::<128>::from(0u8)), tie(Bit::Zero), tie(Bit::Zero),
+                nd_rsp_r, tie(U::<2>::from(0u8)), tie(Bit::Zero), tie(U::<128>::from(0u8)), tie(Bit::Zero), tie(Bit::Zero),
             ),
-            (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o),
+            (al_t, ar_t, nl_t, nr_t, q4_t, p4_word_t, q6_t, p6_word_t, s_t, m_t, rxst_o, signal::<Bit, DefaultClock>().0),
         ),
     )), join2(
         crate::cosim::replay_run!(pack, rep_r, rep_word_t),
@@ -269,7 +270,7 @@ impl<F: Future<Output = ()>> Bench<F> {
             self.rsp4.push_back(ArpEntry { found: Bit::One, mac: U::<48>::from(ip.raw() as u64 & 0xFFFF) });
         }
         if let Some(ip) = self.nd_lookup.recv() {
-            self.rsp6.push_back(ArpEntry { found: Bit::One, mac: U::<48>::from(ip.raw() as u64 & 0xFFFF) });
+            self.rsp6.push_back(NdEntry { found: Bit::One, router: Bit::One, mac: U::<48>::from(ip.raw() as u64 & 0xFFFF) });
         }
         let _ = (self.arp_resolve.recv(), self.nd_resolve.recv());
         if self.req4.recv().is_some() {
@@ -957,8 +958,8 @@ fn ns(target: u128, slla: Option<u64>) -> Vec<u8> {
 
 /// Frames through eth_rx -> ipv6_rx -> icmpv6 -> nbr_cache, then lookups;
 /// returns (found, mac) per lookup. `resolve` is the address the unit
-/// solicits before the first frame (None: no solicitation). An empty frame
-/// stands for an idle gap of 400 cycles.
+/// solicits before the first frame (None: no solicitation). A leading empty
+/// frame defers RX until all three solicitations and the last wait complete.
 fn nd_run(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u128]) -> Vec<(bool, u64)> {
     nd_run_t::<Board>(resolve, frames, look)
 }
@@ -996,19 +997,26 @@ fn nd_run_t<T: ArpTiming>(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u12
     let (op_t, op) = chan::<FrameByte, DefaultClock>();
     let (st_t, st_r) = chan::<RxStamp, DefaultClock>();
     let (rs_t, rs_r) = chan::<U<128>, DefaultClock>();
+    let (sfd_o, sfd) = signal::<Bit, DefaultClock>();
     let (ln_t, ln_r) = chan::<NdLearn, DefaultClock>();
     let (lk_t, lk_r) = chan::<U<128>, DefaultClock>();
-    let (rsp_t, rsp_r) = chan::<ArpEntry, DefaultClock>();
+    let (rsp_t, rsp_r) = chan::<NdEntry, DefaultClock>();
     let (mut d_eth, mut d_rx, mut d_icmp, mut d_cache) =
         (EthRx::default(), Ipv6Rx::default(), Icmpv6With::<T>::default(), NbrCache::default());
+    let (waiting, attempts) = (d_icmp.native.waiting, d_icmp.native.attempts);
     let mut sim = Running::new(join2(
         join2(
             crate::cosim::replay_run!(d_eth, (in_r, mac1, sn1, st_r), (am_t, ap_t, v4m_t, v4p_t, v6m_t, v6p_t)),
             crate::cosim::replay_run!(d_rx, (v6m, v6p, ll1, gua1, gv1, sn2), (im_t, i_t, um_t, u_t)),
         ),
         join2(
-            crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r), (rq_t, op_t, ln_t)),
-            crate::cosim::replay_run!(d_cache, (ln_r, lk_r, fl), (rsp_t,)),
+            crate::cosim::replay_run!(d_icmp, (im, i, ll2, gua2, gv2, mac2, rs_r, sfd), (rq_t, op_t, ln_t)),
+            crate::cosim::replay_run!(
+                d_cache,
+                (ln_r, lk_r, fl, tie(Bit::Zero), tie(U::<3>::from(4u8))),
+                (rsp_t, signal::<Bit, DefaultClock>().0, signal::<U<128>, DefaultClock>().0,
+                 signal::<U<48>, DefaultClock>().0)
+            ),
         ),
     ));
     let (mut fi, mut bi, mut li, mut stamps) = (0usize, 0usize, 0usize, 0u64);
@@ -1016,23 +1024,31 @@ fn nd_run_t<T: ArpTiming>(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u12
     // Lookups start 150 cycles after the last frame byte (the learn has
     // reached the cache by then).
     let mut quiet = 0usize;
-    let mut resolve = resolve;
-    let mut gap = 0usize;
-    for _ in 0..(frames.len() * 200 + look.len() * 10 + 300 + 400 * frames.iter().filter(|f| f.is_empty()).count()) {
-        if let Some(r) = resolve {
+    let after_timeout = frames.first().is_some_and(Vec::is_empty);
+    let mut solicitations = 0;
+    let mut tx = Vec::new();
+    let mut last_wait = 0u64;
+    let mut command = resolve;
+    let budget = if after_timeout { 3 * (T::ND_TIMEOUT as usize + 100) } else { 0 };
+    for _ in 0..(frames.len() * 200 + look.len() * 10 + 300 + budget) {
+        if let Some(r) = command {
             if rs_t.ready().to_bool() {
                 rs_t.send(U::<128>::from(r));
-                resolve = None;
+                command = None;
             }
         }
-        if stamps < frames.len() as u64 && st_t.ready().to_bool() {
+        if stamps < (frames.len() - usize::from(after_timeout)) as u64 && st_t.ready().to_bool() {
             stamps += 1;
             st_t.send(RxStamp::from(stamps));
         }
-        if fi < frames.len() && frames[fi].is_empty() {
-            gap += 1;
-            if gap == 400 {
-                gap = 0;
+        if after_timeout && fi == 0 {
+            if waiting.get().to_bool() && attempts.get().raw() == 3 {
+                last_wait += 1;
+            } else if last_wait > 0 {
+                assert_eq!(last_wait, T::ND_TIMEOUT);
+                assert_eq!(solicitations, 3);
+                assert_eq!(attempts.get().raw(), 0);
+                assert!(!waiting.get().to_bool());
                 fi += 1;
             }
         } else if fi < frames.len() {
@@ -1052,42 +1068,62 @@ fn nd_run_t<T: ArpTiming>(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u12
             lk_t.send(U::<128>::from(look[li]));
             li += 1;
         }
-        let _ = (am.recv(), ap.recv(), v4m.recv(), v4p.recv(), um.recv(), u.recv(), rq.recv(), op.recv());
+        let _ = (am.recv(), ap.recv(), v4m.recv(), v4p.recv(), um.recv(), u.recv(), rq.recv());
+        if let Some(byte) = op.recv() {
+            tx.push(byte.data.raw() as u8);
+            if byte.last.to_bool() {
+                if after_timeout || tx[0] == 135 {
+                    assert!(!byte.err.to_bool());
+                    assert_eq!(tx.len(), 32);
+                    assert_eq!(&tx[..2], &[135, 0]);
+                    assert_eq!(&tx[8..24], &resolve.unwrap().to_be_bytes());
+                    // This bench ends at ICMPv6. Mock the SFD of each NS
+                    // after the full packet has reached the output.
+                    solicitations += 1;
+                    sfd_o.set(Bit::from_bool(solicitations % 2 == 1));
+                }
+                tx.clear();
+            }
+        }
         if let Some(r) = rsp_r.recv() {
             out.push((r.found.to_bool(), r.mac.raw() as u64));
         }
         sim.cycle();
+    }
+    if after_timeout {
+        assert_eq!(fi, frames.len(), "the late NA must actually reach the receiver");
+        assert_eq!(solicitations, 3);
+        assert!(tx.is_empty());
     }
     assert_eq!(out.len(), look.len());
     out
 }
 
 /// A pending resolution accepts one matching NA. S=0 makes the entry
-/// provisional. Once resolved, later advertisements cannot rebind it.
+/// provisional. Only an existing mapping can be refreshed afterwards.
 #[test]
 fn nd_spoofing_of_the_gateway() {
     let legit = icmp6_frame(OUR_MAC, GW_MAC, GW6, LL, 255, 136, &na(0x60, GW6, Some(GW_MAC)));
     let all_nodes = 0xff02_0000_0000_0000_0000_0000_0000_0001u128;
     let other = 0xfe80_0000_0000_0000_0000_0000_0000_0bad_u128;
-    let provisional = [
-        ("unsolicited NA, S=0 O=1", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x20, GW6, Some(ATT_MAC)))),
-        ("NA with S=0 O=0", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x00, GW6, Some(ATT_MAC)))),
-        ("NA to all-nodes, S=0", icmp6_frame(0x3333_0000_0001, ATT_MAC, GW6, all_nodes, 255, 136, &na(0x20, GW6, Some(ATT_MAC)))),
-    ];
-    let rejected = [
-        ("NA without TLLA, S=0", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x20, GW6, None))),
-        ("NA S=1 from another source address", icmp6_frame(OUR_MAC, ATT_MAC, other, LL, 255, 136, &na(0x60, GW6, Some(ATT_MAC)))),
-        ("NA S=1 for another target", icmp6_frame(OUR_MAC, ATT_MAC, other, LL, 255, 136, &na(0x60, other, Some(ATT_MAC)))),
-        ("NS for us with SLLA, source = gateway", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 135, &ns(LL, Some(ATT_MAC)))),
-        ("NA S=1 hop limit 64 (off link)", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 64, 136, &na(0x60, GW6, Some(ATT_MAC)))),
-    ];
-    let cases = provisional.into_iter().map(|case| (case, ATT_MAC))
-        .chain(rejected.into_iter().map(|case| (case, GW_MAC)));
-    for ((what, f), first_mac) in cases {
+    // Expected MAC on initial resolution and after a previous confirmation.
+    // A subsequent solicited NA with Override can restore the recorded address.
+    for (what, f, initial, refresh) in [
+        ("unsolicited NA, S=0 O=1", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x20, GW6, Some(ATT_MAC))), Some(ATT_MAC), ATT_MAC),
+        ("NA with S=0 O=0", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x00, GW6, Some(ATT_MAC))), Some(ATT_MAC), GW_MAC),
+        ("NA to all-nodes, S=0", icmp6_frame(0x3333_0000_0001, ATT_MAC, GW6, all_nodes, 255, 136, &na(0x20, GW6, Some(ATT_MAC))), Some(ATT_MAC), ATT_MAC),
+        ("NA without TLLA, S=0", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x20, GW6, None)), None, GW_MAC),
+        ("NA S=1 from another source address", icmp6_frame(OUR_MAC, ATT_MAC, other, LL, 255, 136, &na(0x60, GW6, Some(ATT_MAC))), None, GW_MAC),
+        ("NA S=1 for another target", icmp6_frame(OUR_MAC, ATT_MAC, other, LL, 255, 136, &na(0x60, other, Some(ATT_MAC))), None, GW_MAC),
+        ("NS for us with SLLA, source = gateway", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 135, &ns(LL, Some(ATT_MAC))), None, ATT_MAC),
+        ("NA S=1 hop limit 64 (off link)", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 64, 136, &na(0x60, GW6, Some(ATT_MAC))), None, GW_MAC),
+    ] {
+        let r = nd_run(Some(GW6), std::slice::from_ref(&f), &[GW6]);
+        assert_eq!(r, [(initial.is_some(), initial.unwrap_or(0))], "{what}: while resolving");
         let r = nd_run(Some(GW6), &[legit.clone(), f.clone()], &[GW6]);
-        assert_eq!(r, vec![(true, GW_MAC)], "{what}: after the genuine NA");
+        assert_eq!(r, [(true, refresh)], "{what}: existing mapping");
         let r = nd_run(Some(GW6), &[f.clone(), legit.clone()], &[GW6]);
-        assert_eq!(r, vec![(true, first_mac)], "{what}: while resolving");
+        assert_eq!(r, [(true, GW_MAC)], "{what}: subsequent confirmation");
         let r = nd_run(None, &[f, legit.clone()], &[GW6]);
         assert_eq!(r, vec![(false, 0)], "{what}: no solicitation, nothing is learned");
     }
@@ -1099,7 +1135,8 @@ fn nd_spoofing_of_the_gateway() {
 fn nd_residual_race_attacker_answers_first() {
     let att = icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x60, GW6, Some(ATT_MAC)));
     let legit = icmp6_frame(OUR_MAC, GW_MAC, GW6, LL, 255, 136, &na(0x60, GW6, Some(GW_MAC)));
-    assert_eq!(nd_run(Some(GW6), &[att, legit], &[GW6]), vec![(true, ATT_MAC)]);
+    assert_eq!(nd_run(Some(GW6), std::slice::from_ref(&att), &[GW6]), [(true, ATT_MAC)]);
+    assert_eq!(nd_run(Some(GW6), &[att, legit], &[GW6]), [(true, GW_MAC)]);
 }
 
 /// Neighbor cache churn (finding F6, fixed by F5): unsolicited NAs for
@@ -1115,8 +1152,8 @@ fn nd_cache_eviction_by_unsolicited_na() {
     assert_eq!(r, vec![(true, GW_MAC)], "the gateway stays");
 }
 
-/// An NA that arrives after the pending-solicitation timeout is ignored
-/// (`Sim` timeout: 300 cycles); on time it is learned.
+/// An NA that arrives after three unanswered NS and the full final
+/// response interval (300 cycles with `Sim`) is ignored. On time it is learned.
 #[test]
 fn nd_na_after_the_timeout_is_not_learned() {
     for flags in [0x00, 0x20, 0x80, 0xa0] {
@@ -1131,8 +1168,8 @@ fn nd_na_after_the_timeout_is_not_learned() {
     assert_eq!(r, vec![(false, 0)], "late NA");
     let r = nd_run_t::<Sim>(Some(GW6), &[legit.clone()], &[GW6]);
     assert_eq!(r, vec![(true, GW_MAC)], "on-time NA");
-    // A second genuine NA after the entry was learned is ignored (one learn per solicitation).
+    // A later NA with Override updates a live entry without allocating another slot.
     let again = icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x60, GW6, Some(ATT_MAC)));
     let r = nd_run_t::<Sim>(Some(GW6), &[legit, again], &[GW6]);
-    assert_eq!(r, vec![(true, GW_MAC)], "a second solicited-looking NA");
+    assert_eq!(r, vec![(true, ATT_MAC)], "a subsequent NA with Override");
 }

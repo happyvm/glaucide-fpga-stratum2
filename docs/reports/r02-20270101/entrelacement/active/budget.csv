@@ -1,0 +1,13 @@
+charge,ticks
+poll40_to_publication,8
+skip_and_ready,128255
+full_blocks,275000
+possible_tail,12500
+net_boundary,1
+to_commit,5000
+after_commit,12500
+delivery,30
+sampler_pipeline,3
+total,433297
+threshold,524288
+margin,90991

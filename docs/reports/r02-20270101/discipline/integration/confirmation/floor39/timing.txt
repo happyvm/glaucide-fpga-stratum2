@@ -1,0 +1,3 @@
+PASS 8 clocks, 9 hold paths, exceptions, 13 DRC and 68 methodology warnings, 7 controls
+nets=69020 setup=1.737 hold=0.010 cdc_safe=3291
+PASS 845 control sets, 706 diagnostic FF, 3 RTSTAT-10 controls, release, resets

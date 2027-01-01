@@ -1,13 +1,53 @@
 # Suivi des preuves formelles
 
+## R02 · Joignabilité des amonts IPv6
+
+Le [contrôle du cache](reports/r02-nd6-20270101/nud/formal/README.md) vérifie les quatre temporisateurs, l’ordre des sondes, l’attribution de l’usage UDP et la gestion du retour SFD. Les 119 assertions du cache et les quatre du canal de retour passent par induction. Le [générateur ICMPv6](reports/r02-nd6-20270101/nud/control/README.md) distingue l’émission unicast et la résolution multicast. Les 42 assertions de concurrence et les 35 du produit client et générateur par profil passent aussi. Les [essais MII](reports/r02-nd6-20270101/nud/mii/README.md) relient ces contrôles locaux aux départs de trames. La [régression DAD](reports/r02-nd6-20270101/nud/control/dad.txt) ajoute au jeu initial l’exclusion des sondes NUD avec DAD activé.
+
+## R02 · Entrées complètes du cache IPv6
+
+Le [cache à quatre entrées](reports/r02-nd6-20270101/cache/formal/README.md) passe 52 assertions par induction, 20 témoins et six contrôles négatifs. Le [producteur et le client](reports/r02-nd6-20270101/cache/control/README.md) séparent l’insertion de l’actualisation. Une mise à jour seule ne termine aucune résolution. Le client exige un routeur pour une destination hors lien et retire une tentative si la nouvelle résolution confirme un simple hôte. Les preuves de garde par prochain saut sont rejouées sur les deux profils. Les interfaces courantes transportent 182 bits vers le cache et 50 bits en retour.
+
+## R02 · Vérification d’unicité au démarrage IPv6
+
+Le [DAD du profil France](reports/r02-nd6-20270101/dad/formal/README.md) passe 42 assertions sur ICMPv6 et 8 sur la réception IPv6 par induction. Le contrôleur attend la confirmation et les 2²⁶ cycles NET. Une adresse en conflit reste indisponible jusqu’au reset. Le modèle fixe une sonde par adresse et l’absence de commande de résolution du client. Le [magasin SYS](reports/r02-nd6-20270101/dad/store/README.md) distingue les sollicitations de 24 et 32 octets. Les [files compactées](reports/r02-nd6-20270101/dad/metadata/README.md) conservent la source nulle. Ces contrôles locaux complètent les [essais sur MII](reports/r02-nd6-20270101/dad/mii/README.md).
+
+## R02 · Extensions NTP du profil mixte
+
+Le [moniteur X1](reports/r02-20270101/extensions/format/README.md) démontre douze assertions par induction sur chacun des serveurs des profils compact et SFD. L’entrée en attente en clair après le dernier transfert est équivalente à douze mots complets sans erreur. Aucune hypothèse de longueur sur les métadonnées entrantes. Toute réponse claire annonce 48 octets. Une requête de cette taille reste soumise aux contrôles de contenu et d’admission. Huit exemples Icarus remplacent la recherche automatique de témoins longs interrompue après 180 s. Les [essais sur messages signés](reports/r02-20270101/extensions/signe/README.md) et les [contrôles MII](reports/r02-20270101/extensions/mii/README.md) complètent les trois vérifications SAT du découpage sans étendre l’induction à toute la chaîne.
+
+## R02 · Discipline et reprise après PANIC
+
+Le [rejeu D1 à D3](reports/r02-20270101/discipline/results.txt) vérifie le câblage des profils compact et SFD du lot ND6. Les 11 tâches totalisent 68 assertions par induction, 14 objectifs de couverture et 9 mutations rejetées. Les 48 assertions historiques du servo passent aussi. Le [moniteur de reprise](reports/r02-20270101/discipline/recovery.svh) impose deux corrections admissibles de même génération avant le retrait de PANIC. La [borne de 660 ns](reports/r02-20270101/discipline/README.md#d3--persistance-retour-et-trames-en-vol) porte sur le retrait du statut jusqu’à NET avec horloges continues. Les [observations MII](reports/r02-20270101/discipline/publication/README.md) sont des simulations. Les preuves conservent l’hypothèse du saut de discipline initial unique.
+
+La [qualification du saut confirmé D1](reports/r02-20270101/discipline/integration/confirmation/README.md) porte sur les tops compact et SFD. Les 25 assertions de sélection, de commande et d’expiration passent, avec cinq témoins et trois contrôles négatifs. Les [22 assertions complémentaires](reports/r02-20270101/discipline/integration/confirmation/results.txt) suivent le dernier échantillon, son emplacement et la séparation des deux groupes. Le retour à l’ancien blocage échoue sur le témoin à T4 filtré constant. Les [preuves de composition](reports/r02-20270101/discipline/integration/epochs/README.md) et les [preuves des reculs](reports/r02-20270101/discipline/integration/recul-preuves/README.md) couvrent le retrait du statut, la revalidation, les réponses engagées et les confirmations TX. Leurs décomptes se recoupent.
+
+## R02 · Dates répétées et seconde intercalaire
+
+La [preuve E2 du serveur](reports/r02-20270101/entrelacement/repeat/README.md) compte 24 assertions par profil, barrière comprise. Elle suit un T2 sauvegardé à travers les reculs d’heure. Pour les dates confirmées, le [calcul des écarts SYS](reports/r02-20270101/entrelacement/repeat/grid.txt) et la vérification des corrections RX et TX excluent les deux écarts qui permettraient une égalité dans la même époque. La [preuve du quorum après LI](reports/r02-20270101/entrelacement/repeat/relock/README.md) étend le minimum de réacquisition à 1,98338 s quand la synchronisation a été acquise normalement sur les quatre amonts. Ces preuves ne garantissent pas l’unicité de toutes les dates sur le fil.
+
+## R02 · Attribution de T1 et retour tardif de T3
+
+Sur les Verilog France du [routage ND6](reports/r02-nd6-20270101/floor39/README.md), les [53 assertions par profil du serveur](reports/r02-20270101/entrelacement/delayed/README.md) relient la barrière temporelle et les deux voies du cache. L’unicité d’insertion est prouvée sous l’hypothèse d’une demi-ère commune. Les [33 assertions par profil du client](reports/r02-20270101/entrelacement/pending/README.md) contrôlent le maintien de la sonde en attente et l’attribution de T1. Ces nombres incluent les propriétés réutilisées.
+
+La [preuve du magasin et de la livraison](reports/r02-20270101/entrelacement/delayed/spacing.md) donne plus de 30 ns de marge pour le retour précédent à la prise du SFD. Avant le SFD, la [composition en fronts actifs](reports/r02-20270101/entrelacement/active/README.md) borne le compteur à 433 297 transitions avec pauses successives. Cinq assertions sur l’échantillonnage TX et NET, trois témoins et deux contrôles négatifs complètent les preuves S01. Le [contrôle du transfert de T3](reports/r02-20270101/entrelacement/active/freeze.svh) ajoute douze assertions par profil. La [chaîne de réacquisition](reports/r02-20270101/entrelacement/epochs/README.md) relie le statut synchronisé à une correction de la nouvelle époque avec 87 assertions, 13 témoins et quatre contrôles négatifs. E1 est établi sur les profils France sous ces contrats numériques. La démonstration assemble des inductions locales et des bornes de service.
+
 ## R02 · Voisinage IPv6 au 1er janvier 2027
 
-Les [quatre inductions locales](reports/r02-20270101/voisinage/etat/README.md) à profondeur 3 couvrent 95 assertions sans hypothèse `assume` sur les modèles extraits, identiques entre les deux profils vérifiés. Les [résultats](reports/r02-20270101/voisinage/etat/results.txt) recensent 14 témoins, dont quatre guidés pour les annonces, et quatre contrôles négatifs détectés.
+Ce premier relevé précède le cache à 182 bits et le déclenchement de NUD sur envoi UDP. Les deux sections ci-dessus consacrées au cache et à NUD décrivent les vérifications suivantes.
+
+Les [preuves après correction du départ](reports/r02-nd6-20270101/confirmed/formal/README.md) couvrent 90 assertions sur le producteur NET et 22 sur le magasin SYS. Les deux profils partagent les mêmes modèles extraits. Les contrôles incluent 28 témoins et dix mutations détectées. Le compteur réel ne progresse qu’après confirmation. Une annonce déjà acceptée neutralise la confirmation tardive. La [preuve initiale](reports/r02-nd6-20270101/formal/README.md) portait sur le dernier mot ICMPv6.
+
+Le [client NTP](reports/r02-nd6-20270101/client/README.md) passe 20 assertions sur chacun des deux profils. Les neuf témoins du compact couvrent notamment le maintien des erreurs et le retrait des sondes. La preuve locale porte sur la conservation des résultats. Elle laisse le délai de service au système complet.
+
+Sur `83143b8`, les [quatre inductions locales](reports/r02-20270101/voisinage/etat/README.md) à profondeur 3 couvrent 95 assertions sans hypothèse `assume` sur les modèles extraits, identiques entre les deux profils vérifiés. Les [résultats](reports/r02-20270101/voisinage/etat/results.txt) recensent 14 témoins, dont quatre guidés pour les annonces, et quatre contrôles négatifs détectés.
 
 - Les deux codages de métadonnées distinguent `ff02::1` du groupe sollicité. Au verdict ICMPv6, une annonce valide avec option de liaison doit venir de la cible encore en résolution et la désigner. En unicast, `S=1` donne `REACHABLE`. En unicast ou vers `ff02::1`, `S=0` donne `STALE`.
 - Le canal transporte les 178 bits jusqu’au cache. La première consultation réussie d’une entrée provisoire restitue la MAC et laisse au plus six ticks avant expiration, sans prolongation. Cette règle locale ne démontre ni confirmation de joignabilité ni NUD complet. Les preuves commencent aux interfaces des blocs et au verdict de validation de l’annonce.
 
-La [cadence de résolution](reports/r02-20270101/voisinage/README.md) relève d’un calcul de compteurs et de simulations distinctes. À 50 MHz continus, hors reset, la garde par famille et prochain saut dure de 1,17440512 à 1,34217728 s après admission. Le délai entre SFD sous blocage reste ouvert. Pour des amonts IPv6, l’arrêt après trois NS avec indication locale d’échec par paquet en attente reste absent.
+Le [rejeu du diagnostic initial](reports/r02-nd6-20270101/profile/README.md#vérification-et-rejeu) établit [100 assertions](reports/r02-nd6-20270101/profile/etat.txt) sur ces quatre modèles, avec 14 témoins et quatre modifications fautives détectées. Le contrôle ICMPv6 suit désormais la confirmation SFD. Le pilote reproduit aussi les résultats de `83143b8` sur les modèles antérieurs. Ces preuves caractérisent notamment l’absence d’apprentissage hors résolution. Les règles de mise à jour des entrées complètes et la détection active de joignabilité restent à traiter.
+
+La [garde IPv6 par prochain saut](reports/r02-nd6-20270101/guard/formal/README.md) prolonge la protection initiale à l’admission. À 50 MHz, après le dernier rechargement, les compteurs du client restent actifs pendant 58 720 257 à 67 108 864 fronts NET hors reset. Le masque conserve la cible de la sollicitation en attente de SFD, même si une annonce a déjà terminé sa résolution. Les [simulations MII](reports/r02-nd6-20270101/guard/README.md) vérifient les intervalles entre départs sur les deux profils. La progression dépend de la reprise TX. Les preuves locales supposent un retour fidèle des événements et ne donnent aucune borne physique de traversée d’horloge.
 
 ## S01 · Service TX jusqu’au FCS
 
@@ -419,7 +459,7 @@ restent couvertes en simulation pour cette révision.
 
 ## Suivi par module
 
-Les lignes `ipv6_rx`, `icmpv6` et `nbr_cache` décrivent les preuves historiques sur ces versions des blocs. Pour les destinations multicast, le cas `S=0` et le délai du cache du profil scindé, voir [R02](#r02--voisinage-ipv6-au-1er-janvier-2027).
+Les lignes `ipv6_rx`, `icmpv6` et `nbr_cache` décrivent les preuves historiques sur ces versions des blocs. Pour les destinations multicast, le cas `S=0` et le délai du cache du profil scindé, voir [R02](#r02--voisinage-ipv6-au-1er-janvier-2027). La ligne `servo` décrit le modèle historique limité au saut d’acquisition. Le [servo D1](reports/r02-20270101/discipline/integration/epochs/README.md) peut aussi sauter en service après confirmation.
 
 Légende : **Auteur** = propriétés écrites par l'auteur du RTL (avant la décision « Partage des rôles », voir `docs/formal.md`) ; **Revu** = relues et complétées par l'orchestrateur à partir du catalogue/RFC ; ✅ prouvé (k-induction non bornée) ; 🔶 partiel (voir note).
 

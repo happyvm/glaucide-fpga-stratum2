@@ -1,0 +1,10 @@
+case,single_loss_slots,total_loss_slots,responding_mask,shifted_mask,sign,stratum_before,silence_ns,withdrawal_ns,after_silence_ns,back_ns,republish_ns,after_back_ns,samples_at_republish,disp16_at_republish,stratum_end,first_nonzero_trim_ns,peak_abs_trim
+loss,32,0,,,,2,,,,512000000000,,,,,2,,0
+loss,0,40,,,,2,0,304100015640,304100015640,640000000000,832000023800,192000023800,4/3/3/3,61485,2,,0
+loss,32,40,,,,2,512000000000,816100015640,304100015640,1152000000000,1344000023800,192000023800,4/3/3/3,61485,2,,0
+offset,0,0,15,15,1,2,,16100030200,,,,,,,16,912000036920,92233720
+offset,0,0,15,15,-1,2,,16100030200,,,,,,,16,912000036920,92233720
+offset,0,0,7,7,1,2,,32000041040,,,,,,,16,960000034200,92233720
+offset,0,0,7,7,-1,2,,32000041040,,,,,,,16,960000034200,92233720
+offset,0,0,15,1,1,2,,,,,,,,,2,,0
+offset,0,0,15,1,-1,2,,,,,,,,,2,,0

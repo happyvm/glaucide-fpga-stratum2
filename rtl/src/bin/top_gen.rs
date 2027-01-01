@@ -16,19 +16,25 @@
 //! `docs/top-client-hooks.md`), with the same file names (one module tree
 //! `arty_top.v` plus the same wrapper).
 //! `--fr-upstream` selects four fixed French IPv4 sources on the prototype LAN.
+//! Its cold-start floor is the generation time in whole UTC seconds. Set
+//! `SOURCE_DATE_EPOCH` (Unix seconds) to reproduce an image at a fixed date.
 //! `--aconet-upstream` selects the fixed ACOnet IPv4 source for the split-clock build.
 //! `--cmac-server-keys=<file>` enables mixed plain and AES128-authenticated serving.
 //! Split-clock builds use the local two-entry Arty channel. Pass
 //! `--stock-channels` to emit the original TxHDL implementation for comparison.
 //! `--full-metadata` keeps the Arty channel but disables packet compression.
 //! `--full-selection-queues` retains two slots on the Selected and low-rate event links.
-use ntp_fpga::config::{Board, BoardAconet, BoardChrony, BoardFrance, ConfigSet, ServerCmac};
+#[cfg(test)]
+use ntp_fpga::config::BoardFrance;
+use ntp_fpga::config::{Board, BoardAconet, BoardChrony, BoardFranceOf, ConfigSet, ImageDate, ServerCmac};
 use ntp_fpga::ntp_server32::CMAC_CLIENTS;
 use ntp_fpga::top::{
     fix_rst_clash, ArtyBoard, ArtyBoardNative32, ArtyBoardSplit32Of,
 };
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 use options::{Channels, Profile, Upstream};
 
 #[path = "top_gen/board_reset.rs"]
@@ -185,6 +191,28 @@ fn validate_chrony() -> Result<(), &'static str> {
     Ok(())
 }
 
+// Elaboration may visit the servo several times. Freeze the same date for
+// all visits, even when generation crosses a second boundary.
+static IMAGE_DATE: OnceLock<u32> = OnceLock::new();
+struct GenerationDate;
+impl ImageDate for GenerationDate {
+    fn ntp_seconds() -> u32 {
+        *IMAGE_DATE.get().expect("France image date set before elaboration")
+    }
+}
+
+fn image_seconds(epoch: Option<&str>) -> Result<u32, String> {
+    let unix = match epoch {
+        Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<u64>()
+            .map_err(|_| "invalid SOURCE_DATE_EPOCH")?,
+        Some(_) => return Err("invalid SOURCE_DATE_EPOCH".into()),
+        None => SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_err(|_| "system clock precedes the Unix epoch")?.as_secs(),
+    };
+    // The NTP seconds field is deliberately modulo 2^32, including in 2036.
+    Ok((unix as u32).wrapping_add(2_208_988_800))
+}
+
 fn generate() -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let options = options::parse(std::env::args_os().skip(1))?;
@@ -204,7 +232,15 @@ fn generate() -> Result<(), String> {
             }).transpose()?;
             match upstream {
                 Upstream::Board => split_board::<Board>(keys.as_ref(), channels),
-                Upstream::France => split_board::<BoardFrance>(keys.as_ref(), channels),
+                Upstream::France => {
+                    let epoch = std::env::var_os("SOURCE_DATE_EPOCH");
+                    let epoch = epoch.as_ref().map(|s| s.to_str()
+                        .ok_or("invalid SOURCE_DATE_EPOCH")).transpose()?;
+                    let seconds = image_seconds(epoch)?;
+                    IMAGE_DATE.set(seconds).map_err(|_| "image date already set")?;
+                    eprintln!("France cold-start floor: NTP second {seconds}");
+                    split_board::<BoardFranceOf<GenerationDate>>(keys.as_ref(), channels)
+                }
                 Upstream::Chrony => split_board::<BoardChrony>(keys.as_ref(), channels),
                 Upstream::Aconet => split_board::<BoardAconet>(keys.as_ref(), channels),
             }
@@ -242,5 +278,16 @@ fn main() -> ExitCode {
             eprintln!("top_gen: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[test]
+fn france_image_date_is_reproducible_across_ntp_eras() {
+    assert_eq!(image_seconds(Some("1735689600")).unwrap(), BoardFrance::acquisition_floor().unwrap());
+    assert_eq!(image_seconds(Some("1798761600")).unwrap(), 4_007_750_400);
+    assert_eq!(image_seconds(Some("2085978495")).unwrap(), u32::MAX);
+    assert_eq!(image_seconds(Some("2085978496")).unwrap(), 0);
+    for bad in ["", "-1", " 1", "18446744073709551616", "abc"] {
+        assert!(image_seconds(Some(bad)).is_err());
     }
 }

@@ -1,0 +1,6 @@
+admission PASS
+assertions 8
+admission_bad rejected
+dad PASS
+assertions 43
+dad_bad rejected

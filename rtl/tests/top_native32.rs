@@ -11,6 +11,7 @@ include!("support/top_client_cases.rs");
 include!("support/client_recovery_cases.rs");
 type GigaCoreW<C, K> = CoreW<GigaRx, GigaTx, C, K>;
 const SERVER_XLEAVE: bool = false;
+const ICMP4_ERRORS: bool = false;
 include!("support/native_gigabit_cases.rs");
 
 #[test]

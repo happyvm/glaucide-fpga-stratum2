@@ -18,7 +18,7 @@ selected={'rfc9769_s2_repeated_alarm_time_cannot_confirm_a_later_unconfirmed_rep
           'single_rate_waits_for_updated_poll_after_miss_backpressure',
           'tagged_panic_requires_two_clean_corrections_in_one_generation',
           'na_during_resolution_sets_stale_and_router_once',
-          'stale_neighbor_delay_starts_at_first_lookup_and_is_not_renewed',
+          'stale_neighbor_delay_starts_at_first_use_and_is_not_renewed',
           'na_without_matching_resolution_is_not_learned',
           'resolution_guard_shares_a_gateway_but_keeps_distinct_targets_independent',
           'cold_france_recovers_quickly_when_the_phy_needs_seven_seconds',
@@ -28,8 +28,8 @@ selected={'rfc9769_s2_repeated_alarm_time_cannot_confirm_a_later_unconfirmed_rep
           'rfc826_reception_invalid_arp_reply_fields_do_not_release_the_ntp_poll',
           'echo_ignored_cases'}
 tests=[x for x in replay.inventory(root/'tests.jsonl')
-       if x[0]=='control32' or x[1].split('::')[-1] in selected]
-assert len(tests)==17, tests
+       if (x[0]=='control32' and not x[1].startswith('dad_')) or x[1].split('::')[-1] in selected]
+assert len(tests)==20, tests
 writer=csv.writer(sys.stdout,lineterminator='\n')
 writer.writerow(('suite','test','result','benches'))
 failed=[]

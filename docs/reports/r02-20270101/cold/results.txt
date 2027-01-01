@@ -1,0 +1,6 @@
+France mixed, SFD, clear servo match PASS
+cold PASS
+assertions 7
+cold_cover PASS
+unguarded rejected
+target_only rejected

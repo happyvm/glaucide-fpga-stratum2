@@ -1,0 +1,17 @@
+mode,sparse,lag_ns,saved2,used2
+plain4,0,0,1,0
+plain4,0,20000,1,0
+plain4,1,0,1,1
+plain4,1,20000,1,1
+plain6,0,0,1,0
+plain6,0,20000,1,0
+plain6,1,0,1,1
+plain6,1,20000,1,1
+signed4,0,0,0,0
+signed4,0,20000,1,0
+signed4,1,0,0,0
+signed4,1,20000,1,1
+signed6,0,0,0,0
+signed6,0,20000,1,0
+signed6,1,0,0,0
+signed6,1,20000,1,1

@@ -7,7 +7,7 @@ from golden.responder import respond
 
 EXPECTED = {"arp_request_reply", "ping4", "ping6", "ndp_ns_na", "ntp4_basic", "ntp6_basic",
             "ntp_unsynchronised", "ntp_version3", "neg_ipv4_checksum", "neg_udp6_checksum",
-            "neg_udp_port", "neg_ipv4_fragment", "neg_ipv4_ttl0", "neg_ndp_hoplimit",
+            "neg_udp_port", "neg_ipv4_fragment", "ipv4_low_ttl", "neg_ipv4_directed_broadcast", "neg_ndp_hoplimit",
             "neg_ntp_mode4", "neg_foreign_mac", "neg_runt"}
 
 
@@ -70,6 +70,18 @@ class VectorsTest(unittest.TestCase):
             if name.startswith("neg_"):
                 steps = read_hex(os.path.join(V.DEFAULT_OUT, name + ".hex"))
                 self.assertEqual([d for d, _ in steps], ["rx", "tx", "rx"], name)
+
+    def test_ipv4_local_delivery_vectors(self):
+        steps = read_hex(os.path.join(V.DEFAULT_OUT, "ipv4_low_ttl.hex"))
+        self.assertEqual([d for d, _ in steps], ["rx", "tx", "rx", "tx"])
+        self.assertEqual([frame[14 + 8] for _, frame in steps], [1, 64, 0, 64])
+        self.assertEqual(steps[1][1], steps[3][1])
+
+        steps = read_hex(os.path.join(V.DEFAULT_OUT, "neg_ipv4_directed_broadcast.hex"))
+        frame = steps[-1][1]
+        self.assertEqual(frame[26:34], bytes([192, 0, 2, 255, 192, 0, 2, 1]))
+        # The very same bytes are valid under /23, including both checksums.
+        self.assertEqual(len(respond(frame, V._cfg(netmask4=0xFFFF_FE00))), 1)
 
     def test_positive_files_all_answered(self):
         for name in EXPECTED - {n for n in EXPECTED if n.startswith("neg_")} - {"arp_request_reply"}:

@@ -172,22 +172,22 @@ if {$load_test} {
     foreach inst {{arty_top_core_sync sync} {arty_top_core_sync_engine engine}} {
         set top [replace_one $top "  ${inst}(\n" "  ${inst}(\n    .debug_samples(debug_samples),\n    .debug_peers(debug_peers),\n"]
     }
-    foreach field {{input [379:0] samples_data} {wire [452:0] st_rx_data} {wire [508:0] sv_rx_data}} {
+    foreach field {{input [379:0] samples_data} {wire [485:0] st_rx_data} {wire [543:0] sv_rx_data} {wire [543:0] sel_rx_data}} {
         if {[string first $field $top] < 0} { error "missing debug signal $field" }
     }
     set top [replace_one $top {  arty_top_core_sync_engine_filter filter(
 } {  arty_debug_samples samples_monitor (
     .clk(clk_sync), .rst(rst_sync),
     .sample_fire(samples_valid & samples_ready), .sample_data(samples_data),
-    .stat_fire(st_rx_valid & st_rx_ready), .stat_data(st_rx_data),
-    .servo_fire(sv_rx_valid & sv_rx_ready), .servo_data(sv_rx_data),
+    .stat_fire(st_rx_valid & st_rx_ready), .stat_data(st_rx_data[452:0]),
+    .servo_fire(sv_rx_valid & sv_rx_ready), .servo_data(sv_rx_data[508:0]),
     .snapshot(debug_samples)
   );
   arty_debug_peers peer_monitor (
     .clk(clk_sync), .rst(rst_sync), .epoch(time_rw[15:0]),
     .sample_fire(samples_valid & samples_ready), .sample_data(samples_data),
-    .stat_fire(st_rx_valid & st_rx_ready), .stat_data(st_rx_data),
-    .select_fire(sel_rx_valid & sel_rx_ready), .select_data(sel_rx_data),
+    .stat_fire(st_rx_valid & st_rx_ready), .stat_data(st_rx_data[452:0]),
+    .select_fire(sel_rx_valid & sel_rx_ready), .select_data(sel_rx_data[508:0]),
     .snapshot(debug_peers)
   );
   arty_top_core_sync_engine_filter filter(

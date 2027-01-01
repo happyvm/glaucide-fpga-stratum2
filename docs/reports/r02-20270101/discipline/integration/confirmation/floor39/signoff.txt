@@ -1,0 +1,15 @@
+R02 only: RTSTAT-10, 642 internal diagnostic outputs without loads
+base 1.737 0.010 3.000
+Slow 1.737 0.145 3.000
+Fast 6.026 0.010 3.000
+stress 1.737 0.010 3.000
+io eth_rx max 6.299
+io eth_rx min 10.425
+io eth_tx max 20.645
+io eth_tx min 2.857
+dsp u_top/ max 1.737
+dsp u_top/ min 0.365
+stress rx 5.299
+stress tx 1.857
+CDC max skew and data 1.208 2.520
+PASS

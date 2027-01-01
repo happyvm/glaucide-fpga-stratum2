@@ -81,6 +81,11 @@ def models(text):
         if task == "cache":
             banks = "".join(monitor("bank").replace("INDEX", str(i)) for i in range(4))
             prop = prop.replace("// @BANKS@", banks)
+        else:
+            timer = "wait_sfd" if "input nd_sfd," in raw else "wait"
+            slot = "    // @WAIT@\n"
+            assert prop.count(slot) == 1
+            prop = prop.replace(slot, monitor(timer).split("\n", 1)[1])
         yield task, unit, raw, prop
 
 
@@ -100,9 +105,15 @@ def main(compact, sfd, work):
         count = prop.count("cover (")
         model = raw + prop
         guided = task == "na"
+        guide = monitor("guide") if guided else ""
+        if guided and "input nd_sfd," in raw:
+            # Exercise early learning before the return in the guided traces.
+            pin = ".resolve_data(PEER)"
+            assert guide.count(pin) == 1
+            guide = guide.replace(pin, ".nd_sfd(1'b0), " + pin)
         run(
             work / (task + "_cover"),
-            model + (monitor("guide") if guided else ""),
+            model + guide,
             "f_na_guide" if guided else unit,
             depth=31 if guided else 8,
             task="cover",
@@ -114,7 +125,7 @@ def main(compact, sfd, work):
             inverted = model.replace(old, old.replace("(~na_s)", "na_s"))
             run(
                 work / "inverted",
-                inverted + monitor("guide"),
+                inverted + guide,
                 "f_na_guide",
                 depth=31,
                 task="bmc",

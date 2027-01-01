@@ -52,6 +52,8 @@ pub mod eth_rx32;
 pub mod eth_tx32;
 #[path = "fcs32.rs"]
 pub mod fcs32;
+#[path = "icmp4_unreachable32.rs"]
+pub mod icmp4_unreachable32;
 #[path = "icmp_echo32.rs"]
 pub mod icmp_echo32;
 #[path = "ntp_icmp.rs"]

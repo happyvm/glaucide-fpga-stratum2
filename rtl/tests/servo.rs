@@ -18,6 +18,8 @@ use txhdl::types::{Bit, U};
 
 #[path = "support/ntp_rfc_discipline.rs"]
 mod rfc_discipline;
+#[path = "support/servo_step.rs"]
+mod step;
 
 const Q32: u64 = 1 << 32;
 const M96: u128 = (1u128 << 96) - 1;
@@ -97,6 +99,12 @@ fn bench() -> Bench<impl Future<Output = ()>> {
 }
 
 fn bench_profile<const TAGGED: bool, const DEDUP: bool>() -> Bench<impl Future<Output = ()>> {
+    bench_dated::<TAGGED, DEDUP, ()>()
+}
+
+fn bench_dated<const TAGGED: bool, const DEDUP: bool, F: ntp_fpga::servo::StartFloor + 'static>()
+    -> Bench<impl Future<Output = ()>>
+{
     let (tx, rx) = chan::<Selected, DefaultClock>();
     let (poll, poll_i) = signal::<U<8>, DefaultClock>();
     let (time, time_i) = signal::<U<96>, DefaultClock>();
@@ -106,7 +114,7 @@ fn bench_profile<const TAGGED: bool, const DEDUP: bool>() -> Bench<impl Future<O
     let (st_o, o_state) = signal::<U<3>, DefaultClock>();
     let (sy_o, o_synced) = signal::<Bit, DefaultClock>();
     let (correction_o, corrected_at) = signal::<U<64>, DefaultClock>();
-    let u: &'static mut ServoOf<TAGGED, DEDUP> = Box::leak(Box::default());
+    let u: &'static mut ServoOf<TAGGED, DEDUP, F> = Box::leak(Box::default());
     let (leaps, notices) = chan::<U<16>, DefaultClock>();
     let sim = Running::new(cosim::replay_run!(u, (rx, poll_i, time_i, notices), (t_o, s_o, e_o, st_o, sy_o, correction_o)));
     poll.set(U::<8>::from(6u8));
@@ -323,6 +331,74 @@ fn step_pulse_is_one_cycle() {
 }
 
 // ------------------------------------------------------------ behaviour
+
+#[test]
+fn cold_start_compares_the_corrected_date_modulo_one_ntp_era() {
+    use ntp_fpga::config::{BoardFrance, ConfigSet, ServerCmac};
+    use std::marker::PhantomData;
+    type Mixed = ServerCmac<BoardFrance>;
+    let floor = 3_944_678_400 * Q32;
+    assert_eq!(Mixed::acquisition_floor(), Some(3_944_678_400));
+    for (target, allowed) in [
+        (floor - 1, false),
+        (floor, true),
+        (floor + 1, true),
+        (u64::MAX, true),
+        (0, true),
+        (1, true),
+        (floor.wrapping_add((1 << 63) - 1), true),
+        (floor.wrapping_add(1 << 63), false),
+        (floor.wrapping_add((1 << 63) + 1), false),
+    ] {
+        let mut b = bench_dated::<true, true, PhantomData<Mixed>>();
+        b.cycle();
+        let now = 123 * Q32 + Q32 / 4;
+        let off = target.wrapping_sub(now);
+        let obs = b.event(sel(true, off, 0), now, 4, SETTLE);
+        let steps: Vec<_> = obs.iter().filter(|o| o.step_en).collect();
+        assert_eq!(steps.len(), usize::from(allowed), "target {target:#x}");
+        assert!(obs.iter().all(|o| !o.synced && o.trim == 0));
+        if allowed {
+            assert_eq!(steps[0].step, (off as u128) << 32);
+            assert_eq!(obs.last().unwrap().state, FREQ);
+            assert_eq!(b.corrected_at.get().raw(), target as u128);
+        } else {
+            assert!(obs.iter().all(|o| o.state == NSET));
+            assert_eq!(b.corrected_at.get().raw(), 0);
+        }
+    }
+}
+
+#[test]
+fn cold_start_rejects_small_errors_too_and_can_then_synchronise() {
+    use ntp_fpga::config::BoardFrance;
+    use std::marker::PhantomData;
+    let floor = 3_944_678_400 * Q32;
+    let mut b = bench_dated::<true, true, PhantomData<BoardFrance>>();
+    b.cycle();
+    // At +1 LSB the candidate is at the floor but the slew-only clock
+    // would still publish a timestamp one LSB below it.
+    let obs = b.event(sel(true, 1, 0), floor - 1, 4, SETTLE);
+    assert!(obs.iter().all(|o| !o.step_en && !o.synced && o.state == NSET));
+    // Both sides of the step threshold must remain in NSET. Dropped
+    // estimates must not consume the T4 of a subsequent valid selection.
+    for off in [q32(-0.2), q32(-0.001), u64::MAX] {
+        let obs = b.event(sel(true, off, 0), floor, 4, SETTLE);
+        assert!(obs.iter().all(|o| !o.step_en && !o.synced && o.state == NSET && o.trim == 0));
+    }
+    for i in 0..=4 {
+        let sample = Selected { t4: U::from(i as u64), ..sel(true, 0, 0) };
+        let obs = b.event(sample, floor + i * 16 * Q32, 4, SETTLE);
+        assert_eq!(obs.last().unwrap().state, if i < 4 { FREQ } else { SYNC });
+        assert!(obs.last().unwrap().synced);
+    }
+    // Once acquired, an offset that crosses the floor must still trigger
+    // the usual PANIC treatment.
+    let panic = Selected { t4: U::from(5u64), ..sel(true, q32(-2000.), 0) };
+    let obs = b.event(panic, floor + 80 * Q32, 4, SETTLE);
+    assert_eq!(obs.last().unwrap().state, PANIC);
+    assert!(!obs.last().unwrap().synced);
+}
 
 #[test]
 fn rfc5905_s11_2_3_only_strictly_newer_t4_can_drive_the_clock_across_peers() {

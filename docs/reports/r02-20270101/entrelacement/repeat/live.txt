@@ -1,0 +1,4 @@
+compact PASS
+assertions 24
+sfd PASS
+assertions 24

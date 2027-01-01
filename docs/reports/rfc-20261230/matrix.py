@@ -161,7 +161,7 @@ def main():
     files = {p.relative_to(ROOT): p.read_text() for base in ("rtl/tests", "rtl/src")
              for p in (ROOT / base).rglob("*.rs")}
     ids = inventory(files)
-    rfc_subset(ids, (304, 279, 33, 275))
+    rfc_subset(ids, (306, 281, 33, 277))
     log = args.log or HERE / "replay.txt"
     replay, evidence = extract(log.read_text(), ids)
     rules = read_rules()

@@ -1,0 +1,13 @@
+cache RTL 26eb8e820200407e1c9200c1e792f8381bc35e540178a30d159f2eeb326c68bc
+prove c8354587bd161d058ec3af2a6a5a0fe37aa8e7e347bc2b74845d0fb20b7631c7
+cache prove PASS 52 assertions
+cover 9595f095f40c8f71d989e748f96aa44dbbbe5b0195f396452b731372e82c2c26
+direct cover PASS 16 reached, steps 2,2,2,2,2,2,2,2,2,2,2,3,3,5,5,5
+expiry 123f0850dde69c067d67fa016d8882e5bfa03e93ba20f50ab348f363d5000ee5
+expiry cover PASS 4 reached, steps 8,9,9,9
+allocate bmc FAIL expected at step 2
+first_use bmc FAIL expected at step 3
+stale bmc FAIL expected at step 3
+router bmc FAIL expected at step 3
+replace bmc FAIL expected at step 3
+revive bmc FAIL expected at step 10

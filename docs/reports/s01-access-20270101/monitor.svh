@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
   // Probe at the registered inputs. Bit order matches the grant word.
   wire [4:0] offers={dut.core.h0_rx_valid,dut.core.ic6r_rx_valid,
-     dut.core.ie4r_rx_valid,dut.core.cq6_rx_valid,dut.core.cq4_rx_valid};
+     dut.core.arb4.r0_valid,dut.core.cq6_rx_valid,dut.core.cq4_rx_valid};
   wire [4:0] busy={dut.core.tx_arb.st,dut.core.arb6.st,dut.core.arb4.st,
                    dut.core.uarb6.st,dut.core.uarb4.st};
   wire [4:0] free_port={!dut.core.tx_arb.st && dut.core.eh_tx_ready,

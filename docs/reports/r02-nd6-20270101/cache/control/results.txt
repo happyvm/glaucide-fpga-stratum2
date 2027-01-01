@@ -1,0 +1,18 @@
+producer 79a9690fbc0873afb0e40b3c0bc46d8d28855c4edaf89b7e4b93a131c7490124
+producer prove PASS 106 assertions
+compact 2725068305fe07b39cfe2bc8855c9e17186ad77e71d599755c332abca2f88bfe
+compact prove PASS 28 assertions
+compact-guard prove PASS 13 assertions
+compact linked 2d16070d5d31147e08ac870e6daefe2351511841d82b702ad46db740f2d0c047
+compact-linked prove PASS 32 assertions
+witness 9d4483a4165c101d0ec923ed68920cadaa3a42d9ffe10583a8ca16af5bbd9d9c
+handover cover PASS 5 reached, steps 48,60,61,62,77
+short bmc FAIL expected at step 25
+reload bmc FAIL expected at step 45
+forget bmc FAIL expected at step 50
+mix bmc FAIL expected at step 62
+sfd 435eb90a70a585a5f905e1b12c84a432febb23a39f33dda5da7bcd063d40902e
+sfd prove PASS 28 assertions
+sfd-guard prove PASS 13 assertions
+sfd linked a9a40d555a51e6c84d7fbf93021d38fa3998b4f1a393a4c80f7ba9c06c02f27c
+sfd-linked prove PASS 32 assertions

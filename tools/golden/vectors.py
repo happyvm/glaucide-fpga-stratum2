@@ -66,9 +66,9 @@ def ntp_request(rng, vn=4, mode=3, poll=6):
     return ntp.NtpPacket(vn=vn, mode=mode, poll=poll, xmit_ts=rng.getrandbits(64)).build()
 
 
-def rx_ntp4(payload, dport=123, dst_mac=SRV_MAC, **ipkw):
-    u = udp.UdpDatagram(40000, dport, payload).build(CLI_IP4, SRV_IP4)
-    ip = ipv4.IPv4Packet(CLI_IP4, SRV_IP4, ipv4.PROTO_UDP, u, **ipkw).build()
+def rx_ntp4(payload, dport=123, dst_mac=SRV_MAC, src=CLI_IP4, dst=SRV_IP4, **ipkw):
+    u = udp.UdpDatagram(40000, dport, payload).build(src, dst)
+    ip = ipv4.IPv4Packet(src, dst, ipv4.PROTO_UDP, u, **ipkw).build()
     return _wire(eth.EthFrame(dst_mac, CLI_MAC, eth.ETHERTYPE_IPV4, ip).build())
 
 
@@ -118,6 +118,8 @@ def scenarios() -> Dict[str, Tuple[str, Config, List[bytes]]]:
                       CONFIG, [rx_ns(), rx_ns(target=SRV_GUA, via_multicast=False)])
     s["ntp4_basic"] = ("NTPv4 client request over IPv4 -> mode 4 reply, synchronised stratum 2",
                        CONFIG, [rx_ntp4(ok4)])
+    s["ipv4_low_ttl"] = ("NTP over IPv4 with TTL 1 then 0, both answered with TTL 64",
+                         CONFIG, [rx_ntp4(ok4, ttl=1), rx_ntp4(ok4, ttl=0)])
     s["ntp6_basic"] = ("NTPv4 client request over IPv6 (global address) -> mode 4 reply",
                        CONFIG, [rx_ntp6(ok6), rx_ntp6(ntp_request(rng), dst=SRV_LL, src=CLI_LL)])
     s["ntp_unsynchronised"] = ("Not synchronised: LI=3, stratum 16", _cfg(synchronised=False),
@@ -136,7 +138,8 @@ def scenarios() -> Dict[str, Tuple[str, Config, List[bytes]]]:
     neg("neg_udp6_checksum", "UDP checksum corrupted over IPv6", g6, _flip_byte(g6, 14 + 40 + 6))
     neg("neg_udp_port", "UDP destination port 9999 instead of 123", g4, rx_ntp4(ok4, dport=9999))
     neg("neg_ipv4_fragment", "IPv4 first fragment (MF=1)", g4, rx_ntp4(ok4, df=False, mf=True))
-    neg("neg_ipv4_ttl0", "IPv4 TTL 0", g4, rx_ntp4(ok4, ttl=0))
+    neg("neg_ipv4_directed_broadcast", "Local directed broadcast as IPv4 source",
+        g4, rx_ntp4(ok4, src=bytes([192, 0, 2, 255])))
     gn = rx_ns()
     neg("neg_ndp_hoplimit", "Neighbor Solicitation with hop limit 64 instead of 255", gn, rx_ns(hop_limit=64))
     neg("neg_ntp_mode4", "NTP packet in mode 4 (server) sent to us", g4, rx_ntp4(ntp_request(rng, mode=4)))
@@ -181,7 +184,7 @@ destination à la fin de la charge utile.
 | Champ | Valeur |
 |---|---|
 | MAC locale | `02:00:00:00:00:01` |
-| IPv4 | `192.0.2.1` |
+| IPv4 | `192.0.2.1/24` |
 | IPv6 link-local | `fe80::ff:fe00:1` |
 | IPv6 globale | `2001:db8::1` |
 | Stratum / synchronisé | 2 / oui (`ntp_unsynchronised` : non, donc LI=3 et stratum 16) |

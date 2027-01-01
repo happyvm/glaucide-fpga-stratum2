@@ -1,0 +1,22 @@
+compact 8c6888791b522021575646af02856ca6ca677151da513c963f76d61b479fd773 wiring PASS
+sfd 78080df317cff2cf2267353293aa6cb4fda11c4c2fb720670583665b4b6f0db0 wiring PASS
+compact admin 3 assertions 0 covers 0 rejected []
+sfd admin 3 assertions 0 covers 0 rejected []
+compact client 11 assertions 1 covers 1 rejected [38]
+sfd client 11 assertions 1 covers 1 rejected [38]
+compact filter 7 assertions 3 covers 1 rejected [2, 2, 2]
+compact selection 5 assertions 3 covers 1 rejected [2, 2, 2]
+compact state 4 assertions 1 covers 1 rejected [4]
+compact server 6 assertions 0 covers 1 rejected []
+sfd server 6 assertions 0 covers 1 rejected []
+compact recovery 11 assertions 3 covers 1 rejected [3, 4, 59]
+compact transport 1 assertions 2 covers 1 rejected [46, 47]
+total 68 assertions 14 covers 9 rejected
+tagged 51 assertions PASS
+response PASS
+panic rejected
+latency rejected
+stale rejected
+leap rejected
+level rejected
+5 synthetic snapshots PASS

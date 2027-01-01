@@ -408,7 +408,12 @@ fn arp_ping_ndp_end_to_end() {
 
 #[test]
 fn ntp_vectors_end_to_end() {
-    play_pins::<FixedSync>(&["ntp4_basic.hex", "ntp6_basic.hex", "ntp_version3.hex"]);
+    play_pins::<FixedSync>(&[
+        "ntp4_basic.hex",
+        "ipv4_low_ttl.hex",
+        "ntp6_basic.hex",
+        "ntp_version3.hex",
+    ]);
 }
 
 #[test]
@@ -425,7 +430,7 @@ fn negative_vectors_end_to_end() {
         "neg_udp6_checksum.hex",
         "neg_udp_port.hex",
         "neg_ipv4_fragment.hex",
-        "neg_ipv4_ttl0.hex",
+        "neg_ipv4_directed_broadcast.hex",
         "neg_ndp_hoplimit.hex",
         "neg_ntp_mode4.hex",
         "neg_foreign_mac.hex",
@@ -731,7 +736,7 @@ fn run_core<R: Clock, T: Clock>(
                     (tsfd_o, und_o),
                 ),
             ),
-            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und), (txf_tx, signal::<Bit, T>().0)),
+            crate::cosim::replay_run!(core, (raw_rx, rsfd, tsfd, und, txhdl::comp::tie(Bit::One)), (txf_tx, signal::<Bit, T>().0)),
         ));
         for _ in 0..ticks + ticks % 2 {
             sim.step();

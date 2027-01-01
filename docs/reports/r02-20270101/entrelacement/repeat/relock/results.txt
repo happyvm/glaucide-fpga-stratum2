@@ -1,0 +1,24 @@
+earliest_ns 1983383180 second_ns 1000500260
+minimum common peers 2
+compact 7798a03c450f548989100759ca3ee6c42fb69c4682c807d2d64bbfebd6186741
+compact PASS
+assertions 17
+rebase 38 1
+wait 150 127
+fire 335 128
+resend 340 128
+forgot rejected
+half rejected
+sfd 66eec582296ce2f0c0ccfab40dd98131a656507732cc35be5b7299a0e13f5c9f
+sfd PASS
+assertions 17
+rebase 38 1
+wait 150 127
+fire 335 128
+resend 340 128
+forgot rejected
+half rejected
+source PASS
+assertions 7
+majority PASS
+assertions 7

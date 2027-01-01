@@ -537,8 +537,6 @@ fn kod_is_never_larger_than_the_request() {
 /// address, class E; over IPv6 the unspecified address, the loopback, our own
 /// addresses (link-local and global) and IPv4-mapped addresses. Finding F8,
 /// source-address part, fixed in `ipv4_rx` (I6) and `ipv6_rx` (G9): no reply.
-/// The subnet-directed broadcast (192.0.2.255) cannot be filtered in
-/// `ipv4_rx` (no netmask input): see `subnet_broadcast_source_is_still_answered`.
 #[test]
 fn no_reply_to_martian_sources() {
     let v4 = [
@@ -569,17 +567,17 @@ fn no_reply_to_martian_sources() {
     assert_eq!(answered, vec![0xC000_0202u128], "replies sent to {answered:x?}");
 }
 
-/// The part of F8 that stays open in the RTL: the subnet-directed broadcast
-/// (192.0.2.255) as a source is not known to `ipv4_rx` (no netmask) and is
-/// still answered (the reply carries 192.0.2.255 as destination IP, in a
-/// frame unicast to the sender).
+/// The local /24 broadcast is not a valid source. A remote host with
+/// the same final octet is outside the scope of our subnet mask.
 #[test]
-fn subnet_broadcast_source_is_still_answered() {
+fn subnet_broadcast_source_is_silent_and_remote_unicast_still_works() {
     let mut b = PinBench::new();
-    b.frame(&ntp4_frame(PEER_MAC, 0xC000_02FF, 40000, &ntp_payload(0x23, 48, xmit(1))), 300, false);
-    let sent = b.run::<FixedSync>(1500);
+    for (n, src) in [0xC000_02FF, 0xC633_64FF, 0xC000_02FE].into_iter().enumerate() {
+        b.frame(&ntp4_frame(PEER_MAC, src, 40000, &ntp_payload(0x23, 48, xmit(n as u64))), 300, false);
+    }
+    let sent = b.run::<FixedSync>(3000);
     let answered: Vec<u128> = ntp_replies(&sent).iter().map(|s| s.udp.as_ref().unwrap().2).collect();
-    assert_eq!(answered, vec![0xC000_02FFu128]);
+    assert_eq!(answered, vec![0xC633_64FFu128, 0xC000_02FE]);
 }
 
 /// Reflection towards UDP services (finding F8, server part, fixed): a

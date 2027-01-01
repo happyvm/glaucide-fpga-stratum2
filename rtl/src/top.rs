@@ -387,12 +387,12 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource> Default for ArtyCore<R, T,
 
 #[lower]
 impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), (Tx<FrameByte, T>, Out<Bit, T>)>
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>, In<Bit, DefaultClock>), (Tx<FrameByte, T>, Out<Bit, T>)>
     for ArtyCore<R, T, C, S>
 {
     async fn run(
         &mut self,
-        (raw, rx_sfd, tx_sfd, tx_underrun): (Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>),
+        (raw, rx_sfd, tx_sfd, tx_underrun, _phy_online): (Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>, In<Bit, DefaultClock>),
         (tx_frames, tx_mute): (Tx<FrameByte, T>, Out<Bit, T>),
     ) {
         // Configuration wires.
@@ -404,7 +404,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
         let (sn_low_o, sn_low) = signal::<U<24>, DefaultClock>();
         let (gateway_o, _gateway) = signal::<U<32>, DefaultClock>();
         let (gateway6_o, _gateway6) = signal::<U<128>, DefaultClock>();
-        let (netmask_o, _netmask) = signal::<U<32>, DefaultClock>();
+        let (netmask_o, netmask) = signal::<U<32>, DefaultClock>();
         let (up0_addr_o, _up0_addr) = signal::<U<128>, DefaultClock>();
         let (up0_v6_o, _up0_v6) = signal::<Bit, DefaultClock>();
         let (up0_en_o, _up0_en) = signal::<Bit, DefaultClock>();
@@ -524,6 +524,11 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
         let (res_tx, res_rx) = chan::<U<32>, DefaultClock>();
         // IPv6 neighbor discovery hooks of `icmpv6` (T3.6): no resolver in the
         // server-only top (Phase A), the learned neighbors are drained.
+        let (dad_status_o, dad_status) = signal::<U<2>, DefaultClock>();
+        let (nd_sfd_o, nd_sfd) = signal::<Bit, DefaultClock>();
+        let (nd_flight_o, _nd_flight) = signal::<Bit, DefaultClock>();
+        let (nd_result_o, _nd_result) = signal::<U<2>, DefaultClock>();
+        let (nud_status_o, _nud_status) = signal::<U<3>, DefaultClock>();
         let (ndres_tx, ndres_rx) = chan::<U<128>, DefaultClock>();
         let (err4beat_o, err4beat) = signal::<U<39>, DefaultClock>();
         let (err4dst_o, err4dst) = signal::<U<128>, DefaultClock>();
@@ -616,11 +621,11 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                         ),
                         join2(
                             self.ipv4_rx.run(
-                                (v4m_rx, v4p_rx, local_ip4_b),
+                                (v4m_rx, v4p_rx, local_ip4_b, netmask),
                                 (i4m_tx, i4p_tx, u4m_tx, u4p_tx),
                             ),
                             self.ipv6_rx.run(
-                                (v6m_rx, v6p_rx, local_ll, local_gua, gua_valid, sn_low_b),
+                                (v6m_rx, v6p_rx, local_ll, local_gua, gua_valid, sn_low_b, dad_status),
                                 (i6m_tx, i6p_tx, u6m_tx, u6p_tx),
                             ),
                         ),
@@ -647,9 +652,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                                         local_gua_b,
                                         gua_valid_b,
                                         local_mac_c,
-                                        ndres_rx,
+                                        ndres_rx, nd_sfd, tie(Bit::Zero), tie(U::<8>::from(0u8)),
+                                        tie(Bit::Zero), tie(U::<128>::from(0u8)), tie(U::<48>::from(0u8)),
                                     ),
-                                    (ie6r_tx, ie6p_tx, ndl_tx, err6beat_o, err6dst_o),
+                                    (ie6r_tx, ie6p_tx, ndl_tx, err6beat_o, err6dst_o, nd_result_o, nd_flight_o, dad_status_o, nud_status_o),
                                 ),
                                 self.errors6.run((err6beat, err6dst), ()),
                             ),
@@ -729,7 +735,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
                             join2(
                                 self.eth_tx.run((eh_rx, ep_rx, local_mac_d, tie(Bit::Zero), tie(Bit::Zero)), (ef_tx, body_len_o, finished_o)),
                                 self.tx_path
-                                    .run((ef_rx, time_d, tx_sfd, tx_underrun), (st_tx, tx_frames, tx_mute)),
+                                    .run((ef_rx, time_d, tx_sfd, tx_underrun), (st_tx, tx_frames, tx_mute, nd_sfd_o)),
                             ),
                         ),
                         join2(
@@ -775,7 +781,7 @@ impl<R: Clock, T: Clock, C: ConfigSet, S: SyncSource>
 /// The SFD convention is part of the core interface. Pairing a launch
 /// strobe with the bias for a registered strobe costs one full MII cycle.
 pub trait TopCore<R: Clock = ClkRx, T: Clock = ClkTx, const LAUNCH_SFD: bool = false>:
-    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>), (Tx<FrameByte, T>, Out<Bit, T>)>
+    Unit<(Rx<FrameByte, R>, In<Bit, R>, In<Bit, T>, In<Bit, T>, In<Bit, DefaultClock>), (Tx<FrameByte, T>, Out<Bit, T>)>
     + Lower
     + Port
     + Traceable
@@ -883,6 +889,7 @@ impl<
         let (tsfd_o, tsfd) = signal::<Bit, T>();
         let (mute_o, mute) = signal::<Bit, T>();
         let (und_o, und) = signal::<Bit, T>();
+        let (online_o, online) = signal::<Bit, DefaultClock>();
         join2(
             join2(
                 self.mii_rx.run((rxd, rx_dv, rx_er), (raw_tx, rsfd_o)),
@@ -891,9 +898,9 @@ impl<
             join2(
                 self.phy.run(
                     (tie(U::<5>::new(1)), mdio_i),
-                    (phy_rstn, mdc, mdio_o, mdio_oe, link_up, id_ok, phy_ready),
+                    (phy_rstn, mdc, mdio_o, mdio_oe, link_up, id_ok, phy_ready, online_o),
                 ),
-                self.core.run((raw_rx, rsfd, tsfd, und), (txf_tx, mute_o)),
+                self.core.run((raw_rx, rsfd, tsfd, und, online), (txf_tx, mute_o)),
             ),
         )
         .await;

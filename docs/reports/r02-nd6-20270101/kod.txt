@@ -1,0 +1,22 @@
+stop PASS 15 assertions
+priority client PASS
+change client mutant rejected
+late client mutant rejected
+origin client mutant rejected
+priority client mutant rejected
+retain client mutant rejected
+passive client mutant rejected
+denial client PASS
+membership client mutant rejected
+partial client mutant rejected
+late_stamp client mutant rejected
+GATE client PASS
+cadence client PASS
+stale client mutant rejected
+early client mutant rejected
+COMMIT client PASS
+refresh0 client PASS
+refresh1 client PASS
+refresh2 client PASS
+refresh3 client PASS
+refresh4 client PASS
