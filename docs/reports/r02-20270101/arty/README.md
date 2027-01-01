@@ -1,5 +1,7 @@
 # R02 · Routage du 1er janvier 2027 sur Arty A7-100T
 
+**[Résultats sur la carte](board/README.md).** Le bitstream du banc a été chargé en JTAG volatil. Le serveur a retrouvé la strate 2 et répondu aux 2 048 requêtes du banc, dont 1 024 signées.
+
 Vivado 2026.1 Linux a routé deux fois le profil France scindé avec diagnostic SFD, quatre amonts IPv4 et un serveur mixte IPv4 et IPv6. **12 134 slices sur 15 850 (76,56 %)**, soit 546 slices sous le seuil de 80 %. Le placement `floor39` laisse 518 sites disponibles dans la zone autorisée. La [libération des exclusions](floor39/release.csv) confirme l’occupation et les marges après retrait des 39 rangées réservées.
 
 | Version | LUT | FF | Slices | BRAM | DSP | WNS | WHS |

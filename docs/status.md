@@ -14,7 +14,7 @@ Le [client IPv6](reports/r02-nd6-20270101/confirmed/README.md) attend désormais
 
 Le [diagnostic des voisins](reports/r02-nd6-20270101/profile/README.md) sépare serveur et client. Depuis la [correction DAD](reports/r02-nd6-20270101/dad/README.md), le profil France scindé vérifie l’adresse de lien puis la globale avant de les utiliser. Les 72 simulations MII passent. Le placement et le timing restent à requalifier sur ce RTL. Après [mise à jour du cache](reports/r02-nd6-20270101/cache/README.md), le client utilise la nouvelle MAC dès la sonde suivante si le remplacement est autorisé. Il cesse d’utiliser comme passerelle un voisin devenu hôte. Ces essais avec amonts IPv6 désactivent le DAD. Les profils routés à quatre amonts IPv4 ne dépendent pas de ce cache pour leur synchronisation. Dans le [scénario sans réponse](reports/r02-nd6-20270101/nud/mii/README.md), trois sondes unicast conduisent au retrait de la MAC à 9,058 s. La première demande NTP vers la nouvelle MAC part à 70,063 s, au sondage suivant.
 
-Le [routage D1 après confirmation sous délais variables](reports/r02-20270101/discipline/integration/confirmation/floor39/README.md) à quatre amonts IPv4 occupe **12 150 slices (76,66 %)**, 34 571 LUT, 43 332 FF, 54 BRAM et 5 DSP. À 100/50/25 MHz avec 50 ps d’incertitude de hold, WNS +1,737 ns et WHS +10 ps. Les 69 020 connexions routables sont routées. Aucun essai sur carte.
+Le [routage D1 après confirmation sous délais variables](reports/r02-20270101/discipline/integration/confirmation/floor39/README.md) à quatre amonts IPv4 occupe **12 150 slices (76,66 %)**, 34 571 LUT, 43 332 FF, 54 BRAM et 5 DSP. À 100/50/25 MHz avec 50 ps d’incertitude de hold, WNS +1,737 ns et WHS +10 ps. Les 69 020 connexions routables sont routées. Ce routage intermédiaire est resté hors carte.
 
 Le précédent [routage SFD `floor39` du RTL ND6](reports/r02-nd6-20270101/floor39/README.md) à quatre amonts IPv4 occupe **12 107 slices (76,38 %)**, 33 498 LUT, 43 018 FF, 54 BRAM et 5 DSP. À 100/50/25 MHz avec 50 ps d’incertitude de hold, WNS +0,168 ns et WHS +13 ps. Les 68 118 connexions routables sont routées. Aucun essai sur carte. Le [profil mixte](reports/r02-nd6-20270101/floor39/README.md#profil-mixte) sert à contrôler la garde du client que Vivado élimine du profil France.
 
@@ -124,14 +124,17 @@ Le [vingtième lot](reports/kod-policy-20261230/README.md) passe 1 086 tests Rus
 
 ## Dernières images qualifiées sur le banc
 
-Les mesures du 19 décembre portent sur quatre amonts français et 1 024 clés de test. Chaque routage Vivado 2026.1 utilise 100/50/25 MHz et 50 ps d’incertitude de hold. Les deux images utilisent 54 BRAM et 4 DSP.
+Les images du 19 décembre et du 1er janvier utilisent quatre amonts français, 1 024 clés de test et 54 BRAM. Les deux premières utilisent 4 DSP et R02 en utilise 5. Chaque routage Vivado 2026.1 utilise 100/50/25 MHz et 50 ps d’incertitude de hold.
 
 | Version et instrumentation | LUT | FF | Slices | WNS | WHS |
 |---|---:|---:|---:|---:|---:|
 | [Réseau a230cc8, charge](reports/ipv6-prefix-chain-20261219/README.md) | 31 552 | 38 695 | 13 143 (82,92 %) | +2,289 ns | +9 ps |
 | [Diagnostic 73712ac, SFD](reports/sfd-latency-20261219/README.md) | 31 790 | 40 110 | 13 384 (84,44 %) | +1,940 ns | +11 ps |
+| [R02 04b5920, SFD](reports/r02-20270101/arty/board/README.md) | 36 236 | 45 103 | 12 134 (76,56 %) | +1,319 ns | +9 ps |
 
-La [régression matérielle](reports/board-regression-a230cc8/README.md) précède le chargement JTAG volatil du diagnostic SFD. Celui-ci est le dernier chargement documenté. L’état présent de la carte n’a pas été interrogé le 30 décembre.
+**Le dernier chargement documenté est celui de [`04b5920` sur Arty](reports/r02-20270101/arty/board/README.md) le 1er janvier 2027.** JTAG volatil, retour en strate 2 après environ 24 s et 2 048 réponses sur 2 048 à cadence modérée, dont 1 024 signées. Aucun défaut FCS ni rupture d’émission. Aucun changement de la flash.
+
+La [régression matérielle du 19 décembre](reports/board-regression-a230cc8/README.md) précède le chargement du diagnostic SFD `73712ac`. Les mesures sous ICMP ci-dessous portent sur ce diagnostic historique.
 
 Les quatre profils totalisent 2 048 sondes reçues sur 2 048. Sous ICMP à 89,92 Mbit/s, les p50 vont de 122,805 à 123,035 µs. Les p95 signés montent à 253,605 µs en IPv4 et 255,195 µs en IPv6. La [simulation des attentes](reports/tx-wait-20261222/README.md) sépare l’accès au chemin TX et la sérialisation MII. L’écart de T3 au SFD reste un critère distinct.
 

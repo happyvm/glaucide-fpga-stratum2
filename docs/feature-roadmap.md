@@ -2,12 +2,14 @@
 
 ## Priorités du 1er janvier 2027
 
-Référence de travail sur `opt/limiter-timing` — réseau `a230cc8`, diagnostic SFD `73712ac`.
+Branche `opt/limiter-timing`. Dernier chargement sur Arty le 1er janvier 2027 avec le [profil SFD R02 `04b5920`](reports/r02-20270101/arty/board/README.md).
 Les [mesures par image](status.md) et [l’audit local](reports/audit-20261230/README.md)
 servent de référence. Les identifiants renvoient au [plan de qualification](COMPLETION.md).
 Le [premier lot](reports/roadmap-20261230/README.md) a corrigé les erreurs de configuration et aligné le vote LI sur la sélection. Le [deuxième lot](reports/clock-step-20261230/README.md) protège les réponses lors des sauts d’horloge. Le [troisième lot](reports/double-step-20261230/README.md) couvre deux sauts avant la prise des métadonnées. Le [quatrième lot](reports/four-step-20261230/README.md) empêche la réutilisation d’une génération après quatre sauts ou davantage. Le [cinquième lot](reports/upstream-step-20261230/README.md) étend la génération aux amonts et actualise la gigue du filtre. Le [sixième lot](reports/cdc-20261230/README.md) attend les confirmations de reset des domaines RX et TX. Le [septième lot](reports/refid-20261230/README.md) empêche les cycles de références et leurs descendants de voter. Le [huitième lot](reports/neighbor-20261230/README.md) rétablit les mesures après remplacement de la passerelle. Le [neuvième lot](reports/discipline-20261230/README.md) protège le filtre et le servo pendant un changement de génération. Le [dixième lot](reports/tx-guard-20261230/README.md) ferme la sortie NTP avant les deux échéances LI possibles de chaque fin de mois. Ces corrections sont locales. La dernière image documentée sur carte reste `73712ac`.
 
 ### R02 · Bilan du 1er janvier 2027
+
+**[Banc Arty · `04b5920`](reports/r02-20270101/arty/board/README.md).** Chargement JTAG volatil, synchronisation observée à environ 24 s et 43 réponses amont sur 43 depuis le démarrage. Sur le LAN partagé, **2 048 réponses NTP sur 2 048**, dont 1 024 signées, jusqu’à 12 requêtes/s. Les p95 RX SFD → TX SFD sur les paliers communs aux deux images restent à 10,125 et 16,745 µs en IPv4, 11,845 et 18,465 µs en IPv6 (clair puis signé). Aucun RATE, défaut FCS ou manque de données à l’émission. Restent la mesure de précision physique en S02 et la charge à saturation sur lien isolé. Ce passage ne clôt pas R02.
 
 **[R02 · Implantation après démarrage à froid et ICMPv4](reports/r02-20270101/arty/README.md).** Les deux routages `floor39` sur les jeux de régression et du banc occupent chacun **12 134 slices (76,56 %)** avec +1,319 ns en setup et +9 ps en hold. Les 1 152 tests Rust, dont 314 RFC, passent. La [charge simulée à 100 Mbit/s](reports/r02-20270101/arty/simulation/README.md) donne 768 réponses sur 768 par profil compact et SFD. Avec une file TX préremplie, le p95 entre SFD atteint 521,788 µs. Les mesures physiques de précision restent en S02.
 

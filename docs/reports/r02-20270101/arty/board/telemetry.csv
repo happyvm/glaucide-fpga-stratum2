@@ -1,0 +1,4 @@
+run,client_ok,ntp4_in_total,ntp6_in_total,ntp_time_total,ntp_rate_total,ntp_unsynced_total,sfd_latency_sequence,sfd_latency_invalid_total,fcs_error_total,mii_tx_underrun_total,upstream_poll_total,upstream_reply_total,upstream_miss_total
+reference,352,177,176,353,0,0,352,0,0,0,4,4,0
+candidate,352,177,176,353,0,0,352,0,0,0,0,0,0
+sustained,1696,851,848,1699,0,0,1696,0,0,0,12,12,0
