@@ -144,6 +144,42 @@ fn shared_rate_covers_signed_and_mixed_peers_but_rejects_bad_tags() {
 }
 
 #[test]
+fn single_rate_waits_for_updated_poll_after_miss_backpressure() {
+    let peer = PEER4 as u128;
+    // Visit both SCAN stages for each of the four possible pointers.
+    for phase in 0..8 {
+        let mut b = bench_config::<true, BoardFrance>();
+        b.poll.set(U::from(4u8));
+        b.slot(0, peer, false, true);
+        b.hold_miss = true;
+        b.until_reqs(1, 300);
+        // Fill the two-place channel. The third RATE is accepted by RX
+        // on time, but the client cannot commit its PollMiss yet.
+        for seconds in [32, 64] {
+            let q = b.reqs.last().unwrap().clone();
+            b.confirm(q.t1(), b.ntp());
+            b.feed(kod_reply(&q, peer, b"RATE"));
+            b.advance(seconds * SEC, 1, 400);
+        }
+        assert_eq!(b.reqs.len(), 3);
+        let q = b.reqs[2].clone();
+        assert_eq!(q.bytes[2], 6);
+        b.confirm(q.t1(), b.ntp());
+        b.run(phase);
+        b.feed(kod_reply(&q, peer, b"RATE"));
+        b.advance(64 * SEC, 1, 300);
+        assert_eq!(b.reqs.len(), 3);
+        // Release at the old deadline. The new deadline is 128 s from T1.
+        b.hold_miss = false;
+        b.run(300);
+        assert_eq!(b.misses.len(), 3);
+        assert_eq!(b.lookups.len(), 3, "early lookup at phase {phase}");
+        assert_eq!(b.reqs.len(), 3, "early poll at phase {phase}");
+        assert_eq!(one_group_grant(&mut b, 64, 0).bytes[2], 7);
+    }
+}
+
+#[test]
 fn shared_rate_counts_distinct_pending_polls_once_and_saturates() {
     for base in [4u8, 9, 10, 12] {
         let mut b = bench_config::<true, BoardFrance>();
@@ -223,11 +259,13 @@ fn shared_rate_stops_pending_resolution_then_yields_after_last_failure() {
         b.advance(32 * SEC - 1, 1, 400);
         assert_eq!(b.lookups.len(), 2);
         b.advance(1, 1, 200);
-        assert_eq!(b.resolves.len(), 2);
+        assert_eq!(b.lookups.len(), 3);
         for _ in 2..RES_TRIES {
             b.advance(SEC / 32, 1, 200);
         }
-        assert_eq!(b.resolves.len(), RES_TRIES as usize);
+        assert_eq!(b.lookups.len(), 1 + RES_TRIES as usize);
+        // Advancing NTP time alone does not reopen the neighbour guard.
+        assert_eq!(b.resolves.len(), 1);
         b.all_found = true;
         let next = one_group_grant(&mut b, 32, 0);
         assert_eq!(next.bytes[2], 5);

@@ -1,0 +1,5 @@
+unit,model,phase_ns,cycles,collision,output_pause,full_input,ends
+arty_top_core_udp4_tx,rtl,0,13744,159,3680,12,381
+arty_top_core_udp4_tx,mapped,0,13744,159,3680,12,381
+arty_top_core_udp6_tx,rtl,0,13744,159,3680,12,381
+arty_top_core_udp6_tx,mapped,0,13744,159,3680,12,381

@@ -446,6 +446,17 @@ fn echo_ignored_cases() {
         64,
         &echo_msg(128, 1, 1, &data, PEER, sn_of(GUA)),
     ));
+    frames.push(eth6(
+        0x3333_0000_0001,
+        PEER,
+        ALL_NODES,
+        64,
+        &echo_msg(128, 1, 1, &data, PEER, ALL_NODES),
+    ));
+    // Neither the unspecified nor the loopback address can be a wire reply destination.
+    for src in [0, 1] {
+        frames.push(eth6(MAC, src, GUA, 64, &echo_msg(128, 1, 1, &data, src, GUA)));
+    }
     frames.push(eth6(MAC, PEER, GUA, 64, &icmp6(128, 0, &[], PEER, GUA)));
     frames.push(eth6(MAC, PEER, GUA, 64, &icmp6(1, 0, &[0, 0, 0, 0, 1, 2], PEER, GUA)));
     frames.push(good);

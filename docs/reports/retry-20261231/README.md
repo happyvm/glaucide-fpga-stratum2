@@ -40,7 +40,7 @@ Le [calcul de dimensionnement](budget.py) remplace le préfixe du [budget serveu
 
 ## R02 · Alarme et reprise de la discipline
 
-Le [§11.2.3 de la RFC 5905](https://www.rfc-editor.org/rfc/rfc5905.html#section-11.2.3) et le [§11.3](https://www.rfc-editor.org/rfc/rfc5905.html#section-11.3) donnent 125 ms pour le saut. Le [pseudo-code de l’annexe](https://www.rfc-editor.org/rfc/rfc5905.html#appendix-A.5.5.6) emploie 128 ms, valeur retenue par le [servo](../../../rtl/src/servo.rs). L’écart de 3 ms au démarrage reste une décision de profil à ratifier.
+Le [§11.2.3 de la RFC 5905](https://www.rfc-editor.org/rfc/rfc5905.html#section-11.2.3) et le [§11.3](https://www.rfc-editor.org/rfc/rfc5905.html#section-11.3) donnent 125 ms pour le saut. Le [pseudo-code de l’annexe](https://www.rfc-editor.org/rfc/rfc5905.html#appendix-A.5.5.6) emploie 128 ms, valeur retenue par le [servo](../../../rtl/src/servo.rs). Le [choix de 128 ms au démarrage](../r02-20261231/README.md#seuil-de-saut-du-servo) a été ratifié pour la v1 le 31 décembre 2026.
 
 Le [banc de propagation](panic.py) utilise le servo et le calcul du statut du fichier SFD fourni à Vivado. Pour une mesure acceptée après l’initialisation, de valeur absolue strictement supérieure à 1 000 s, le [contrôle sur cinq états](panic.svh) vérifie PANIC, la perte du verrouillage et l’absence de saut au front suivant. Trois fronts plus tard, le statut interne indique LI = 3, stratum 16 et synchronisation retirée. Le bit d’inhibition interne du bus est isolé. Le contrôle vérifie aussi la latence exacte de la décision de validité sur trois étages. Cinq modifications fautives sont détectées. Les instants de publication dans NET et dans une réponse déjà engagée restent distincts.
 

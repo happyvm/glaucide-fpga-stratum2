@@ -1,0 +1,16 @@
+client reference PASS
+client minimum rejected
+client last rejected
+client partial rejected
+client type rejected
+client trailer rejected
+mixed reference PASS
+mixed minimum rejected
+mixed last rejected
+mixed partial rejected
+mixed type rejected
+mixed trailer rejected
+plain reference PASS
+plain minimum rejected
+plain last rejected
+plain partial rejected

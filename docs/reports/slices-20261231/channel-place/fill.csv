@@ -1,0 +1,4 @@
+name,net_sets,sys_sets,sync_sets,rx_sets,tx_sets,ff,sites_with_ff,sites_1_ff,sites_2_ff,sites_3_ff,sites_4_ff,sites_5_ff,sites_6_ff,sites_7_ff,sites_8_ff,ff_per_register_site
+net_auto,448,122,205,18,15,41549,11077,1793,2102,1126,3262,381,910,263,1240,3.751
+chan4,448,164,205,18,15,41565,11422,1832,2392,1086,3553,374,812,247,1126,3.639
+chan8,448,146,205,18,15,41555,11441,1866,2471,1086,3405,353,877,222,1161,3.632

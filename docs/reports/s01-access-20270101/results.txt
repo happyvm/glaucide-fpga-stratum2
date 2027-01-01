@@ -1,0 +1,74 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+compact ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+SFD 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+arty_top_core_route 8451af92b3d09932210dc2375fe6b2b53721d4a37635b19c6d432318babf26f8
+prove PASS 38
+cover PASS 14
+simultaneous rejected assert (meta_ready == (eligible && !debt && !competing));
+nonempty rejected assert (meta_ready == (eligible && !debt && !competing));
+omit_arp rejected assert (debt == {1'b0,pending});
+omit_poll6 rejected assert (debt == {1'b0,pending});
+omit_control4 rejected assert (debt == {1'b0,pending});
+lose_overlap rejected assert (debt == {1'b0,pending});
+short_wait rejected assert (drain == (waiting == 0 ? 14'd0 : 15'd16384 - waiting));
+short_hold rejected assert (hold == (serving == 0 ? 9'd0 : 9'd353 - serving));
+no_release rejected assert (hold == (serving == 0 ? 9'd0 : 9'd353 - serving));
+poll_while_waiting rejected assert (reserve == (waiting != 0 || serving != 0));
+compact
+arty_top_core_uarb4 prove PASS
+arty_top_core_uarb4 cover PASS
+arty_top_core_uarb4 rotation rejected
+arty_top_core_uarb4 mix rejected
+arty_top_core_uarb4 reservation rejected
+arty_top_core_uarb6 prove PASS
+arty_top_core_uarb6 cover PASS
+arty_top_core_uarb6 rotation rejected
+arty_top_core_uarb6 mix rejected
+arty_top_core_uarb6 reservation rejected
+arty_top_core_arb4 prove PASS
+arty_top_core_arb4 cover PASS
+arty_top_core_arb4 rotation rejected
+arty_top_core_arb4 mix rejected
+arty_top_core_arb4 reservation rejected
+arty_top_core_arb6 prove PASS
+arty_top_core_arb6 cover PASS
+arty_top_core_arb6 rotation rejected
+arty_top_core_arb6 mix rejected
+arty_top_core_arb6 reservation rejected
+prove PASS
+cover PASS
+empty drain PASS
+poll base and induction PASS 12 poll predicates + 109 P02
+sfd
+arty_top_core_uarb4 prove PASS
+arty_top_core_uarb4 cover PASS
+arty_top_core_uarb4 rotation rejected
+arty_top_core_uarb4 mix rejected
+arty_top_core_uarb4 reservation rejected
+arty_top_core_uarb6 prove PASS
+arty_top_core_uarb6 cover PASS
+arty_top_core_uarb6 rotation rejected
+arty_top_core_uarb6 mix rejected
+arty_top_core_uarb6 reservation rejected
+arty_top_core_arb4 prove PASS
+arty_top_core_arb4 cover PASS
+arty_top_core_arb4 rotation rejected
+arty_top_core_arb4 mix rejected
+arty_top_core_arb4 reservation rejected
+arty_top_core_arb6 prove PASS
+arty_top_core_arb6 cover PASS
+arty_top_core_arb6 rotation rejected
+arty_top_core_arb6 mix rejected
+arty_top_core_arb6 reservation rejected
+prove PASS
+cover PASS
+empty drain PASS
+poll base and induction PASS 12 poll predicates + 109 P02
+identical pairs 59 replies/profile 12692 MAC/profile 45922
+arp maximum wait (NET) 237418 max identical periods 385
+short4 maximum wait (NET) 801 max identical periods 0
+short6 maximum wait (NET) 237346 max identical periods 384
+poll maximum wait (NET) 406 max identical periods 0

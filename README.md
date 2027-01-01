@@ -17,21 +17,35 @@ Il nécessite trois sources concordantes au démarrage.
 
 | Élément | État |
 |---|---|
-| Dernier routage local | [Lot 26, SFD](docs/reports/store-20261231/README.md). 34 358 LUT, 41 765 FF, 13 824 slices (87,22 %), 54 BRAM et 5 DSP. WNS +1,154 ns et WHS +16 ps avec 50 ps d’incertitude de hold. Bitstream de test non chargé. |
+| Routage de référence | [Lot 26, SFD](docs/reports/store-20261231/README.md). 34 358 LUT, 41 765 FF, 13 824 slices (87,22 %), 54 BRAM et 5 DSP. WNS +1,154 ns et WHS +16 ps avec 50 ps d’incertitude de hold. Bitstream de test non chargé. |
+| Dernier candidat local | [R02, SFD `floor39`](docs/reports/r02-20270101/README.md). 33 362 LUT, 42 858 FF, **11 949 slices (75,39 %)**, 54 BRAM et 5 DSP. WNS +0,961 ns et WHS +17 ps. Les notifications ICMP sont internes. [R02 reste ouvert](docs/feature-roadmap.md#reste-à-clore-en-r02). |
 | Référence sur carte | [Arty scindée](docs/status.md), réseau `a230cc8`, diagnostic SFD `73712ac`. Horodatage 100 MHz, réseau 50 MHz, discipline 25 MHz. |
 | Mesures sur carte | [2 048 réponses NTP sur 2 048 sondes](docs/reports/sfd-latency-20261219/README.md). Sous ICMP à 89,92 Mbit/s, le p95 signé atteint 253,605 µs en IPv4 et 255,195 µs en IPv6. |
 | Horloge et discipline | [Sauts entre T2 et T3](docs/reports/clock-step-20261230/README.md), [générations successives](docs/reports/four-step-20261230/README.md), [servo et mesures en transit](docs/reports/discipline-20261230/README.md), [seconde intercalaire](docs/reports/tx-guard-20261230/README.md). |
+| Service TX à 100 Mbit/s | [S01 clos hors carte](docs/reports/s01-ntp-20270101/README.md). De la prise serveur au dernier quartet du FCS sous horloges continues, plafond calculé de 9,61283 ms et maximum simulé de 411,986 µs. |
 | Émission en simulation | [Reprise des sondes après arrêt TX](docs/reports/retry-20261231/README.md), [Admission après saturation](docs/reports/tx-admission-20261230/README.md), [annulation après arrêt TX](docs/reports/tx-expiry-20261230/README.md) et [précision au départ MII](docs/reports/tx-accuracy-20261230/README.md). |
+| Optimisation locale | Le [placement area](docs/reports/slices-20261231/README.md) libère 508 slices et la [mutualisation dans la sélection NTP](docs/reports/slices-20261231/selection/README.md) en libère 304 de plus. Le [réglage du reset réseau](docs/reports/slices-20261231/density/README.md) en libère encore 15. Le [placement local `net_auto`](docs/reports/slices-20261231/packing/README.md) libère 113 slices supplémentaires et atteint 12 884 slices (81,29 %), avec +1,559 ns en setup et +14 ps en hold. Le [placement local `floor39`](docs/reports/slices-20261231/tx-depth/density/README.md) atteint 11 618 slices avant correction. Avec la [réouverture ARP et ICMP](docs/reports/s01-turn-20270101/README.md), le routage local occupe **11 703 slices (73,84 %)** avec +0,969 ns en setup et +16 ps en hold. |
 | Réseau et client | [2 309 trames simulées](docs/reports/network-20261230/README.md), [retrait des associations](docs/reports/kod-20261230/README.md), [cadence après RATE et KoD sans action](docs/reports/kod-policy-20261230/README.md). |
-| Validation locale | [Lot 26](docs/reports/store-20261231/README.md) avec 1 088 tests Rust, 245 tests Python et 160 simulations TX. Réutilisation des 43 500 comparaisons Rust/Verilog après contrôle des empreintes et journaux. [Preuves partielles](docs/formal-report.md) et [historique des lots](docs/status.md). |
-| Régressions RFC | [278 scénarios sur 33 RFC](docs/reports/rfc-20261230/matrix.md) et [résultats des 12 bancs](docs/reports/rfc-20261230/README.md). Les écarts de conformité restent à instruire. |
-| À qualifier | Précision aux SFD, sélection, [attente TX](docs/reports/tx-wait-20261222/README.md), associations et limiteur. Voir la [feuille de route](docs/feature-roadmap.md). |
+| Validation locale | [R02](docs/reports/r02-20270101/README.md#vérifications-et-rejeu) avec 1 097 tests Rust, 34 tests Python et 197 bancs Rust/Verilog ciblés. [Lot 26](docs/reports/store-20261231/README.md) avec 1 088 tests Rust, 245 tests Python et 160 simulations TX. Réutilisation des 43 500 comparaisons Rust/Verilog après contrôle des empreintes et journaux. [Preuves partielles](docs/formal-report.md) et [historique des lots](docs/status.md). |
+| Régressions RFC | [279 scénarios sur 33 RFC](docs/reports/rfc-20261230/matrix.md) et [résultats des 12 bancs](docs/reports/rfc-20261230/README.md). Le [registre de 417 fiches](docs/reports/r02-20270101/registre.md) distingue les écarts et les limites. |
+| À qualifier | Précision aux SFD, sélection, [réaction du PHY aux trames écourtées](docs/reports/s01-resume-20270101/README.md), associations et limiteur. Voir la [feuille de route](docs/feature-roadmap.md). |
 
 Le serveur mixte accepte les clients sans clé et AES-CMAC, en classique et en xleave.
 Le profil français utilise des amonts classiques et un port UDP dynamique par association.
 Le profil scindé implémente le vote et le passage des secondes intercalaires. Leur
 qualification physique reste ouverte. Le réseau est statique. NTS, les modes symétrique,
 diffusion et contrôle sont hors profil. Voir les [régressions par RFC](docs/ntp-rfc-tests.md).
+
+**Limites IP de la v1.** Les échanges NTP doivent arriver sans fragmentation.
+Une requête fragmentée reste sans réponse et une réponse amont fragmentée
+ne fournit aucune mesure. Le cas IPv6 atomique directement suivi d’UDP reste
+accepté. Le filtre vérifie les options IPv4 sans les remettre à l’application.
+Une requête IPv6 avec Hop-by-Hop ou Destination Options reste sans réponse.
+
+Le [réassemblage, les options IPv4 avancées et le parcours des extensions IPv6](docs/feature-roadmap.md#r04--réassemblage-ipv4-et-ipv6-p2)
+sont reportés en P2. IPsec (AH et ESP) est hors périmètre v1. Les extensions
+NTP du profil mixte restent à qualifier. La v1 ne revendique pas la
+conformité intégrale d’un hôte IP. Voir les [limites de conformité](docs/reports/r02-20261231/README.md#limites-de-la-v1).
 
 ## Architecture
 

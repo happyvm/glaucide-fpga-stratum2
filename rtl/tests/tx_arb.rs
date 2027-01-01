@@ -294,3 +294,66 @@ fn no_starvation_under_load() {
         }
     }
 }
+
+// The preceding frame still owns the port during the only open edge.
+// The first control may finish during drain, its successor must wait.
+macro_rules! check_deferred {
+    ($arb:ty, $header:ty $(, $extra:expr)*) => {{
+        use txhdl::comp::signal;
+        use txhdl::types::Bit;
+        let (control, c) = chan::<$header, DefaultClock>();
+        let (previous, p) = chan::<$header, DefaultClock>();
+        let (body, b) = chan::<FrameWord32, DefaultClock>();
+        let (tail, t) = chan::<FrameWord32, DefaultClock>();
+        let (out, headers) = chan::<$header, DefaultClock>();
+        let (data, words) = chan::<FrameWord32, DefaultClock>();
+        let (mask, reserve) = signal::<Bit, DefaultClock>();
+        let (accepted, granted) = signal::<Bit, DefaultClock>();
+        let mut dut = <$arb>::default();
+        let mut sim = Running::new(crate::cosim::replay_run!(
+            dut, (c, b, p, t, $($extra,)* reserve), (out, data, accepted)
+        ));
+        let mut count = 0;
+        let mut grants = Vec::new();
+        for cycle in 0..28 {
+            mask.set(Bit::from_bool(cycle != 4 && cycle < 22));
+            match cycle {
+                0 => previous.send(<$header>::default()),
+                2 | 10 => control.send(<$header>::default()),
+                6 => tail.send(word_io::beat(&[1], 0, false).0),
+                12 | 24 => body.send(word_io::beat(&[2], 0, false).0),
+                _ => {}
+            }
+            if headers.recv().is_some() {
+                count += 1;
+            }
+            let _ = words.recv();
+            sim.cycle();
+            if granted.get().to_bool() {
+                grants.push(cycle);
+            }
+        }
+        assert_eq!(count, 3);
+        assert_eq!(grants.len(), 2);
+        assert!((7..10).contains(&grants[0]), "{grants:?}");
+        assert_eq!(grants[1], 22);
+    }};
+}
+
+#[test]
+fn arp_keeps_one_opening_across_a_busy_ethernet_port() {
+    check_deferred!(
+        TxArb,
+        EthHdr,
+        chan::<EthHdr, DefaultClock>().1,
+        chan::<FrameWord32, DefaultClock>().1,
+        chan::<EthHdr, DefaultClock>().1,
+        chan::<FrameWord32, DefaultClock>().1
+    );
+}
+
+#[test]
+fn icmp_keeps_one_opening_across_busy_ip_ports() {
+    check_deferred!(ntp_fpga::ip_arb32::IpArb432, ntp_fpga::ipv4_tx::IpTxReq);
+    check_deferred!(ntp_fpga::ip_arb32::IpArb632, ntp_fpga::ipv6_tx::Ip6TxReq);
+}

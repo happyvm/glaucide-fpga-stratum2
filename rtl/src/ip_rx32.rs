@@ -144,6 +144,9 @@ impl<const V6: bool>
                 U::<128>::from(0xff0200000000000000000001ff000000u128) | sn.get().zext::<128>();
             let snmac = U::<48>::from(0x3333ff000000u64) | sn.get().zext::<48>();
             let solicited = Bit::from(dst == snaddr) & Bit::from(e.dst == snmac);
+            let all_nodes = Bit::from(dst == 0xff020000000000000000000000000001u128)
+                & Bit::from(e.dst == 0x333300000001u64);
+            let group = solicited | all_nodes;
             let top = src.slice::<32, 96>();
             let low = src.slice::<0, 32>();
             let usrc = !(Bit::from(top == 0u8) & Bit::from(low <= 1u8))
@@ -202,7 +205,7 @@ impl<const V6: bool>
             let to_i = valid
                 & mux(
                     v6,
-                    Bit::from(outer_proto == 58u8) & (own | solicited),
+                    Bit::from(outer_proto == 58u8) & (own | group),
                     Bit::from(outer_proto == 1u8),
                 );
             let to_u = atomic_udp | (valid & Bit::from(outer_proto == 17u8) & (!v6 | (own & usrc)));
@@ -226,7 +229,7 @@ impl<const V6: bool>
                 len,
                 hop,
                 eth_src: e.src,
-                multicast: v6 & solicited,
+                multicast: v6 & group,
                 rx_ts: e.ts,
                 rx_epoch: e.rx_epoch,
                 ipv6_flow, ipv6_atomic: atomic_udp, ipv6_fragment,
@@ -246,7 +249,7 @@ impl<const V6: bool>
                     len,
                     hop,
                     eth_src: e.src,
-                    multicast: v6 & solicited,
+                    multicast: v6 & group,
                     rx_ts: e.ts,
                     rx_epoch: e.rx_epoch,
                     ipv6_flow, ipv6_atomic: atomic_udp, ipv6_fragment,
@@ -305,7 +308,7 @@ impl<const V6: bool>
             check!(!(fi & fu), "IP payload stays on one protocol channel");
             check!(!(take_h & !v6 & (to_i | to_u)) | (valid4 & csum_ok(header_sum)), "IPv4 admission requires the complete valid header checksum");
             check!(!(take_h & v6 & to_u) | (own & usrc & Bit::from(proto == 17u8)), "IPv6 UDP admission requires local destination and unicast source");
-            check!(!(take_h & v6 & to_i) | ((own | solicited) & Bit::from(proto == 58u8)), "IPv6 ICMP admission permits only local or solicited-node traffic");
+            check!(!(take_h & v6 & to_i) | ((own | group) & Bit::from(proto == 58u8)), "IPv6 ICMP admission permits only local, solicited-node or link-local all-nodes traffic");
             check!(!(take & emit) | !oerr | olast, "FrameWord32: err only with last");
             cover!(take_h & to_i, "an IP packet is admitted to ICMP");
             cover!(take_h & to_u, "an IP packet is admitted to UDP");

@@ -1,0 +1,4 @@
+variant,profile,codecs,ipv6_prefix,queues,producers,receive,negative
+banks,plain,32,PASS,33,15,4,13
+banks,input,32,PASS,33,15,4,13
+banks,rtl,32,PASS,33,15,4,13

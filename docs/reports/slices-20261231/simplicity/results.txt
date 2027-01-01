@@ -1,0 +1,14 @@
+plain jitter PASS 3404 state bits, 511 output bits, 34+1 projection preserved, low 34 alone rejected
+plain filter PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset
+after jitter PASS 3404 state bits, 511 output bits, 34+1 projection preserved, low 34 alone rejected
+after filter PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset
+synth/rtl jitter PASS 3404 state bits, 511 output bits, 34+1 projection preserved, low 34 alone rejected
+synth/rtl filter PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset
+gold
+      150   CARRY4
+      897   FDRE
+      117   RAM32M
+trial
+      130   CARRY4
+      817   FDRE
+      117   RAM32M

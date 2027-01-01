@@ -138,6 +138,24 @@ fn split_top<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>) -> String {
 
 fn split_board<C: ConfigSet>(keys: Option<&[u128; CMAC_CLIENTS]>, mode: Channels) -> String {
     let mut rtl = board_reset::split_clock_resets(&split_top::<C>(keys));
+    // No CPU or UART schema change. Preserve the NTP application's last
+    // ICMP notification for each family as internal diagnostic probes.
+    // Scope the attributes to these two receivers and fail on layout drift.
+    for family in [4, 6] {
+        let marker = format!("module arty_top_core_errors{family}(");
+        let start = rtl.find(&marker).expect("missing ICMP receiver");
+        let end = start + rtl[start..].find("endmodule").unwrap();
+        let mut unit = rtl[start..end].to_owned();
+        for field in [
+            "notice", "[15:0] error_count", "[127:0] last_local", "[127:0] last_remote",
+            "[31:0] last_ports", "[15:0] last_kind", "[31:0] last_info",
+        ] {
+            let declaration = format!("  reg {field} = ");
+            assert_eq!(unit.matches(&declaration).count(), 1, "{field}");
+            unit = unit.replace(&declaration, &format!("  (* DONT_TOUCH = \"yes\" *) reg {field} = "));
+        }
+        rtl.replace_range(start..end, &unit);
+    }
     if !matches!(mode, Channels::Stock) {
         channel::use_arty_channel(&mut rtl);
     }

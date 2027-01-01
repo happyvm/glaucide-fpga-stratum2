@@ -1,0 +1,5 @@
+variant,fault,result,step
+distributed,tail,rejected,2
+distributed,idle,rejected,1
+block,tail,rejected,3
+block,idle,rejected,1

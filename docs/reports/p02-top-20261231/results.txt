@@ -1,0 +1,64 @@
+[sfd]
+sha256 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+client prove PASS 26 assertions
+route prove PASS 94 assertions
+simulation 0 PASS 36 cycles
+simulation 1 PASS 32 cycles
+simulation 2 PASS 40 cycles
+simulation 3 PASS 48 cycles
+simulation 4 PASS 12460 cycles
+simulation 5 PASS 12462 cycles
+drop-arp bmc FAIL expected at step 2
+drop-abort bmc FAIL expected at step 9
+stale bmc FAIL expected at step 25
+duplicate bmc FAIL expected at step 16
+route-cover cover PASS 8 reached, steps 1,1,1,2,2,8,8,20
+client-cover cover PASS 5 reached, steps 23,23,24,25,25
+[rtl]
+sha256 ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+client prove PASS 26 assertions
+route prove PASS 94 assertions
+simulation 0 PASS 36 cycles
+simulation 1 PASS 32 cycles
+simulation 2 PASS 40 cycles
+simulation 3 PASS 48 cycles
+simulation 4 PASS 12460 cycles
+simulation 5 PASS 12462 cycles
+drop-arp bmc FAIL expected at step 2
+drop-abort bmc FAIL expected at step 9
+stale bmc FAIL expected at step 25
+duplicate bmc FAIL expected at step 16
+route-cover cover PASS 8 reached, steps 1,1,1,2,2,8,8,20
+client-cover cover PASS 5 reached, steps 23,23,24,25,25
+[full]
+sha256 dd0549b3bdcfaaae8a98ca7a7bab284174877481510db2a08f03323c5bccde45
+client prove PASS 26 assertions
+route prove PASS 94 assertions
+simulation 0 PASS 36 cycles
+simulation 1 PASS 32 cycles
+simulation 2 PASS 40 cycles
+simulation 3 PASS 48 cycles
+simulation 4 PASS 12460 cycles
+simulation 5 PASS 12462 cycles
+drop-arp bmc FAIL expected at step 2
+drop-abort bmc FAIL expected at step 9
+stale bmc FAIL expected at step 25
+duplicate bmc FAIL expected at step 16
+route-cover cover PASS 8 reached, steps 1,1,1,2,2,8,8,20
+client-cover cover PASS 5 reached, steps 23,23,24,25,25
+[plain]
+sha256 dddde58043d22f96b0fcf1d7f74acd5887a3d911dc34d9a8764600b33b48ebb0
+client prove PASS 26 assertions
+route prove PASS 94 assertions
+simulation 0 PASS 36 cycles
+simulation 1 PASS 32 cycles
+simulation 2 PASS 40 cycles
+simulation 3 PASS 48 cycles
+simulation 4 PASS 12460 cycles
+simulation 5 PASS 12462 cycles
+drop-arp bmc FAIL expected at step 2
+drop-abort bmc FAIL expected at step 9
+stale bmc FAIL expected at step 25
+duplicate bmc FAIL expected at step 16
+route-cover cover PASS 8 reached, steps 1,1,1,2,2,8,8,20
+client-cover cover PASS 5 reached, steps 23,23,24,25,25

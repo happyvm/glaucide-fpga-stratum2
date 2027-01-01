@@ -1,0 +1,84 @@
+5af99c3
+Python 3.14.8
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+
+rtl ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+rtl 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+matched modules excluding SFD observation 16
+both profiles: 12 sets of connections PASS
+CRC data 1..4 and padding PASS
+next_w rejected
+pad_next rejected
+pack PASS
+pack 40 assertions
+cookie PASS
+cookie 17 assertions
+persistence PASS
+persistence 7 assertions
+pins PASS
+pins 56 assertions
+formats PASS
+formats steps 1 1 2 16 16 17 18 18 18 18
+tags PASS
+tags steps 24 24 24 29 29 34
+resolution PASS
+resolution steps 18 18
+last PASS
+last steps 167 168 207
+order rejected
+padding rejected
+tail rejected
+token rejected
+index rejected
+unstable rejected
+shift rejected
+nibble rejected
+restart rejected
+top SHA256 ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+continuous induction k=2
+sticky tail assertions 102
+
+ethernet
+prefix_prove PASS
+prefix_cover PASS
+prefix_carry rejected
+prefix_early rejected
+bound_prove PASS
+bound_cover PASS
+bound_length rejected
+bound_drain rejected
+fcs_prove PASS
+fcs_cover PASS
+fcs_short rejected
+fcs_advance rejected
+fcs_abort rejected
+
+cross
+prove PASS
+cover PASS
+write rejected
+read rejected
+publish rejected
+credit rejected
+stall rejected
+
+store
+data PASS
+progress PASS
+cover PASS
+write rejected
+prefetch rejected
+end rejected
+length rejected
+rewind rejected
+open rejected
+credit rejected
+stuck rejected
+tight rejected
+
+continuity
+continue PASS
+witness PASS
+stall rejected

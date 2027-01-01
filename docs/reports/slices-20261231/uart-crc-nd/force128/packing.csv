@@ -1,0 +1,5 @@
+trial,unit,slices,touch,exclusive,shared,outside,lut,lutram,ff,carry4
+reference-region,debug_uart,12997,738,639,99,12259,1306,0,3555,263
+reference-force128,debug_uart,12997,733,635,98,12264,1306,0,3555,263
+uart-region,debug_uart,13129,437,336,101,12692,1108,54,1907,17
+uart-force128,debug_uart,13183,454,347,107,12729,1109,54,1907,17

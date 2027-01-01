@@ -1,0 +1,2 @@
+PASS fcs cycles=50000 ready_low=22618 take_pad=218 padding=24679 abort=101 pass=1929 tail1=63
+PASS fcs negative control: after clock 4

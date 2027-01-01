@@ -1,0 +1,2 @@
+PASS stalls=0 events=1100 cycles=485424 paused=0 longest=609 squares=6174 refreshes=832
+PASS stalls=1 events=1100 cycles=498586 paused=13162 longest=609 squares=6174 refreshes=832

@@ -1,0 +1,1 @@
+ERROR: [Vivado 12-29181] Your current selected license is "BASIC". This license doesn't cover the feature you selected. See the Vivado Licensing page for what features are supported in each tier and how to get the right license based on your requirements.

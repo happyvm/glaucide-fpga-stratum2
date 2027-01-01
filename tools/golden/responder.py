@@ -234,7 +234,7 @@ def _icmp6(f, p, cfg, to_solicited_node: bool) -> List[bytes]:
     t = p.payload[0] if p.payload else None
     if t == icmpv6.T_ECHO_REQUEST:
         # K1 (RFC 4443 section 4.1): echo to a unicast address of ours (not multicast).
-        if to_solicited_node:
+        if to_solicited_node or p.src in (bytes(16), bytes(15) + b'\x01'):
             return []
         e = icmpv6.Icmpv6Echo.parse(p.src, p.dst, p.payload)  # checksum verified
         # K2 (RFC 4443 section 4.2): reply type 129, same id/seq/data, src = request's dst.
@@ -288,12 +288,9 @@ def _ip6_frame(src_mac, dst_mac, src, dst, icmp_body, hop_limit) -> bytes:
 #   N2 (RFC 4861 section 7.2.2 / 7.2.3): source address = our link-local if T is link-local (fe80::/10),
 #      else our global address when we have one, else our link-local.
 #   N3: a resolution of one of our own addresses is not sent.
-#   N4 (RFC 4861 sections 7.1.2 / 7.2.5, security finding F5): a valid NA (type 136, code 0, hop limit 255,
-#      length >= 24, good checksum, well-formed options, non-multicast target, at most one Target LLA option
-#      of length 1) teaches (target, TLLA or the Ethernet source) ONLY if it answers our outstanding
-#      solicitation: `resolving` (the target of our last NS, not yet answered or timed out) equals the NA's
-#      target, the S (solicited) flag is set and the IPv6 source equals the target. Unsolicited NAs, S = 0,
-#      other targets, spoofed sources, and NAs after the timeout (resolving = None) teach nothing.
+#   N4 (RFC 4861 sections 7.1.2 and 7.2.5). A valid NA can complete only the outstanding
+#      target, with exactly one Ethernet TLLA. S=0 is provisional (STALE), S=1 requires
+#      a unicast destination. This function returns the binding, not its lifetime.
 #   N5 (replaces the former "NS teaches its source"): an NS never teaches anything (RFC 4861 would create a
 #      STALE entry; we keep none). It is answered as before (M1-M6).
 def solicit(target: bytes, cfg: Config) -> Optional[bytes]:
@@ -324,18 +321,19 @@ def learn(frame: bytes, cfg: Config, resolving: Optional[bytes] = None):
             if p.dst in ours:
                 if f.dst != cfg.mac:
                     return None
-            elif p.dst != ALL_NODES:
+            elif p.dst != ALL_NODES or f.dst != ipv6.multicast_mac(ALL_NODES):
                 return None
             na = icmpv6.NeighborAdvertisement.parse(p.src, p.dst, p.payload)
             if na.target[0] == 0xFF:
                 return None
-            # N4: must answer our solicitation (F5).
-            if resolving is None or na.target != resolving or not na.solicited or p.src != na.target:
+            if na.solicited and p.dst == ALL_NODES:
+                return None
+            if resolving is None or na.target != resolving or p.src != na.target:
                 return None
             tlla = [v for (ot, v) in na.options if ot == icmpv6.OPT_TLLA]
-            if len(tlla) > 1 or (tlla and len(tlla[0]) != 6):
+            if len(tlla) != 1 or len(tlla[0]) != 6:
                 return None
-            return na.target, (tlla[0] if tlla else f.src)
+            return na.target, tlla[0]
         # N5: an NS never teaches anything.
     except ParseError:
         return None

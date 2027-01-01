@@ -1,0 +1,43 @@
+--- original.v
++++ indexed.v
+@@ -38 +38,3 @@
+-    reg [32 * FIELDS-1:0] remaining;
++    reg [32 * FIELDS-1:0] snapshot;
++    reg [$clog2(FIELDS)-1:0] field;
++    reg [31:0] word_data;
+@@ -46,4 +48,2 @@
+-    // The status portion of the shifter doubles as the input register.
+-    // Capture one cycle before the count snapshot, as in the two-bank
+-    // implementation. The last byte finishes shifting out of serial with
+-    // active already low, so even back-to-back lines have a sampling slot.
++    // Sample status one cycle before counts. The last byte finishes shifting
++    // out with active already low, leaving a slot even for consecutive lines.
+@@ -52 +51,0 @@
+-    wire shift_digit = active && bits_left == 0 && index > 3 && column != 8;
+@@ -56,3 +55 @@
+-            if (REPORT_CYCLES == 1) remaining[32 * STATUS_WORDS-1:0] <= 0;
+-        end else if (shift_digit) begin
+-            remaining <= remaining << 4;
++            if (REPORT_CYCLES == 1) snapshot[32 * STATUS_WORDS-1:0] <= 0;
+@@ -60,2 +57,2 @@
+-            if (sample_status) remaining[32 * STATUS_WORDS-1:0] <= status;
+-            if (start_report) remaining[32 * FIELDS-1:32 * STATUS_WORDS] <= counts;
++            if (sample_status) snapshot[32 * STATUS_WORDS-1:0] <= status;
++            if (start_report) snapshot[32 * FIELDS-1:32 * STATUS_WORDS] <= counts;
+@@ -64 +61,15 @@
+-    wire [3:0] digit = index == 2 ? {1'b0, phy_snapshot} : remaining[32 * FIELDS-1 -: 4];
++
++    // Fetch the next word while launching its leading space. Only the
++    // selected word shifts, most significant nibble first.
++    always @(posedge clk) begin
++        if (start_report) field <= FIELDS-1;
++        if (active && bits_left == 0) begin
++            if (index == 3 || (column == 8 && index != LINE_BYTES-1)) begin
++                word_data <= snapshot[field * 32 +: 32];
++                field <= field - 1'b1;
++            end else if (index > 3) begin
++                word_data <= word_data << 4;
++            end
++        end
++    end
++    wire [3:0] digit = index == 2 ? {1'b0, phy_snapshot} : word_data[31:28];

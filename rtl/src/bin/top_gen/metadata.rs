@@ -27,6 +27,8 @@ enum Encoding {
     // Use one differing bit, not a wide comparator. A separate raw field
     // (family or multicast) may override the two unicast alternatives.
     Pair(u128, u128, Option<(&'static str, bool, u128)>),
+    // A raw flag selects which of two pairs shares the discriminator bit.
+    ByFlag(&'static str, [u128; 2], [u128; 2]),
 }
 use Encoding::*;
 
@@ -61,7 +63,7 @@ fn specialize<T: Value>(rtl: &mut String, module: &str, name: &str, rules: &[(&s
                 n
             }
             Fixed(_) => 0,
-            Pair(..) => 1,
+            Pair(..) | ByFlag(..) => 1,
         };
         fields.push((field, enc, width));
         width += n;
@@ -90,6 +92,24 @@ fn specialize<T: Value>(rtl: &mut String, module: &str, name: &str, rules: &[(&s
                 format!("{{{}'b0, {}}}", size - n, bits("stored", offset, n))
             }
             Fixed(v) => format!("valid ? {} : {size}'b0", constant(v)),
+            ByFlag(flag, first, second) => {
+                let &(_, Raw, index) = fields.iter().find(|f| f.0 == flag).unwrap() else {
+                    panic!("missing raw selector {flag}")
+                };
+                let (select, width) = T::field_bits(&[flag]).unwrap();
+                assert_eq!(width, 1);
+                let pair = |[a, b]: [u128; 2]| {
+                    assert_ne!(a, b);
+                    let bit = (a ^ b).trailing_zeros() as usize;
+                    let (zero, one) = if (a >> bit) & 1 == 0 { (a, b) } else { (b, a) };
+                    (bits(&tx, lo + bit, 1),
+                     format!("stored[{offset}] ? {} : {}", constant(one), constant(zero)))
+                };
+                let (low, a) = pair(first);
+                let (high, b) = pair(second);
+                pack.push(format!("({tx}[{select}] ? {high} : {low})"));
+                format!("valid ? (stored[{index}] ? ({b}) : ({a})) : {size}'b0")
+            }
             Pair(a, b, extra) => {
                 assert_ne!(a, b);
                 let bit = (a ^ b).trailing_zeros() as usize;
@@ -174,29 +194,32 @@ fn specialize<T: Value>(rtl: &mut String, module: &str, name: &str, rules: &[(&s
     rtl.replace_range(start + offset..start + offset + original.len(), &block);
 }
 
-// The IPv6 classifier only uses the destination to compare against these
-// three configured addresses. A foreign destination never reaches a packet
+const ALL_NODES: u128 = 0xff02_0000_0000_0000_0000_0000_0000_0001;
+
+// Four local destinations and a miss require five comparison classes.
+// This includes the all-nodes group for provisional ND learning. A foreign destination never reaches a packet
 // consumer. Encode its comparison class before the queue and reconstruct
 // admitted addresses exactly. Every foreign address decodes to a miss.
 fn compact_ipv6_prefix(rtl: &mut String, ll: u128, gua: u128, sn: u128) {
     let (lo, size) = PrefixHead32::field_bits(&["data"]).unwrap();
     assert_eq!(size, 384);
     let full = PrefixHead32::WIDTH;
-    let width = full - 126;
-    let miss = (0..=3).find(|v| ![ll, gua, sn].contains(v)).unwrap();
+    let width = full - 125;
+    let miss = (0..=4).find(|v| ![ll, gua, sn, ALL_NODES].contains(v)).unwrap();
     let dst = bits("h_tx_data", lo, 128);
     let upper = bits("h_tx_data", lo + 128, full - lo - 128);
     let lower = bits("h_tx_data", 0, lo);
-    let store_upper = bits("stored", lo + 2, full - lo - 128);
+    let store_upper = bits("stored", lo + 3, full - lo - 128);
     let store_lower = bits("stored", 0, lo);
-    let tag = bits("stored", lo, 2);
+    let tag = bits("stored", lo, 3);
     let mut replacement = format!(r#"  // IPv6 prefix: {full} -> {width} bits, preserving the destination class.
   wire [{last}:0] h_compact_tx_data, h_compact_rx_data;
-  function [1:0] h_destination_class;
+  function [2:0] h_destination_class;
     input [127:0] address;
-    h_destination_class = address == 128'h{ll:x} ? 2'd1 :
-                          address == 128'h{gua:x} ? 2'd2 :
-                          address == 128'h{sn:x} ? 2'd3 : 2'd0;
+    h_destination_class = address == 128'h{ll:x} ? 3'd1 :
+                          address == 128'h{gua:x} ? 3'd2 :
+                          address == 128'h{sn:x} ? 3'd3 :
+                          address == 128'h{ALL_NODES:x} ? 3'd4 : 3'd0;
   endfunction
   function [{full_last}:0] h_unpack;
     input [{last}:0] stored;
@@ -204,9 +227,10 @@ fn compact_ipv6_prefix(rtl: &mut String, ll: u128, gua: u128, sn: u128) {
     reg [127:0] destination;
     begin
       case ({tag})
-        2'd1: destination = 128'h{ll:x};
-        2'd2: destination = 128'h{gua:x};
-        2'd3: destination = 128'h{sn:x};
+        3'd1: destination = 128'h{ll:x};
+        3'd2: destination = 128'h{gua:x};
+        3'd3: destination = 128'h{sn:x};
+        3'd4: destination = 128'h{ALL_NODES:x};
         default: destination = 128'h{miss:x};
       endcase
       h_unpack = valid ? {{{store_upper}, destination, {store_lower}}} : {full}'b0;
@@ -285,7 +309,7 @@ pub fn compact<C: ConfigSet>(rtl: &mut String) {
     let sn = 0xff02_0000_0000_0000_0000_0001_ff00_0000u128 | solicited_node_low24(ll) as u128;
     let local6 = Pair(ll, gua, None);
     let local_ip = Pair(ll, gua, Some(("family", false, v4)));
-    let icmp_dst = Pair(ll, gua, Some(("multicast", true, sn)));
+    let icmp_dst = ByFlag("multicast", [ll, gua], [sn, ALL_NODES]);
     compact_ipv6_prefix(rtl, ll, gua, sn);
 
     // The Ethernet classifier admits only our MAC, broadcast and the
@@ -421,7 +445,7 @@ mod tests {
         assert_eq!(count(&rtl) + 3, count(&full));
         assert_eq!(full.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 2);
         assert_eq!(rtl.matches(&instance("i", IpDesc32::WIDTH, "")).count(), 0);
-        assert!(rtl.contains(&instance("h", PrefixHead32::WIDTH - 126, "compact_")));
+        assert!(rtl.contains(&instance("h", PrefixHead32::WIDTH - 125, "compact_")));
         assert_eq!(rtl.matches("arty_top_txhdl_chan_chain #(.W(").count(), 3);
         assert_eq!(rtl.matches("bits per slot").count(), 32);
         assert!(!full.contains("compact_tx_data"));

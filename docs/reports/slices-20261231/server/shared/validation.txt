@@ -1,0 +1,17 @@
+PASS shared server: 1417 -> 1481 FF bits, 1 paired memories, 398 output bits
+PASS shared plain: 2283 -> 2347 FF bits, 7 paired memories, 398 output bits
+PASS shared rtl: 4013 -> 3693 FF bits, 10 paired memories, 398 output bits
+PASS shared sfd: 4017 -> 3697 FF bits, 10 paired memories, 402 output bits
+PASS 38-bit channel server native
+PASS 38-bit channel plain full rtl rtl
+PASS cycles=83407 requests=192 words=2784 stalled=5376 t3wait=384
+PASS headers=192 independent_tags=96
+PASS rejected wrong_half
+PASS rejected stale_t3
+SBY 12:34:13 [ntp_server] DONE (PASS, rc=0)
+PASS normal, RATE and silent from zero
+tests/ntp_routing32.rs 4 passed 0 failed 0 ignored
+tests/ntp_server_native32.rs 53 passed 0 failed 0 ignored
+tests/top_split32.rs 149 passed 0 failed 0 ignored
+PASS 8 clocks, 9 hold paths, exceptions, 12 DRC and 68 methodology warnings, 7 controls
+nets=66373 setup=1.124 hold=0.023 cdc_safe=3358

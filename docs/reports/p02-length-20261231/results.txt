@@ -1,0 +1,69 @@
+[sfd]
+sha256 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+joined PASS base and induction, 109 checks
+simulation PASS 31
+end-early detected
+poll-short detected
+drop-abort detected
+route-word detected
+fifo-order detected
+4prove PASS
+4cover PASS
+4write rejected
+4read rejected
+4stall rejected
+4wait rejected
+6prove PASS
+6cover PASS
+6write rejected
+6read rejected
+6stall rejected
+6wait rejected
+[rtl]
+sha256 ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+joined PASS base and induction, 109 checks
+simulation PASS 31
+4prove PASS
+4cover PASS
+4write rejected
+4read rejected
+4stall rejected
+4wait rejected
+6prove PASS
+6cover PASS
+6write rejected
+6read rejected
+6stall rejected
+6wait rejected
+[full]
+sha256 dd0549b3bdcfaaae8a98ca7a7bab284174877481510db2a08f03323c5bccde45
+joined PASS base and induction, 109 checks
+simulation PASS 31
+4prove PASS
+4cover PASS
+4write rejected
+4read rejected
+4stall rejected
+4wait rejected
+6prove PASS
+6cover PASS
+6write rejected
+6read rejected
+6stall rejected
+6wait rejected
+[plain]
+sha256 dddde58043d22f96b0fcf1d7f74acd5887a3d911dc34d9a8764600b33b48ebb0
+joined PASS base and induction, 109 checks
+simulation PASS 15
+4prove PASS
+4cover PASS
+4write rejected
+4read rejected
+4stall rejected
+4wait rejected
+6prove PASS
+6cover PASS
+6write rejected
+6read rejected
+6stall rejected
+6wait rejected

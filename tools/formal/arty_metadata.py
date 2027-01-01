@@ -30,7 +30,10 @@ def domains(rtl):
     yield f"wire [127:0] solicited_node = 128'h{sn:x};"
     yield f"wire [127:0] v4 = 128'h{v4:x};"
     yield f"wire [127:0] v6 = use_ll ? 128'h{ll:x} : 128'h{gua:x};"
-    yield f"wire [127:0] icmp_dst = multicast ? 128'h{sn:x} : v6;"
+    yield "wire [127:0] all_nodes = 128'hff020000000000000000000000000001;"
+    # Older generated profiles admitted only solicited-node multicast.
+    group = "(nd ? solicited_node : all_nodes)" if "function [2:0] h_destination_class" in rtl else "solicited_node"
+    yield f"wire [127:0] icmp_dst = multicast ? {group} : v6;"
     yield "wire [127:0] local_ip = family ? v6 : v4;"
     yield "wire [15:0] length = signed_pkt ? 16'd68 : 16'd48;"
     yield "wire [7:0] hop = nd ? 8'd255 : 8'd64;"
@@ -96,20 +99,23 @@ def harness(rtl):
         yield f"assign {name}_compact_rx_data = valid ? {name}_compact_tx_data : {width}'b0;"
         checks.append(f"({name}_rx_data == (valid ? {name}_tx_data : {full}'b0))")
     # The unvalidated destination is the low 128 bits of the IPv6 prefix
-    # data field. Admission only observes equality to three local addresses.
+    # data field. The extra bit distinguishes link-local all-nodes from a miss.
     full, width, block = re.findall(
         r"  // IPv6 prefix: (\d+) -> (\d+) bits, preserving the destination class.\n(.*?)\x60ifdef CHECK_METADATA",
         rtl, re.S)[0]
-    if (int(full), int(width)) != (418, 292):
+    four = "function [2:0] h_destination_class" in rtl
+    if (int(full), int(width)) != (418, 293 if four else 292):
         raise ValueError("unexpected IPv6 prefix layout")
     yield "wire [417:0] h_tx_data = x[417:0];"
     yield "wire [417:0] h_rx_data;"
     yield "wire h_rx_valid = valid;"
     yield block
-    yield "assign h_compact_rx_data = valid ? h_compact_tx_data : 292'b0;"
+    yield f"assign h_compact_rx_data = valid ? h_compact_tx_data : {width}'b0;"
     yield "wire [127:0] before_dst = h_tx_data[161:34], after_dst = h_rx_data[161:34];"
     yield "wire [2:0] before_class = {before_dst == local_ll, before_dst == local_gua, before_dst == solicited_node};"
     yield "wire [2:0] after_class = {after_dst == local_ll, after_dst == local_gua, after_dst == solicited_node};"
+    if four:
+        checks.append("(!valid || ((before_dst == all_nodes) == (after_dst == all_nodes)))")
     checks.append("(!valid ? h_rx_data == 0 : (before_class == after_class && "
                   "(!(|before_class) || before_dst == after_dst) && "
                   "h_rx_data[417:162] == h_tx_data[417:162] && h_rx_data[33:0] == h_tx_data[33:0]))")

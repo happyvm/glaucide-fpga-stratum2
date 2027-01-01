@@ -1,0 +1,19 @@
+read_verilog -sv -noautowire model.sv
+hierarchy -check -top path
+flatten
+proc
+# Free incoming server decisions and data, retaining every output handshake.
+cutpoint w:server.go w:server.hash_ready w:server.aes_state w:server.wire_tag w:server.key_read w:server.wire_id
+setattr -unset init w:server.hash_ready w:server.aes_state w:server.wire_tag w:server.key_read w:server.wire_id
+opt_clean -purge
+memory_collect
+cutpoint t:$mem_v2
+opt_clean -purge
+opt -full
+check -assert
+select -assert-none t:$assume r:FLAVOR=assume
+# Base case with actual control initialization.
+sat -timeout 90 -seq 1 -prove invariant 1
+# One transition from ANY state satisfying the invariant.
+setattr -unset init w:*
+sat -timeout 90 -seq 2 -set-at 1 invariant 1 -prove-skip 1 -prove invariant 1 -dump_vcd fail.vcd

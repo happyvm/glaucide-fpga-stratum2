@@ -19,6 +19,8 @@ pub struct IpArb432 {
     pub gr: Reg<Bit>,
     /// Source granted last (round robin).
     pub rr: Reg<Bit>,
+    /// The head saw an opening but has not transferred yet.
+    pub deferred: Reg<Bit>,
 }
 
 #[lower]
@@ -39,7 +41,10 @@ impl
             let is_pay = Bit::from(self.st.get() == PAY);
             let gr = self.gr.get();
             let rr = self.rr.get();
-            let q0 = Bit::from(r0.peek().is_some()) & !reserve.get();
+            // Keep exactly this offer eligible across the next drain, even
+            // if the previous payload still owned the port at reopening.
+            let deferred = self.deferred.get();
+            let q0 = Bit::from(r0.peek().is_some()) & (!reserve.get() | deferred);
             let q1 = Bit::from(r1.peek().is_some());
             // Source 1 wins when it is alone, or both wait and 0 went last.
             let s1 = q1 & (!q0 | !rr);
@@ -91,7 +96,8 @@ impl
                 !(take & go),
                 "a grant and a payload byte never share a cycle"
             );
-            check!(!(t0 & reserve.get()), "no new control grant during a reservation");
+            check!(!(t0 & reserve.get()) | deferred, "only an earlier control offer can finish during a reservation");
+            cover!(t0 & reserve.get(), "a deferred control offer transfers during drain");
             check!(!(t0 & t1), "one source granted at a time");
             check!(!take | (q0 | q1), "a grant needs a pending request");
             check!(
@@ -117,6 +123,7 @@ impl
             );
 
             with!(self <= {
+                deferred: q0 & !t0,
                 take ? { st: U::<1>::from(PAY), gr: s1, rr: s1 },
                 end ? st: U::<1>::from(IDLE),
             });
@@ -133,6 +140,8 @@ pub struct IpArb632 {
     pub gr: Reg<Bit>,
     /// Source granted last (round robin).
     pub rr: Reg<Bit>,
+    /// The head saw an opening but has not transferred yet.
+    pub deferred: Reg<Bit>,
 }
 
 #[lower]
@@ -153,7 +162,10 @@ impl
             let is_pay = Bit::from(self.st.get() == PAY);
             let gr = self.gr.get();
             let rr = self.rr.get();
-            let q0 = Bit::from(r0.peek().is_some()) & !reserve.get();
+            // Keep exactly this offer eligible across the next drain, even
+            // if the previous payload still owned the port at reopening.
+            let deferred = self.deferred.get();
+            let q0 = Bit::from(r0.peek().is_some()) & (!reserve.get() | deferred);
             let q1 = Bit::from(r1.peek().is_some());
             let s1 = q1 & (!q0 | !rr);
             let take = is_idle & (q0 | q1) & req.ready();
@@ -206,7 +218,8 @@ impl
                 !(take & go),
                 "a grant and a payload byte never share a cycle"
             );
-            check!(!(t0 & reserve.get()), "no new control grant during a reservation");
+            check!(!(t0 & reserve.get()) | deferred, "only an earlier control offer can finish during a reservation");
+            cover!(t0 & reserve.get(), "a deferred control offer transfers during drain");
             check!(!(t0 & t1), "one source granted at a time");
             check!(!take | (q0 | q1), "a grant needs a pending request");
             check!(
@@ -232,6 +245,7 @@ impl
             );
 
             with!(self <= {
+                deferred: q0 & !t0,
                 take ? { st: U::<1>::from(PAY), gr: s1, rr: s1 },
                 end ? st: U::<1>::from(IDLE),
             });

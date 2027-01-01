@@ -1,0 +1,17 @@
+PASS writes server: 1417 -> 1417 FF bits, 1 paired memories, 398 output bits
+PASS writes plain: 2283 -> 2283 FF bits, 7 paired memories, 398 output bits
+PASS writes rtl: 4013 -> 4013 FF bits, 10 paired memories, 398 output bits
+PASS writes sfd: 4017 -> 4017 FF bits, 10 paired memories, 402 output bits
+PASS 38-bit channel server native
+PASS 38-bit channel plain full rtl rtl
+PASS cycles=83407 requests=192 words=2784 stalled=5376 t3wait=384
+PASS headers=192 independent_tags=96
+PASS rejected stale_word
+PASS rejected lost_ready
+SBY 12:34:08 [ntp_server] DONE (PASS, rc=0)
+PASS normal, RATE and silent from zero
+tests/ntp_routing32.rs 4 passed 0 failed 0 ignored
+tests/ntp_server_native32.rs 53 passed 0 failed 0 ignored
+tests/top_split32.rs 149 passed 0 failed 0 ignored
+PASS 8 clocks, 9 hold paths, exceptions, 12 DRC and 68 methodology warnings, 7 controls
+nets=66423 setup=1.030 hold=0.012 cdc_safe=3359

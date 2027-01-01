@@ -1,0 +1,9 @@
+profile,domain,drivers,loads,peak_loads,setup_ns,hold_ns
+net_auto,sys,17,1271,218,2.955,0.222
+net_auto,net,1,10701,10701,5.244,0.305
+net_auto,sync,20,4462,241,25.516,0.264
+net_auto,root,6,42,15,5.603,0.132
+tx-depth,sys,19,1271,193,2.629,0.158
+tx-depth,net,1,10684,10684,4.240,0.295
+tx-depth,sync,20,4462,241,21.597,0.247
+tx-depth,root,5,44,14,4.490,0.208

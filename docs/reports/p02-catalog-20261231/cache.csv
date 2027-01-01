@@ -1,0 +1,5 @@
+family,profile,hits,explicit_misses,promotions,evictions,ordinary_or_interleaved,rate
+4,plain,3,2,7,4,12,3
+4,signed,3,2,7,4,12,3
+6,plain,3,2,6,3,11,4
+6,signed,3,2,7,4,12,3

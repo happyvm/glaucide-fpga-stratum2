@@ -1,0 +1,3 @@
+variant,bank,bits_per_peer,ff,sites,sites_with_only_these_ff
+reference,jit,64,256,79,13
+jitter,jcode,35,140,67,17

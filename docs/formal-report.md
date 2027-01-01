@@ -1,5 +1,110 @@
 # Suivi des preuves formelles
 
+## R02 · Voisinage IPv6 au 1er janvier 2027
+
+Les [quatre inductions locales](reports/r02-20270101/voisinage/etat/README.md) à profondeur 3 couvrent 95 assertions sans hypothèse `assume` sur les modèles extraits, identiques entre les deux profils vérifiés. Les [résultats](reports/r02-20270101/voisinage/etat/results.txt) recensent 14 témoins, dont quatre guidés pour les annonces, et quatre contrôles négatifs détectés.
+
+- Les deux codages de métadonnées distinguent `ff02::1` du groupe sollicité. Au verdict ICMPv6, une annonce valide avec option de liaison doit venir de la cible encore en résolution et la désigner. En unicast, `S=1` donne `REACHABLE`. En unicast ou vers `ff02::1`, `S=0` donne `STALE`.
+- Le canal transporte les 178 bits jusqu’au cache. La première consultation réussie d’une entrée provisoire restitue la MAC et laisse au plus six ticks avant expiration, sans prolongation. Cette règle locale ne démontre ni confirmation de joignabilité ni NUD complet. Les preuves commencent aux interfaces des blocs et au verdict de validation de l’annonce.
+
+La [cadence de résolution](reports/r02-20270101/voisinage/README.md) relève d’un calcul de compteurs et de simulations distinctes. À 50 MHz continus, hors reset, la garde par famille et prochain saut dure de 1,17440512 à 1,34217728 s après admission. Le délai entre SFD sous blocage reste ouvert. Pour des amonts IPv6, l’arrêt après trois NS avec indication locale d’échec par paquet en attente reste absent.
+
+## S01 · Service TX jusqu’au FCS
+
+**Clos le 1er janvier 2027 sur le [profil numérique à 100 Mbit/s](reports/s01-ntp-20270101/README.md).** La [vérification SAT](reports/s01-ntp-20270101/results.txt) établit 172 prédicats à l’initialisation et au pas inductif sur chaque profil. Les [files IPv4 et IPv6](reports/s01-ntp-20270101/queues.py) ajoutent respectivement 36 et 40 assertions locales. Le guidage des témoins IPv6 est absent de l’induction. Les [producteurs ICMPv6](reports/s01-mux-20270101/README.md) et les [gardes LI](reports/s01-calendar-20270101/README.md) disposent de preuves séparées.
+
+La [composition des délais](reports/s01-ntp-20270101/budget.py) recoupe les treize budgets applicables, magasin plein compris. Elle suppose les horloges nominales continues, les contrats RX et l’absence de retrait. Elle combine les invariants des modules générés et un décompte analytique des transferts. Sa portée exclut une induction globale multihorloge. Les [reprises](reports/s01-resume-20270101/README.md) et les [accords différés aux frontières LI](reports/s01-calendar-20270101/mixed/README.md) sont contrôlés par simulation des deux tops.
+
+## S01 · Maintien de l’offre de contrôle
+
+Les [arbitres](reports/s01-turn-20270101/turn.svh) conservent une autorisation par offre présente à la réouverture. Le [routeur](reports/s01-turn-20270101/round.svh) accepte désormais les accords différés pendant le vidage. Ils sont exclus pendant la préparation. Les [résultats](reports/s01-turn-20270101/results.txt) incluent 45 assertions du routeur, 18 témoins courts et un témoin guidé au cycle 357. Les neuf altérations des trois arbitres sont rejetées. Les 94 assertions de conservation P02 passent sur le chemin commun aux profils compact et SFD.
+
+Le [rapport](reports/s01-turn-20270101/README.md) détaille la composition des propriétés et les hypothèses à dette nulle. Au plus une prise serveur peut dépasser un descripteur de contrôle maintenu. La [borne en temps](reports/s01-passage-20270101/README.md) tient compte des producteurs et du service aval. Les contrats plus anciens qui excluaient tout accord pendant le vidage ne s’appliquent plus à ces trois ports.
+
+## S01 · Occasions d’accord avant correction
+
+Le [rapport](reports/s01-access-20270101/README.md) combine la conservation P02, la [voie IPv4 vide](reports/s01-access-20270101/empty.svh) et le [suivi de la collecte UDP](reports/s01-access-20270101/poll.svh). Chaque profil passe l’induction IPv4, quatre témoins et la base et l’induction SAT sur 121 prédicats dont 12 nouveaux. La preuve commune du routeur et celles des arbitres UDP et IP ont été rejouées. Une sonde IPv4 déjà présentée lors d’une prise serveur passe au plus tard au front +353 sous les hypothèses du profil.
+
+Le [miroir des six automates](reports/s01-access-20270101/projection.py) retrouve des trajectoires périodiques sans accord pour ARP et ICMPv6. Les [59 paires de simulations](reports/s01-access-20270101/cases.csv) restent finies. Ce diagnostic a motivé le maintien de l’autorisation locale.
+
+## S01 · Progression du serveur et disponibilité RX
+
+Les [preuves de production](reports/s01-source-20270101/prove.py) et de [réception](reports/s01-source-20270101/receive.py) donnent 18 inductions, 165 assertions avec les invariants repris, 26 témoins et six contrôles négatifs. Deux vérifications SAT à 111 prédicats couvrent la disponibilité UDP du serveur et du client. Les contenus de données sont abstraits dans les preuves de progression. Le [rapport](reports/s01-source-20270101/README.md) précise les hypothèses, les coupures et les vérifications sur les deux tops.
+
+Le [bilan conditionnel](reports/s01-source-20270101/README.md#bilan-sur-plusieurs-fenêtres) compte les positions nécessaires à l’explication d’une inactivité du MAC. Il prend en compte les 220 ns de propagation RX et les cycles d’absorption du bourrage. Pour N fenêtres complètes refusées à la même réponse éligible, il donne `765 N ≤ 111 100`. La limite de 145 fenêtres relève d’une composition des lemmes et de l’arithmétique des délais. Elle ne couvre pas l’accès des autres classes ni le délai jusqu’au SFD.
+
+## S01 · Inactivité du MAC et disponibilité à l’arbitre Ethernet
+
+Les [cinq inductions](reports/s01-idle-20270101/prove.py) totalisent 130 assertions en incluant les invariants précédents. Les [neuf témoins et trois contrôles négatifs](reports/s01-idle-20270101/results.txt) passent sur les modules communs aux deux profils. Le canal à deux places et la traversée NET vers SYS relient la saturation de la file FCS à un refus récent du magasin. Le [moniteur TX](reports/s01-idle-20270101/busy.svh) vérifie la continuité d’occupation à partir du troisième front suivant la première lecture d’un train et la conservation des octets. Les [transitions Ethernet](reports/s01-idle-20270101/gaps.svh) et le [FCS](reports/s01-idle-20270101/fcs.svh) isolent les cycles sans émission malgré la disponibilité aval.
+
+Le [calcul de composition](reports/s01-idle-20270101/README.md#fenêtres-consécutives) affecte chaque front TX inoccupé à une position NET distincte, sauf les 4 096 premiers fronts de la première fenêtre. Sous les hypothèses du rapport, une attente infinie exige au moins 836 cycles NET de manque à l’arbitre par fenêtre en moyenne à long terme. Le [lot suivant](reports/s01-source-20270101/README.md) resserre ce bilan en distinguant les cycles réellement utiles à la démonstration.
+
+## S01 · Longueurs variables et réservations successives
+
+Les [cinq inductions](reports/s01-mixed-20270101/prove.py) totalisent 105 assertions en comptant les invariants repris des lots précédents, 26 témoins et trois contrôles négatifs. Le [paquetiseur RX](reports/s01-mixed-20270101/pack.svh) et ses deux canaux rendent la fin en trois fronts si la FIFO reste disponible. Les producteurs d’écho [IPv4](reports/s01-tail-20270101/echo.svh) et [IPv6](reports/s01-mixed-20270101/ipv6.svh) avancent dès que la donnée et la place sont disponibles. La [cadence MAC](reports/s01-mixed-20270101/mixed.svh) couvre 64 à 1 518 octets et les quatre fins de mot. La nouvelle borne composée de 276,460 µs pour 645 retours suppose un préfixe commis disponible.
+
+Le [routeur](reports/s01-mixed-20270101/rounds.svh) borne le coût des accords à 6 548 fronts TX par fenêtre sous le profil à quatre amonts IPv4. Le [bilan conditionnel](reports/s01-mixed-20270101/README.md#bilan-de-travail-sur-plusieurs-fenêtres) relie le nombre de fenêtres manquées à l’inactivité moyenne du MAC. Le [banc isolé](reports/s01-mixed-20270101/windows.py) programme les dates de fin pour tester des refus consécutifs. Leur faisabilité dans le top complet reste ouverte.
+
+## S01 · Fin RX et cadence des trames ARP
+
+Les [trois inductions](reports/s01-tail-20270101/prove.py) passent avec 59 assertions, dont les invariants de vidage réutilisés, six témoins et trois contrôles négatifs. Le [producteur IPv4](reports/s01-tail-20270101/echo.svh) conserve la fin et transfère chaque mot de corps dès que les deux côtés sont disponibles. La [réponse ICMPv6 locale](reports/s01-tail-20270101/quote.svh) fournit au plus 310 mots sans attendre de nouvelle donnée RX. Pour une suite de trames de 64 octets, la [preuve de cadence](reports/s01-tail-20270101/pace.svh) montre que le travail du MAC couvre les 20 fronts de confirmation. Le [plafond de 327,420 µs](reports/s01-tail-20270101/README.md) pour 778 retours résulte d'une composition locale. La présence continue des mots d'écho et le délai de prise NTP sont vérifiés en simulation sur le trafic mixte.
+
+## S01 · Disponibilité du magasin et de la sortie FCS
+
+Le [magasin TX](reports/s01-space-20270101/space.svh) et la [traversée NET vers SYS](reports/s01-space-20270101/bridge.svh) passent par induction à profondeur 2, avec 60 et 17 assertions, six témoins et deux contrôles négatifs. Ces comptes incluent les invariants repris de P02 et du lot 26. À pleine capacité, au moins 645 mots sont commis ou en cours de retour sous le contrat de longueur. La [borne de 316,900 µs](reports/s01-space-20270101/README.md) combine manuellement les preuves de publication, de vidage et de confirmation aux fréquences nominales. Le [rejeu des deux tops](reports/s01-space-20270101/cases.csv) vérifie séparément les lectures et retours. Le délai des producteurs en amont du FCS reste à borner.
+
+## S01 · Réouvertures avec les producteurs du top
+
+Le [rapport du top complet](reports/s01-top-20270101/README.md) distingue les 129 réouvertures reproduites en simulation avec pauses TX de la [récurrence conditionnelle prouvée au routeur](reports/s01-top-20270101/recurrence.svh). La [preuve du chemin NET](reports/s01-top-20270101/backlog.svh) ajoute neuf assertions aux 94 de P02. Sous refus continu après le premier front ouvert, au plus 31 fins FCS sont possibles avant la troisième ouverture sur le profil des amonts IPv4. En combinant le vidage du préfixe commis et les 20 places entre FCS et magasin, il reste au plus 51 entrées de suivi à cet instant sous horloges nominales. Le magasin peut toujours être plein en mots. Les [résultats](reports/s01-top-20270101/results.txt) ne constituent pas une preuve générale de progression.
+
+## S01 · Délai de prise et confirmations TX
+
+Les [preuves du 1er janvier](reports/s01-service-20270101/README.md) couvrent les réouvertures successives du routeur, avec 47 assertions et 17 témoins pour chacune des deux limites de concurrence. Les deux échéances conditionnelles sont atteintes sur le routeur isolé. Huit assertions supplémentaires sur le magasin et la reprise des 15 assertions du canal de confirmation établissent sa disponibilité avant la demande suivante aux fréquences nominales. Le [rejeu à mémoire pleine](reports/s01-service-20270101/phases.csv) complète ces preuves locales. Le [bilan des producteurs](reports/s01-source-20270101/README.md) complète ce lot.
+
+## Catalogue critique P02 du profil scindé
+
+Le [catalogue critique v1](reports/p02-catalog-20261231/README.md) relie les 854 déclarations Rust et les 50 cibles unitaires à la revue du profil retenu avec `floor39`. **P02 est clos sur ce profil. Les 26 obligations sont démontrées dans leur périmètre.** Le [rejeu ciblé](reports/p02-catalog-20261231/results.csv) inclut les limites arithmétiques, le passage d’ère, les sources éligibles, les sauts, le verrouillage et les alarmes. Les 17 assertions du client configuré et les 21 du serveur mixte passent. Les [quatre inductions de SRV05 et SRV06](reports/p02-cache-20261231/README.md) vérifient les deux voies du cache, les douze mots de réponse et les dates émises. Les 60 simulations couvrent les quatre combinaisons IPv4 et IPv6, en clair et signé. Les six erreurs injectées sont détectées. Les résultats unitaires à entrées libres restent à 48/50.
+
+## Du corps Ethernet au dernier quartet MII
+
+Les [preuves de composition du chemin TX](reports/p02-wire-20261231/README.md) vérifient les deux calculs CRC du Verilog généré, l’insertion du FCS, la lecture du cookie et les sorties MII. Les quatre bancs SBY totalisent 120 assertions et 21 témoins. Les 102 assertions du moniteur de fin passent aussi avec des horloges indépendantes pour les trames confirmées. La continuité jusqu’au dernier quartet suppose la poursuite des fronts TX sans reset. La coupure sur reset tardif et la reprise sont couvertes séparément.
+
+## De la publication TX aux entrées NTP
+
+Les [trois inductions sur le retour TX](reports/p02-retire-20261231/README.md) déchargent les hypothèses du banc de file. Les 45 assertions du magasin relient chaque départ à la trame publiée. Les 36 assertions de capture et de retrait vérifient le résultat au troisième front SYS suivant et les 140 bits de la confirmation en cas de succès. Les 15 assertions du retour NET vérifient le destinataire, la valeur et la reprise après reset commun. Les horloges peuvent s’arrêter indépendamment en service. Le [lot MII](reports/p02-wire-20261231/README.md) complète ces vérifications pour le SFD et le cookie.
+
+## De la sortie UDP au MAC
+
+Les [preuves et simulations du chemin IP et Ethernet](reports/p02-mac-20261231/README.md) ajoutent 87 assertions sur la FIFO, les arbitres et les émetteurs IP, puis 11 sur les 64 emplacements de confirmation sous contrat. Le rejeu multihorloge compare les octets et le FCS aux broches simulées, ainsi que les 140 bits de chaque confirmation. Une confirmation peut précéder la fin MII. La [roadmap P02](feature-roadmap.md#p02--preuves-formelles) distingue les garanties prouvées et les liaisons encore conditionnelles.
+
+## Des producteurs NTP à la sortie UDP
+
+La [preuve intégrée des longueurs](reports/p02-length-20261231/README.md) décharge l’hypothèse des collecteurs UDP sur le profil de `floor39`. Les émetteurs reçoivent exactement 12 ou 17 mots pleins par charge achevée et fournissent 14 ou 19 mots avec l’en-tête UDP. Les deux preuves locales de relecture des mémoires complètent l’induction sur les 109 propriétés du trajet commun. Le [lot suivant](reports/p02-mac-20261231/README.md) reprend les deux sorties UDP.
+
+## Rejeu associé au placement `floor39`
+
+La [campagne hors carte](reports/slices-20261231/tx-depth/density/qualification/README.md) retrouve 48 succès sur 50 cibles de `formal_gen`. Les deux témoins PDR ont été rejoués dans Yosys. Le routeur isolé admet une fin de trame sans crédit au pas 1, et le client isolé émet une demande de résolution avant l’échéance collective au pas 65. Les 38 assertions du routeur sous contrat passent. La vérification du chemin TX reste bornée à 13 pas. La [vérification intégrée P02](reports/p02-top-20261231/README.md) exclut les deux témoins sur les quatre profils scindés examinés. Les 94 assertions du chemin de contrôle TX et les 26 du client passent par induction. Le [critère P02](feature-roadmap.md#p02--preuves-formelles) est satisfait sur le profil numérique du catalogue v1. Le placement physique est évalué séparément sur les rapports Vivado.
+
+## Accumulation de la gigue du filtre
+
+Le [banc O02 du filtre](reports/slices-20261231/filter/README.md#équivalence-et-tests) compare les deux versions générées depuis Rust sur cinq profils. Les 16 valeurs du registre d’état sont vérifiées séparément sur chacun. Les 456 bits de sortie coïncident et la relation entre les accumulateurs se conserve à chaque front. Les 66 assertions du filtre et dix invariants auxiliaires passent par induction de profondeur trois. Les trois erreurs injectées sont observables aux interfaces. La variante reste dans le rapport en raison du coût global en slices.
+
+## Files de données et confirmations TX
+
+Le [banc O02 sur les files profondes](reports/slices-20261231/data-fifo/README.md#contrôles-fonctionnels) prouve par induction l’équivalence des émetteurs UDPv4 et UDPv6 avec lecture anticipée en BRAM, y compris les données hors émission. Les assertions de protocole passent sous les hypothèses initiales. Les quatre objectifs de couverture sont atteints et les quatre erreurs injectées sont détectées. Pour le suivi TX à deux horloges, la comparaison RTLIL sur trois profils ne relève que les trois attributs de mémoire. Les comparaisons cycle par cycle sur primitives après synthèse isolée complètent ces vérifications. Aucune preuve d’équivalence de la netlist routée complète n’est revendiquée.
+
+## Stockage des métadonnées IPv6
+
+Le [banc O02](reports/slices-20261231/memory/README.md#équivalence-et-régression) démontre par induction l’équivalence des quatre files de 352, 273, 300 et 284 bits en LUTRAM puis en BRAM avec le canal en registres. Les signaux de disponibilité, de validité et de données concordent à chaque cycle, reset et lecture à vide compris. Les 32 objectifs de couverture sont atteints et les quatre erreurs injectées sont rejetées. Les preuves de bout en bout des 33 files avec leurs codecs passent dans leurs domaines sur les profils clair, mixte et SFD. Les deux implémentations expérimentales sont écartées pour leur coût en slices.
+
+## Occupation de la file open6m
+
+Le [banc de profondeur O02](reports/slices-20261231/open6m/README.md) confirme que la file peut recevoir un deuxième descripteur pendant que sa tête attend. La propriété candidate « une entrée suffit » est donc rejetée. Le RTL à deux entrées est conservé. Cette vérification est distincte des deux échecs P02 ci-dessous.
+
+## Rejeu O02 du 31 décembre 2026
+
+Deux assertions du routeur et une du client échouent sur les modules isolés à entrées libres. Le [relevé O02](reports/slices-20261231/ports17/qualification/README.md) décrit les traces initiales. Le [rapport P02](reports/p02-top-20261231/README.md) traite leur réalisabilité dans le top. Pour `ntp_reply_route` et `ntp_client`, ce résultat remplace les verdicts historiques ci-dessous sur l’ensemble des assertions actuelles. Les deux modules sont communs aux variantes de stockage des ports UDP.
+
 ## Résultats du lot 26
 
 Le [lot 26](reports/store-20261231/README.md) ajoute des inductions sur la traversée NET vers SYS et le magasin TX de 1 024 mots, sur trois étages Ethernet et sur les 33 canaux de métadonnées. Les producteurs des 32 canaux ordinaires respectent leurs domaines sous les hypothèses du rapport. Les deux versions du préfixe IPv6 donnent les mêmes sorties valides et les mêmes transitions du récepteur. Les contrôles locaux incluent aussi la longueur des extensions NTP sur les profils clair et mixte. L’induction sur le MAC et ses files borne leur service résiduel à 88 fronts TX dans le profil Ethernet. Les 35 témoins sont atteints et les 61 variantes incorrectes sont détectées. La preuve globale de `tx_path` reste bornée à 13 pas.
@@ -170,7 +275,9 @@ le redémarrage à chaud au démarrage à froid sur les quatre amonts.
 
 ## Métadonnées IPv6 et NTP
 
-Le [banc Yosys](../tools/formal/arty_metadata.py) vérifie les 22 paires
+La [preuve complémentaire R02](reports/r02-20270101/voisinage/etat/README.md) couvre les trois bits de classification du préfixe et le sélecteur multiplexé du descripteur `i6m` pour les deux destinations multicast.
+
+Le [banc Yosys](../tools/formal/arty_metadata.py) vérifie les 32 paires
 d’encodage et de décodage extraites du Verilog généré. Il construit les
 mots admis dans l’ordre des champs d’origine, indépendamment des règles
 du générateur. Les adresses locales viennent du module de configuration.
@@ -178,6 +285,11 @@ Les adresses distantes, les ports variables, les horodatages et les
 données à citer dans les erreurs ICMPv6 restent libres. La preuve accepte
 toutes les longueurs sur 16 bits avant validation UDP et toutes les valeurs
 sur 11 bits pour le corps reçu après validation.
+
+Les canaux n4m, n6m, c4m, c6m et cm conservent les deux ports UDP
+sur 16 bits chacun. Le banc les fait varier indépendamment.
+Les [résultats sur 17 bits](reports/slices-20261231/ports17/README.md)
+sont archivés depuis le retrait de cette variante.
 
 Pour chaque canal, le mot décodé doit égaler le mot émis quand la sortie
 est valide et zéro quand elle est vide. En remplaçant le bit 185 de
@@ -306,6 +418,8 @@ sans conclure. Les propriétés arithmétiques et la borne de 545 cycles
 restent couvertes en simulation pour cette révision.
 
 ## Suivi par module
+
+Les lignes `ipv6_rx`, `icmpv6` et `nbr_cache` décrivent les preuves historiques sur ces versions des blocs. Pour les destinations multicast, le cas `S=0` et le délai du cache du profil scindé, voir [R02](#r02--voisinage-ipv6-au-1er-janvier-2027).
 
 Légende : **Auteur** = propriétés écrites par l'auteur du RTL (avant la décision « Partage des rôles », voir `docs/formal.md`) ; **Revu** = relues et complétées par l'orchestrateur à partir du catalogue/RFC ; ✅ prouvé (k-induction non bornée) ; 🔶 partiel (voir note).
 

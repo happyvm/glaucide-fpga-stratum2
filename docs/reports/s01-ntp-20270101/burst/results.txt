@@ -1,0 +1,7 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+635019d9f16d0c457f7c2e8efc5f359566dd4d3d571762b7f2932d223d959fa9  rtl/arty_top.v
+5e6dbed02f9358ab38085542acb14339318669336cfec0d3f9c5ea7e72adac91  synth/rtl/arty_top.v
+per profile, cases polls prior full both 12 48 22 23 6
+all max grant to pub / FCS / ack, pub to ack, word40 to ack (ns) 17540 440724 440560 423020 423160
+with prior max grant to pub / FCS / ack, pub to ack, word40 to ack (ns) 17540 440724 440560 423020 423160
+full with prior max grant to pub / FCS / ack, pub to ack, word40 to ack (ns) 17540 440724 440560 423020 423160

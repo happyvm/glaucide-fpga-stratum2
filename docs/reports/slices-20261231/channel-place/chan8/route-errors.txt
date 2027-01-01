@@ -1,0 +1,7 @@
+ERROR: [DRC RTSTAT-2] Partially routed nets: 1 net(s) are partially routed. The problem bus(es) and/or net(s) are u_top/core/client/u_net_bufg[213].
+ERROR: [DRC RTSTAT-5] Partial antennas: 1 net(s) have a partial antenna. The problem bus(es) and/or net(s) are u_top/core/client/u_net_bufg[213].
+ERROR: [Vivado 12-1345] Error(s) found during DRC. Bitgen not run.
+Before: ANTENNAS
+Connection u_top/core/smp_chan/head_reg[213]/D SLICE_X76Y108 SLICEM.C5FF
+Connection u_top/core/client/head_reg[213]_i_1/O[3] SLICE_X89Y104 SLICEL.CARRY4
+ERROR: [Route 35-19] Pin mapping failure, cannot reach driver pin: u_top/core/client/head_reg[213]_i_1/O[3] at site SLICE_X89Y104. Design will fail DRC and router will skip routing of net u_top/core/client/u_net_bufg[213].

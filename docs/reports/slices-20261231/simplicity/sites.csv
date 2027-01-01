@@ -1,0 +1,7 @@
+group,ff,sites,sites_with_only_these_ff
+selector_jitter,256,79,13
+selector_jitter_upper,120,27,4
+stats_jitter_upper,60,21,1
+filter_jsum,80,20,0
+filter_macc,80,20,0
+udp_hi,0,0,0

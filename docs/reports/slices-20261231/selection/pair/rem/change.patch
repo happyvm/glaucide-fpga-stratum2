@@ -1,0 +1,32 @@
+--- base.rs
++++ rem.rs
+@@ -457 +456,0 @@
+-    pub dr: Reg<U<34>>,
+@@ -458,0 +458,2 @@
++    /// Remainder shared by the divider (low 34 bits) and square root
++    /// (39 bits). Each operation initializes the register before use.
+@@ -907 +908,2 @@
+-            let dr = self.dr.get();
++            let sr = self.sr.get();
++            let dr = sr.slice::<0, 34>();
+@@ -913 +914,0 @@
+-            let sr = self.sr.get();
+@@ -923 +923,0 @@
+-            let dr_n = remainder.slice::<0, 34>();
+@@ -930 +929,0 @@
+-            let sr_n = remainder;
+@@ -1309 +1308 @@
+-                    dr: U::<34>::from(0x100_0000u64),
++                    sr: U::<39>::from(0x100_0000u64),
+@@ -1314 +1313 @@
+-                in_div ? { dr: dr_n, dq: dq_n, dx: dx << 1u32, dc: dc - 1 },
++                in_div ? { sr: remainder, dq: dq_n, dx: dx << 1u32, dc: dc - 1 },
+@@ -1326 +1325 @@
+-                    dr: (nabs >> 34u32).slice::<0, 34>(),
++                    sr: (nabs >> 34u32).zext::<39>(),
+@@ -1334 +1333 @@
+-                    dr: (jj >> 68u32).slice::<0, 34>(),
++                    sr: (jj >> 68u32).zext::<39>(),
+@@ -1346 +1345 @@
+-                s_sqrt ? { sr: sr_n, dq: root_n, dx: dx << 2u32, dc: dc - 1 },
++                s_sqrt ? { sr: remainder, dq: root_n, dx: dx << 2u32, dc: dc - 1 },

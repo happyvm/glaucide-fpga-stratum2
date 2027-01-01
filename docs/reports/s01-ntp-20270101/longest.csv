@@ -1,0 +1,6 @@
+case,index,mode,full,anchor_after_arm_ns,offer_grant_ns,grant_pub_ns,final_pub_ns,pub_ip_ns,ip_eth_ns,eth_net_ns,grant_net_ns,grant_commit_ns,grant_sfd_ns,grant_fcs_ns,final_fcs_ns
+lock-ntp4-mix-p1,777,ntp4,1,0,27040,360,140,20,40,8680,9100,16860,403026,410546,410326
+lock-ntp6-mix-p1,775,ntp6,1,0,23200,360,140,20,40,10280,10700,18460,401586,410706,410486
+ntp4-poll-770-96,864,poll4,1,407600,2840,340,140,20,40,10760,11160,18910,400433,407953,407753
+lock-signed4-mix-p1,777,signed4,1,0,25200,2860,140,20,40,7780,10700,18460,401586,410706,407986
+signed6-many-p1,771,signed6,1,0,11820,2860,140,20,40,9540,12460,20060,401266,411986,409266

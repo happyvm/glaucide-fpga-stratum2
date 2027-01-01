@@ -1,0 +1,7 @@
+pair	first	second	clock	analysis	data_ns	slack_ns
+misses/req	SLICE_X62Y103	SLICE_X62Y104	clkout1_25	min	0.261	0.188
+misses/req	SLICE_X62Y103	SLICE_X62Y104	clkout1_25	max	0.811	38.885
+samples/req	SLICE_X71Y122	SLICE_X71Y123	clkout1_25	min	0.302	0.220
+samples/req	SLICE_X71Y122	SLICE_X71Y123	clkout1_25	max	0.942	38.722
+status_cross/ack	SLICE_X36Y36	SLICE_X36Y37	clkout1_25	min	0.247	0.160
+status_cross/ack	SLICE_X36Y36	SLICE_X36Y37	clkout1_25	max	0.758	38.904

@@ -1,0 +1,151 @@
+2464|2|46-52|must|Hôte Ethernet, MTU annoncé hors plage|limité|rtl/src/ip_rx32.rs|Aucune annonce ne modifie le MTU nominal de 1500 octets. La réduction dynamique reste absente.
+2464|3|70-74|must|Réception Ethernet IPv6|établi|docs/reports/rfc-20261230/matrix.md|Le type 0x86DD est distingué des cinq types témoins.
+2464|4|121-132,152-155|should not|Construction de l’identifiant d’interface|limité|rtl/src/config.rs|Le profil dérive l’EUI-64 de la MAC configurée et inverse le bit universel. L’unicité sur le lien relève du déploiement.
+2464|4|157-158|must|Préfixe fourni par autoconfiguration|hors rôle|rtl/src/config.rs|Aucun préfixe appris. Le générateur statique de l’adresse globale prend 64 bits.
+2464|5|177-179|DESCRIPTION|Adresse locale au lien|établi|docs/reports/rfc-20261230/matrix.md|Préfixe fe80::/64 et identifiant dérivé vérifiés avec les deux valeurs du bit local.
+2464|6|208-218|DESCRIPTION|Source ou cible des options ND Ethernet|établi|rtl/src/icmpv6_32.rs|Types 1 et 2, longueur unité et adresse matérielle de 48 bits.
+2464|7|233-236|DESCRIPTION|NS et réponse à la détection de doublon|établi|rtl/src/icmpv6_32.rs|La destination Ethernet reprend les 32 bits inférieurs du groupe après 33:33.
+4291|2.1|151-152|required|Interface unique|établi|rtl/src/config.rs|L’adresse locale au lien est dérivée de la MAC même sans adresse globale.
+4291|2.4|319-320|must|Classification IPv6|limité|rtl/src/ip_rx32.rs|La classe multicast est reconnue par ff. Les exclusions du service unicast ne constituent pas une classification exhaustive.
+4291|2.5.1|378-381,399-401|required|Identifiant par sous-réseau|limité|rtl/src/config.rs|Longueur 64 bits, unicité des adresses statiques à garantir sur le site.
+4291|2.5.2|461-469|must not|Service UDP, adresse non spécifiée|établi|rtl/src/ip_rx32.rs|Ni destination de service ni source admise pour une réponse UDP. La source nulle en NS suit la règle DAD.
+4291|2.5.3|474-486|must not|Service UDP, bouclage|établi|docs/reports/rfc-20261230/matrix.md|La destination ::1 reçue sur le lien est écartée. La source ::1 ne déclenche pas de réponse UDP.
+4291|2.5.2–2.5.3|467-469,481-486|must not|Echo, adresse de retour|établi|rtl/tests/icmpv6.rs|Le chemin Echo ignore les sources :: et ::1 avant émission, y compris si la destination est unicast. Une NS de détection de doublon peut encore venir de ::.
+4291|2.5.5.2|548-553|DESCRIPTION|Adresse IPv4 représentée en IPv6|limité|docs/reports/rfc-20261230/matrix.md|Le service ne la reconnaît pas comme destination locale. La définition du format ne prescrit pas ce choix.
+4291|2.5.6|576-591|DESCRIPTION|Portée locale|établi|rtl/src/config.rs|Préfixe de lien et bits intermédiaires nuls, aucune fonction de routage.
+4291|2.5.7|608-610|must|Ancienne portée site|établi|rtl/src/ntp_client32.rs|Aucun traitement de site particulier, seules les destinations de lien ont une sélection dédiée.
+4291|2.6|635-637|must|Configuration anycast|hors rôle|rtl/src/config.rs|Aucune adresse anycast locale.
+4291|2.7|718,815-816|must not|Origine IPv6 et groupes émis|établi|docs/reports/rfc-20261230/matrix.md|Les 256 octets de drapeaux et portée multicast échouent comme source UDP. Les groupes ND produits ont les drapeaux à zéro.
+4291|2.7|821-826|must not|Portées réservées|établi|rtl/src/ip_rx32.rs|Le groupe sollicité et ff02::1 reçus par le filtre ND sont de portée lien. Aucun groupe de portée zéro ou quinze émis.
+4291|2.7.1|910-913|required|Groupe sollicité par adresse|limité|rtl/src/config.rs|Le contrôle des 24 bits communs permet un groupe unique. L’adhésion dynamique sur le lien reste hors preuve.
+4291|2.8|917-935|required|Adresses à reconnaître par un hôte complet|limité|rtl/src/ip_rx32.rs|Le filtre ICMP admet les unicast configurées, le groupe sollicité et ff02::1 lié à sa MAC. Pas de service de bouclage ni de gestion de tous les groupes d’un hôte généraliste.
+4443|2|130-132|MUST|Nœud IPv6 complet|écart|rtl/src/icmpv6_32.rs|Le profil se limite à Echo, voisinage et erreurs nécessaires au service. Aucune revendication globale ICMPv6.
+4443|2.2|241-245|MUST|Réponse à une unicast locale|établi|docs/reports/rfc-20261230/matrix.md|La source de la réponse reprend la destination sollicitée pour Echo et l’erreur de port fermé.
+4443|2.2|247-261|MUST|Annonce en réponse au groupe sollicité|établi|rtl/src/icmpv6_32.rs|La cible locale sert de source unicast, y compris pour la défense d’adresse.
+4443|2.3|264-270|DESCRIPTION|Echo et voisinage|établi|rtl/src/icmpv6_32.rs|Pseudo-en-tête avec protocole 58 et somme du message. La validation se termine au dernier mot.
+4443|2.4|287-290|MUST|Erreur de type inconnu identifiable|établi|rtl/src/ntp_icmp.rs|Tout type inférieur à 128 suit la remise vers UDP si la citation unicast permet d’identifier le service.
+4443|2.4|292-293|MUST|Information inconnue|établi|rtl/src/icmpv6_32.rs|Les types informatifs non reconnus sont drainés sans réponse.
+4443|2.4|295-298|MUST|Émission d’une erreur de port fermé|établi|docs/reports/rfc-20261230/matrix.md|La citation s’arrête à 1232 octets afin de respecter 1280 octets, en conservant le fragment atomique éventuel.
+4443|2.4|300-315|DESCRIPTION|Identification du processus destinataire|établi|rtl/src/ntp_icmp.rs|En-tête IPv6 direct et ports UDP de la citation requis. Le masque complet conserve le dernier mot partiel. Les citations non identifiables restent sans notification NTP.
+4443|2.4|317-349|MUST NOT|Interdictions de réponse par erreur|établi|rtl/src/ip_rx32.rs|Seul UDP unicast admis peut déclencher une erreur. Les erreurs, Redirect, diffusions, groupes et sources non spécifiées sont exclus. Aucun anycast configuré.
+4443|2.4|351-355|MUST|Débit des erreurs et réarmement|établi|docs/reports/r02-20270101/icmp/results.txt|Le contrôle limit couvre le rechargement et la décroissance de la temporisation logique après transfert final. Aucune garantie d’intervalle entre SFD.
+4443|2.4|360-375|SHOULD|Réglage de la limitation|écart|rtl/src/icmp6_unreachable32.rs|Temporisation fixe commune à une interface pour borner les ressources. Aucun réglage en service ni rafale de diagnostic.
+4443|3.1|435-436|must|Construction de l’erreur de destination|établi|rtl/src/icmp6_unreachable32.rs|Champ inutilisé à zéro.
+4443|3.1|439-443|MUST NOT|Perte par congestion|établi|rtl/src/icmp6_unreachable32.rs|Le déclenchement exige un port fermé valide. La saturation seule ne génère pas d’erreur.
+4443|3.1|481-484|SHOULD|UDP sans écouteur|établi|docs/reports/rfc-20261230/matrix.md|Type 1 code 4 sur port fermé valide avec port source non nul, sous réserve de la limitation.
+4443|3.1|497-499|SHOULD|Gestion de l’interface|écart|rtl/src/icmp6_unreachable32.rs|Émission fixe sur le profil qualifié. Aucun interrupteur d’exploitation indépendant.
+4443|3.1|513-515|MUST|Destination inaccessible reçue|établi|rtl/src/ntp_icmp.rs|Une erreur valide et attribuable est signalée à NTP sans modifier une association à partir des seuls ports.
+4443|3.2|548-550|MUST|Émission Packet Too Big|hors rôle|rtl/src/config.rs|Interface terminale sans transit.
+4443|3.2|569-571|MUST|Réception Packet Too Big|établi|rtl/src/ntp_icmp.rs|Remise au processus identifiable avec information MTU. Aucun apprentissage de MTU déduit de cette preuve.
+4443|3.3|606-609|MUST|Durée de vie épuisée en transit|hors rôle|rtl/src/config.rs|Aucun paquet relayé.
+4443|3.3|625-627|MUST|Réception Time Exceeded|établi|rtl/src/ntp_icmp.rs|La notification de type 3 est conservée pour les citations UDP attribuables.
+4443|3.4|666-670|MUST|En-tête IPv6 inexploitable|limité|rtl/src/ip_rx32.rs|La chaîne non reconnue ne livre rien à NTP. Le traitement complet des extensions relève de R06.
+4443|3.4|668-670|SHOULD|Erreur Parameter Problem à produire|écart|rtl/src/icmp6_unreachable32.rs|Le profil répond au port fermé uniquement. Les erreurs de champ sont silencieuses pour l’émetteur.
+4443|3.4|689-691|MUST|Réception Parameter Problem|établi|rtl/src/ntp_icmp.rs|Le type 4 et son pointeur sont transmis au processus identifiable.
+4443|4.1–4.2|744-745,800-801|MUST|Répondeur Echo|établi|docs/reports/rfc-20261230/matrix.md|Réponse unicast vérifiée en présence du service NTP.
+4443|4.1–4.2|746-748,802-804|SHOULD|Initiateur Echo|écart|rtl/src/icmpv6_32.rs|Aucune interface de diagnostic pour initier des requêtes. Le service reste répondeur.
+4443|4.2|806-808,815-817|MUST|Echo unicast, source et restitution|établi|docs/reports/rfc-20261230/matrix.md|Les huit tailles testées conservent les données et l’adresse locale visée.
+4443|4.2|810-813|SHOULD|Echo multicast ou anycast|écart|rtl/src/icmpv6_32.rs|Réponse limitée à l’unicast pour conserver le périmètre du service. Pas de diagnostic de groupe.
+4443|4.2|820-822|MUST|Réception de réponses Echo|hors rôle|rtl/src/icmpv6_32.rs|Aucun processus local à l’origine d’une requête Echo.
+4861|2.3|498-500|MUST|Interface Ethernet|établi|rtl/src/config.rs|Adresse locale au lien fournie par configuration.
+4861|4.1–4.2|1023-1034,1107-1108,1184-1185|MUST|Format RS et RA|hors rôle|rtl/src/icmpv6_32.rs|Aucune génération de sollicitations ou annonces de routeur. Réception statique détaillée au §6.
+4861|4.3|1241-1246|MUST|NS unicast ou multicast|établi|rtl/src/icmpv6_32.rs|Réservé émis à zéro, ignoré en réception. Une cible multicast ne peut pas produire de réponse.
+4861|4.3|1251-1256|MUST|NS de résolution multicast|établi|rtl/src/icmpv6_32.rs|L’adresse de liaison source accompagne la source locale. Aucune NS émise en source non spécifiée.
+4861|4.4|1328-1329,1351-1361|MUST|NA émises|établi|rtl/src/icmpv6_32.rs|Cible locale unicast et bits réservés nuls. Le bit sollicité reste nul vers tous les nœuds.
+4861|4.4|1338-1342,1367-1374|MUST|NA en réponse à une NS|établi|rtl/src/icmpv6_32.rs|Adresse de liaison cible toujours fournie et remplacement autorisé pour la cible locale.
+4861|4.6|1549-1551|MUST|NS et NA, longueur d’option|établi|rtl/src/icmpv6_32.rs|Longueur nulle ou option incomplète invalide le message à la fin de la trame.
+4861|4.6.1|1599-1600|MUST|Option de liaison hors contexte|établi|rtl/src/icmpv6_32.rs|Seule la source pour NS et la cible pour NA sont interprétées.
+4861|4.6.2–4.6.4|1651-1654,1701-1702,1754-1755,1786-1787|MUST|Autres options ND|limité|rtl/src/icmpv6_32.rs|Les options de préfixe, redirection et MTU ne changent pas les états NS ou NA. Aucun apprentissage depuis RA.
+4861|5.2|1967-1992|DESCRIPTION|Hôte, prochain saut|limité|rtl/src/ntp_client32.rs|Adresse locale au lien ou même /64 en direct, passerelle statique sinon. Aucun calcul de route général.
+4861|6.1.2|2174-2203|MUST|Annonce de routeur invalide|limité|rtl/src/icmpv6_32.rs|Le rejet global des RA couvre le rejet des invalides sans démontrer le traitement des valides.
+4861|6.2|2263-2265,2674-2679|MUST|Routeur annonçant des préfixes|hors rôle|rtl/src/config.rs|Aucune fonction de routeur.
+4861|6.3.4|2925-2938,2979-3017,3032-3034|DESCRIPTION|Apprentissage des paramètres et routeurs|écart|rtl/src/ntp_client32.rs|Routes et temporisations statiques. Les RA ne mettent à jour ni voisin routeur, ni préfixe, ni MTU.
+4861|6.3.5–6.3.6|3107-3109,3129-3131,3144-3146|MUST|Expiration et choix de routeur appris|hors rôle|rtl/src/ntp_client32.rs|Aucune liste dynamique et un seul prochain saut configuré.
+4861|6.3.7|3161-3164,3184-3190,3223-3228|SHOULD|Recherche d’un routeur|écart|rtl/src/icmpv6_32.rs|Pas de RS. Une passerelle doit être configurée pour sortir du lien.
+4861|7.1.1|3274-3294|MUST|Validation NS|établi|rtl/src/icmpv6_32.rs|Contrôles de la limite de sauts à 255, de la somme, du code, de la longueur et de la cible. La source nulle impose le groupe sollicité sans adresse de liaison source.
+4861|7.1.2|3321-3339|MUST|Validation NA|établi|rtl/tests/support/ntp_rfc_wire.rs|Rejet des annonces invalides et de toute annonce sollicitée à destination multicast dans le chemin de résolution des amonts.
+4861|7.1.1–7.1.2|3296-3298,3312-3313,3341-3347|MUST|Réservés et options étrangères|établi|rtl/src/icmpv6_32.rs|Les réservés restent sans effet. Une option étrangère complète est franchie selon sa longueur.
+4861|7.2.1|3383-3397|MUST|Initialisation des groupes|limité|docs/reports/r02-20270101/voisinage/etat/README.md|Le groupe sollicité et ff02::1 sont conservés par le filtre Ethernet et IP pour ICMP. L’adhésion dynamique sur le lien n’est pas établie.
+4861|7.2.2|3411-3414|SHOULD|Source de la NS|limité|rtl/src/icmpv6_32.rs|Le choix dépend de la portée de la cible. Une passerelle locale au lien peut donc utiliser une autre source que la sonde globale.
+4861|7.2.2|3428-3431|MUST|Résolution Ethernet|établi|rtl/src/icmpv6_32.rs|Adresse de liaison source présente dans chaque NS multicast.
+4861|7.2.2|3440-3446|MUST|Sondes en attente|limité|rtl/src/ntp_client32.rs|La demande de sondage reste représentée par son association. Aucun stockage générique de datagrammes par voisin.
+4861|7.2.2|3448-3453,4377|MUST|Réémission par voisin|limité|docs/reports/r02-20270101/voisinage/README.md|La garde partagée impose au moins 1,174 s à l’admission NET. Deux émissions vérifiées au MII par famille sous temps accéléré. L’espacement réel au SFD sous arrêt aval reste hors preuve.
+4861|7.2.2|3454-3457,4360|MUST|Résolution épuisée|écart|docs/reports/r02-20270101/voisinage/README.md|Les huit consultations par fenêtre ne comptent pas trois NS physiques. Pas de code 3 local par demande. Au démarrage, un échec ne produit pas de PollMiss.
+4861|7.2.3|3461-3478|MUST|NS de cible étrangère|établi|rtl/src/icmpv6_32.rs|Aucune réponse sans cible locale unicast. Aucun rôle proxy ou adresse provisoire.
+4861|7.2.3|3487-3496|SHOULD|Apprentissage par NS|écart|rtl/tests/nd_client.rs|L’apprentissage pendant résolution est limité aux NA. Une NS reçue ne préremplit pas le cache. Une résolution supplémentaire peut être nécessaire.
+4861|7.2.3|3503-3509|MUST NOT|NS de source non spécifiée|établi|rtl/tests/nd_client.rs|Aucune NS ne crée ni ne modifie une entrée du cache.
+4861|7.2.4|3521-3523,3537-3539|MUST|NA du détenteur|établi|rtl/src/icmpv6_32.rs|Adresse cible incluse, drapeau routeur nul et remplacement autorisé.
+4861|7.2.4|3545-3549|MUST|Réponse au DAD d’un tiers|établi|rtl/tests/nd_client.rs|NA vers tous les nœuds sans bit sollicité pour la source nulle. Réponse sollicitée vers le demandeur sinon.
+4861|7.2.5|3566-3567,3576-3580|SHOULD|NA sans demande ou sans cible de liaison|établi|rtl/src/icmpv6_32.rs|Le profil exige aussi une source égale à la cible attendue. Une annonce émise avec une autre adresse du voisin ne suffit pas.
+4861|7.2.5|3591-3600|DESCRIPTION|NA non sollicitée pendant résolution|établi|docs/reports/r02-20270101/voisinage/etat/README.md|En état INCOMPLETE, la bonne cible et une option TLLA valide admettent S=0 en STALE. S=1 exige une destination unicast. Le bit R est mémorisé et le premier accès peut servir la sonde en attente.
+4861|7.2.5|3615-3630,3654-3659|MUST|Actualisation d’une entrée existante|écart|rtl/src/icmpv6_32.rs|Aucun apprentissage hors résolution en cours. Les règles générales de mise à jour par Override et IsRouter sur une entrée déjà complète restent absentes.
+4861|7.2.6–7.2.8|3679-3687,3744-3748,3772-3778|MUST|Annonces spontanées, anycast et proxy|hors rôle|rtl/src/icmpv6_32.rs|Aucun de ces modes d’émission.
+4861|7.3.1|3872-3875|MUST NOT|Confirmation de joignabilité|établi|rtl/tests/nd_client.rs|Aucune annonce spontanée ne vaut confirmation.
+4861|7.3.3|3962-3964,4007-4014,4041-4047|MUST|Détection de voisin inaccessible|écart|docs/reports/r02-20270101/voisinage/etat/README.md|Le premier accès à une entrée STALE réduit sa durée de vie à six ticks au plus. Les sondes NUD autonomes et le changement de routeur restent absents.
+4861|8.1|4097-4128,4136-4139|MUST|Redirect invalide|limité|rtl/src/icmpv6_32.rs|Tout Redirect est ignoré sans distinguer sa validité.
+4861|8.3|4209-4229|SHOULD|Redirect valide|écart|rtl/src/ntp_client32.rs|Le prochain saut statique ne change pas après une redirection. Le trajet peut rester sous-optimal.
+4861|8.3|4242|MUST NOT|Hôte terminal|établi|rtl/src/icmpv6_32.rs|Aucun Redirect généré.
+4861|9|4252-4264,4299-4301,4333-4334|MUST|Extensibilité des options|limité|rtl/src/icmpv6_32.rs|Les options étrangères sont sautées. Les doubles options d’adresse recherchées entraînent un rejet local. Pas de prise en charge universelle des types ND.
+4861|9|4329-4331|MUST NOT|Taille des NS et NA produites|établi|rtl/src/icmpv6_32.rs|Les messages de 32 octets restent sous le MTU.
+4861|11.2|4513-4515|MUST|ND avec AH ou ESP|hors rôle|docs/reports/r02-20261231/README.md|IPsec exclu du profil v1.
+4862|5.1|552-554,567-576|MUST|Interface multicast, DupAddrDetectTransmits|écart|rtl/src/config.rs|Aucun réglage dédié par interface. L’absence de sondage local ne démontre pas une désactivation administrée.
+4862|5.3|597-610|DESCRIPTION|Création de l’adresse de lien|établi|rtl/src/config.rs|Préfixe de lien et EUI-64 modifié de la MAC.
+4862|5.4|653-659,665-667,679-680|MUST|Unicast avant affectation|écart|rtl/src/config.rs|Aucune procédure DAD locale démontrée. La configuration manuelle seule ne dispense pas de DAD. Assurer l’unicité sur le site.
+4862|5.4|661-663|MUST NOT|Adresses anycast|hors rôle|rtl/src/config.rs|Aucune adresse anycast.
+4862|5.4.1|744-748|MUST|NS et NA invalides|limité|rtl/src/icmpv6_32.rs|Le filtre ND est actif pour une adresse attribuée. Le cas d’une adresse provisoire reste absent.
+4862|5.4.2|752-757,767-778,809-811|MUST|Phase DAD locale|hors rôle|rtl/src/config.rs|Aucune phase provisoire. Ni adhésion préalable ni temporisation de sondage revendiquée.
+4862|5.4.3|825-835|MUST NOT|Réponse pour une adresse provisoire|limité|docs/reports/rfc-20261230/matrix.md|R01 observe la défense d’une adresse déjà attribuée. Aucune conclusion sur une adresse provisoire.
+4862|5.4.4–5.4.5|872-880,906-913|MUST NOT|Conflit pendant DAD local|hors rôle|rtl/src/config.rs|Aucune procédure locale de détection. Pas de garantie de retrait automatique si deux équipements partagent une adresse.
+4862|5.5|942-947|MUST|Création automatique d’adresses globales|écart|rtl/src/config.rs|Adresse globale statique facultative. Pas de traitement SLAAC activé par défaut ni de renumérotation dynamique.
+4862|5.5.3|980-995,1015-1018|MUST|Préfixe de routeur appris|hors rôle|rtl/src/config.rs|Aucune création d’adresse à partir des annonces. Les règles de longueur et de durée des préfixes ne sont pas exercées.
+4862|5.5.4|1110-1113,1134-1136,1143-1145,1155-1157|MUST|Dépréciation et expiration|hors rôle|rtl/src/config.rs|Les adresses statiques n’ont pas de durée de validité annoncée.
+6437|1|177-180|SHOULD|Source capable de marquer les flux|écart|rtl/src/ipv6_tx32.rs|Marquage actif absent. Pas de répartition par étiquette émise.
+6437|2|202-219|DESCRIPTION|Réception IPv6|établi|docs/reports/rfc-20261230/matrix.md|Le service accepte des étiquettes distinctes de la classe de trafic.
+6437|2|233-235,245-250|MUST|Transit ou répartition de charge|hors rôle|rtl/src/config.rs|Aucun transfert d’un paquet reçu vers un autre lien.
+6437|3|271-275,288-295|SHOULD|Attribution et distribution des étiquettes|écart|rtl/src/ipv6_tx32.rs|Le chemin unicast ne distingue pas les flux par étiquette afin de conserver un en-tête fixe.
+6437|3|318-319|MUST|Source sans attribution de flux|établi|rtl/src/ipv6_tx32.rs|Les vingt bits de l’étiquette émise sont nuls.
+6437|3|322-324,362-363|MUST|Réécriture en transit|hors rôle|rtl/src/config.rs|Aucune fonction de transfert.
+6437|4|373-377|MUST|Établissement d’état par flux|hors rôle|rtl/src/config.rs|Aucune signalisation de flux.
+6724|2|253-260|DESCRIPTION|Répondant unicast|établi|docs/reports/rfc-20261230/matrix.md|L’adresse locale sollicitée est réutilisée comme source de la réponse.
+6724|2.1|322-331|SHOULD|Sélection configurable|écart|rtl/src/ntp_client32.rs|Profil spécialisé à interface unique sans table de politiques configurable. Aucune préférence générale entre préfixes.
+6724|2.1|358-363|MUST NOT|Ajout automatique de préfixes|hors rôle|rtl/src/config.rs|Aucune acquisition dynamique de lignes.
+6724|3.2–3.4|439-441,461-462,469-472,477-484|MUST|Classement de familles mixtes|hors rôle|rtl/src/config.rs|Les destinations d’amont sont explicites, sans comparaison de résultats DNS ni bouclage.
+6724|4|520-522,539-551|MUST NOT|Sources candidates pour NTP|établi|rtl/src/ntp_client32.rs|Une seule interface, source locale au lien ou globale configurée active. La configuration doit fournir des adresses unicast valides.
+6724|4|554-555,570-575|MUST|Traduction ou choix applicatif de source|hors rôle|rtl/src/config.rs|Aucun traducteur ni interface de sélection explicite par application.
+6724|5|600-608,630-635|MUST|Choix de source amont|limité|docs/reports/rfc-20261230/matrix.md|Les cas de portée lien et globale couvrent la règle 2 avec deux adresses statiques. Aucun classement général à huit règles revendiqué.
+6724|5|653-657,695-710|MUST|Mobilité et sources temporaires|hors rôle|rtl/src/config.rs|Aucune adresse temporaire ou mobile à départager.
+6724|6|744-745,756-758|MUST|Ordonnancement de destinations possibles|hors rôle|rtl/src/config.rs|Chaque association possède une adresse unique. Aucune liste de destinations d’un même nom à classer.
+6946|4|261-268|MUST|Fragment atomique UDPv6 direct|établi|docs/reports/network-20261230/ip/README.md|Décalage nul et bit M nul. N01 établit l’indépendance avant et après d’autres fragments du même identifiant et la reprise.
+6946|4|261-268|MUST|Atomique avec autres chaînes|P2|docs/reports/r02-20261231/README.md|Le chemin spécial couvre UDP direct. Les autres chaînes restent une limite de R06.
+6946|4|292-296|MUST NOT|Maintien de fragments ordinaires en attente|P2|docs/reports/r02-20261231/README.md|Aucun contexte de réassemblage à conserver. La garantie inverse sera à établir en R04.
+8200|1|221-223|required|Terminal IPv6|limité|rtl/src/icmpv6_32.rs|Sous-ensemble ICMPv6 détaillé dans les lignes 4443.
+8200|3|320-331,344-347|DESCRIPTION|En-tête IPv6 reçu|établi|rtl/src/ip_rx32.rs|Version 6, longueur de charge et protocole déterminent la livraison. Huit octets retirés pour UDP atomique.
+8200|3|353-355|should not|Destinataire final|établi|docs/reports/rfc-20261230/matrix.md|Une limite de sauts nulle ne suffit pas à rejeter UDPv6 local. ND impose sa propre valeur.
+8200|4|434-439,460-463|must|Parcours sans réordonnancement|P2|docs/reports/network-20261230/ip/README.md|Le filtre ne saute aucun en-tête inconnu. Traitement complet des chaînes et placement Hop-by-Hop reportés en R06.
+8200|4|466-474|should|Protocole suivant inconnu ou mal placé|P2|docs/reports/network-20261230/ip/README.md|Le filtre bloque la livraison. Aucune émission de Parameter Problem code 1. R06 pour les chaînes.
+8200|4.1|514-539|should|Ordre des extensions émises|hors rôle|rtl/src/ipv6_tx32.rs|Aucune extension IPv6 construite sur le chemin sortant.
+8200|4.1|549-554|must|Ordre et répétition à la réception|P2|docs/reports/r02-20261231/README.md|IP6-2 en R06. Les chaînes non couvertes sont refusées même si valides.
+8200|4.2|586-613|must|Options reconnues et actions des types inconnus|P2|docs/reports/r02-20261231/README.md|R06 pour le parcours séquentiel, les actions de rejet et les notifications.
+8200|4.2|624-625|must|Authentification IP|hors rôle|docs/reports/r02-20261231/README.md|AH et ESP exclus de la v1 indépendamment du report R06.
+8200|4.2|654-655|must|Pad1 et PadN IPv6|P2|docs/reports/network-20261230/ip/README.md|Les options de bourrage ne rendent pas la chaîne acceptable avant R06.
+8200|4.4|792-803|must|Type de routage inconnu|P2|docs/reports/r02-20261231/README.md|Aucune distinction selon Segments Left et aucune notification associée avant R06.
+8200|4.5|865-867,934-936,1019-1021,1050-1051|must|Fragmentation à la source|hors rôle|rtl/src/ipv6_tx32.rs|Aucun fragment créé. La taille est plafonnée avant émission.
+8200|4.5|1133-1140|should|Datagramme atomique UDPv6 direct|établi|docs/reports/network-20261230/ip/README.md|Décapsulation et traitement indépendant, y compris les identifiants extrêmes et les champs réservés non nuls.
+8200|4.5|1146-1152|must|Expiration du réassemblage|P2|docs/reports/r02-20261231/README.md|R04 pour la destruction après 60 secondes et l’erreur Time Exceeded si le premier fragment est disponible.
+8200|4.5|1154-1166|must|Longueur de fragment incorrecte ou excessive|P2|docs/reports/r02-20261231/README.md|Le rejet général des fragments ne prouve pas les diagnostics spécifiques prévus en R04.
+8200|4.5|1168-1172|should|Premier fragment sans en-tête complet|P2|docs/reports/r02-20261231/README.md|Aucune erreur Parameter Problem code 3 avant R04.
+8200|4.5|1183-1187|must|Fragments en chevauchement|P2|docs/reports/r02-20261231/README.md|R04 pour l’abandon silencieux de tout le contexte.
+8200|4.7|1305-1312|must|Aucun protocole suivant|établi|docs/reports/rfc-20261230/matrix.md|La valeur 59 termine le traitement. Les octets restants n’atteignent pas UDP.
+8200|5|1381-1387|must|Lien Ethernet|établi|rtl/src/ipv6_tx32.rs|Le plafond émis de 1460 octets de charge donne 1500 octets avec l’en-tête.
+8200|5|1390-1391|must|Réception au MTU du lien|limité|docs/reports/network-20261230/ip/README.md|Les exemples à 1500 octets couvrent UDPv6 et sa citation. Ils ne démontrent pas le traitement universel de tout protocole.
+8200|5|1393-1398|recommended|Découverte du MTU de chemin|limité|rtl/src/ntp_icmp.rs|Les sondes et réponses NTP tiennent sous 1280 octets. La remontée Packet Too Big ne prouve pas une adaptation de taille pour Echo.
+8200|5|1414-1416|must|Réception après réassemblage jusqu’à 1500 octets|P2|docs/reports/r02-20261231/README.md|IP6-1 en R04. Les fragments non atomiques ne livrent aucune requête NTP.
+8200|6|1425-1430|DESCRIPTION|Étiquette de flux|établi|rtl/src/ipv6_tx32.rs|Valeur nulle conforme au cas sans attribution de la RFC 6437.
+8200|7|1434-1441|DESCRIPTION|Classe de trafic|établi|docs/reports/rfc-20261230/matrix.md|Traitement distinct de l’étiquette de flux. Les règles DS et ECN relèvent des RFC 2474 et 3168.
+8200|8.1|1467-1471,1500-1526|must|Somme transport|établi|docs/reports/rfc-20261230/matrix.md|Adresses IPv6, longueur de couche supérieure et numéro de protocole sont inclus. Une somme modifiée échoue malgré une signature valide.
+8200|8.1|1533-1536|must|Émission UDPv6|établi|docs/reports/rfc-20261230/matrix.md|Calcul obligatoire et représentation du résultat nul par 0xffff.
+8200|8.1|1536-1537|must|Réception UDPv6|établi|rtl/src/udp_rx32.rs|Une somme absente interdit la livraison. Aucune exemption de tunnel.
+8200|8.1|1537|should|Journalisation d’une somme absente|écart|rtl/src/udp_rx32.rs|Rejet vérifié sur port ouvert et fermé. Aucune journalisation de l’événement distincte des erreurs d’en-tête. Le diagnostic reste incomplet.
+8200|8.3|1577-1581|must|Budget de taille|établi|rtl/src/ipv6_tx32.rs|Le plafond soustrait les quarante octets de l’en-tête IPv6.
+8200|8.4|1592-1598|must not|Réponse sans reprise automatique du routage reçu|établi|rtl/src/ipv6_tx32.rs|L’émetteur ne fabrique pas d’en-tête Routing.
+4861|7.2.5|3593-3598|DESCRIPTION|État et rôle du voisin, émission en attente|établi|docs/reports/r02-20270101/voisinage/README.md|La sonde atteint la MAC annoncée dès la consultation suivante. Le routage reste statique et ne dépend pas du bit R.

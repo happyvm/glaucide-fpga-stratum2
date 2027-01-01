@@ -21,6 +21,7 @@ pub mod eth_tx32;
 pub mod fcs32;
 pub mod formal_smoke;
 pub mod icmp_echo32;
+pub mod ntp_icmp;
 pub mod icmpv6;
 pub mod icmpv6_32;
 pub mod ip_arb32;

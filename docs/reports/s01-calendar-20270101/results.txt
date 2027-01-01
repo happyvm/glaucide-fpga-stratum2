@@ -1,0 +1,30 @@
+compact 635019d9f16d0c457f7c2e8efc5f359566dd4d3d571762b7f2932d223d959fa9
+sfd 5e6dbed02f9358ab38085542acb14339318669336cfec0d3f9c5ea7e72adac91
+clock PASS 4 assertions 2 covers 1 rejected
+state PASS 8 assertions 3 covers 1 rejected
+status PASS 1 assertions 3 covers 1 rejected
+server PASS 3 assertions 0 covers 0 rejected
+server_sfd PASS 3 assertions 0 covers 0 rejected
+command PASS 3 assertions 2 covers 0 rejected
+network PASS 3 assertions 2 covers 0 rejected
+sync PASS 3 assertions 2 covers 0 rejected
+leap_apply PASS 12 assertions 7 covers
+total 40 assertions 21 covers 3 rejected
+minimum window ns 15617175 through guard ns 760 retained ns 3840
+available before boundary ns 15613335 minimum hold after epoch ns 1020
+LI 1 18 cases per profile
+fast_close_ns 183 250
+fast_guard_ns 450 563
+guard_boundary_ns 15624447 15624560
+boundary_command_ns 203 250
+command_step_ns 86 90
+step_epoch_ns 113 130
+epoch_open_ns 1160 1300
+LI 2 18 cases per profile
+fast_close_ns 183 250
+fast_guard_ns 450 563
+guard_boundary_ns 15624447 15624560
+boundary_command_ns 203 250
+command_step_ns 86 90
+step_epoch_ns 113 130
+epoch_open_ns 1160 1300

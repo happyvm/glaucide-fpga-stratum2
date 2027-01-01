@@ -46,6 +46,9 @@ pub const POLL_MAX: u8 = 17;
 pub const RES_TRIES: u8 = 8;
 /// Ticks (2^-6 s) between two lookups of one poll.
 pub const RETRY_TICKS: u32 = 2;
+// The first decrement may follow immediately. Keep at least 7 full
+// periods of 2^23 NET clocks at 50 MHz, or 14 at 100 MHz (1.174 s).
+const RES_STEPS: u8 = if super::CLOCK_PERIOD_PS == 20000 { 8 } else { 15 };
 /// Byte 0 of a request: LI 0, VN 4, mode 3.
 pub const REQ_B0: u8 = 0x23;
 /// Kiss codes (RFC 5905 §7.4) in the Reference ID of a stratum-0 reply.
@@ -128,9 +131,31 @@ pub fn is_ll6(a: U<128>) -> Bit {
     Bit::from(a.slice::<118, 10>() == U::<10>::from(0x3FAu32))
 }
 
+// Route each configured upstream once. Distinct upstreams and even a
+// directly addressed router can refer to the same link-layer neighbour.
+#[lower]
+fn next_hop(addr: U<128>, v6: Bit, net: U<32>, mask: U<32>, gw: U<32>,
+            prefix: U<64>, gv: Bit, gw6: U<128>) -> U<128> {
+    let ip = addr.slice::<0, 32>();
+    let local4 = Bit::from((ip & mask) == net);
+    let local6 = is_ll6(addr) | (gv & Bit::from(addr.slice::<64, 64>() == prefix));
+    mux(v6, mux(local6, addr, gw6), mux(local4, ip, gw).zext::<128>())
+}
+
+#[lower]
+fn resolution_delay(left: U<4>, tick: Bit, load: Bit) -> U<4> {
+    mux(load, U::<4>::from(RES_STEPS), mux(tick & Bit::from(left != 0u8), left - 1u8, left))
+}
+
 #[derive(Trace)]
 pub struct NtpClient32Of<const TAGGED: bool, C: ConfigSet = Board> {
     profile: PhantomData<C>,
+    /// Monotonic resolution guard. NTP steps and cold retries cannot reset it.
+    pub res_div: Reg<U<23>>,
+    pub res0: Reg<U<4>>,
+    pub res1: Reg<U<4>>,
+    pub res2: Reg<U<4>>,
+    pub res3: Reg<U<4>>,
     pub startup: Reg<U<4>>,
     pub st: Reg<U<4>>,
     /// Slot of the event in progress (reply or request path).
@@ -292,6 +317,11 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
     fn default() -> Self {
         Self {
             profile: Default::default(),
+            res_div: Default::default(),
+            res0: Default::default(),
+            res1: Default::default(),
+            res2: Default::default(),
+            res3: Default::default(),
             startup: Default::default(),
             st: Default::default(),
             cs: Default::default(),
@@ -394,6 +424,11 @@ impl<const TAGGED: bool, C: ConfigSet> Default for NtpClient32Of<TAGGED, C> {
 }
 
 impl<const TAGGED: bool, C: ConfigSet> NtpClient32Of<TAGGED, C> {
+    const RES_INC: u32 = {
+        assert!(C::RESOLUTION_SIM_SHIFT < 23);
+        1 << C::RESOLUTION_SIM_SHIFT
+    };
+    const RES_LAST: u32 = (1 << 23) - Self::RES_INC;
     const AUTH: bool = C::UPSTREAM_CMAC[0].0 != 0 || C::UPSTREAM_CMAC[1].0 != 0
         || C::UPSTREAM_CMAC[2].0 != 0 || C::UPSTREAM_CMAC[3].0 != 0;
     const KEYS: [[u128; 11]; 4] = [
@@ -675,14 +710,17 @@ impl<const TAGGED: bool, C: ConfigSet>
             // ------------------------------------------- next hop
             let ip4 = s_addr.slice::<0, 32>();
             let msk = netmask.get();
-            let on4 = Bit::from((ip4 & msk) == (local_ip4.get() & msk));
-            let nh4 = mux(on4, ip4, gateway.get());
+            let net = local_ip4.get() & msk;
             let gua = local_gua.get();
             let gv = gua_valid.get();
             let ll = is_ll6(s_addr);
-            let same64 = Bit::from(s_addr.slice::<64, 64>() == gua.slice::<64, 64>());
-            let on6 = ll | (gv & same64);
-            let nh6 = mux(on6, s_addr, gateway6.get());
+            let prefix = gua.slice::<64, 64>();
+            let h0 = next_hop(a0, v0, net, msk, gateway.get(), prefix, gv, gateway6.get());
+            let h1 = next_hop(a1, v1, net, msk, gateway.get(), prefix, gv, gateway6.get());
+            let h2 = next_hop(a2, v2, net, msk, gateway.get(), prefix, gv, gateway6.get());
+            let h3 = next_hop(a3, v3, net, msk, gateway.get(), prefix, gv, gateway6.get());
+            let nh6 = mux(c1, mux(c0, h3, h2), mux(c0, h1, h0));
+            let nh4 = nh6.slice::<0, 32>();
             let src6 = mux(ll | !gv, local_ll.get(), gua);
 
             // ------------------------------------------- scheduler (SCAN)
@@ -758,13 +796,13 @@ impl<const TAGGED: bool, C: ConfigSet>
             let group_at = mux(c1, mux(c0, self.rate_at3.get(), self.rate_at2.get()),
                 mux(c0, self.rate_at1.get(), self.rate_at0.get()));
             let group_elapsed = now_t - group_at;
-            // ptN follows kxN by one cycle. Never admit a pending retry
-            // against the pre-RATE exponent in the first SCAN stage.
-            let group_ready = Bit::from(exponent.zext::<8>() >= ecur)
-                & Bit::from(group_elapsed >= ticks)
+            let group_ready = Bit::from(group_elapsed >= ticks)
                 & Bit::from((pending & group) == 0u8)
                 & rate_turn(group, self.rate_prior.get(), slot_bit);
-            let rate_open = Bit::from(group == 0u8) | group_ready;
+            // ptN follows kxN by one cycle. After a stalled PollMiss even a
+            // single peer may already be due under its old exponent.
+            let rate_open = Bit::from(exponent.zext::<8>() >= ecur)
+                & (Bit::from(group == 0u8) | group_ready);
             // An unarmed alias can already have inherited a RATE.
             let sc_dis_n = !s_en & (Bit::from(fl != 0u8) | Bit::from(kx_s != 0u8)
                 | Bit::from(group != 0u8));
@@ -1077,8 +1115,19 @@ impl<const TAGGED: bool, C: ConfigSet>
             let fail = got & !found;
             let tries_n = f_tries + U::<4>::from(1u8);
             let give_up = Bit::from(tries_n >= U::<4>::from(RES_TRIES));
-            let send_v4 = fail & !s_v6 & arp_resolve.ready();
-            let send_v6 = fail & s_v6 & nd_resolve.ready();
+            // Never delay cache hits. Only accepted resolution commands arm
+            // the guard, including every slot sharing this static next hop.
+            let res_left = mux(c1, mux(c0, self.res3.get(), self.res2.get()),
+                mux(c0, self.res1.get(), self.res0.get()));
+            let retry = fail & Bit::from(res_left == 0u8);
+            let send_v4 = retry & !s_v6 & arp_resolve.ready();
+            let send_v6 = retry & s_v6 & nd_resolve.ready();
+            let issued = send_v4 | send_v6;
+            let res_tick = Bit::from(self.res_div.get() == Self::RES_LAST);
+            let arm0 = issued & Bit::from(s_v6 == v0) & Bit::from(nh6 == h0);
+            let arm1 = issued & Bit::from(s_v6 == v1) & Bit::from(nh6 == h1);
+            let arm2 = issued & Bit::from(s_v6 == v2) & Bit::from(nh6 == h2);
+            let arm3 = issued & Bit::from(s_v6 == v3) & Bit::from(nh6 == h3);
             if send_v4.to_bool() {
                 arp_resolve.send(nh4);
             }
@@ -1425,6 +1474,11 @@ impl<const TAGGED: bool, C: ConfigSet>
             cover!(is_miss & self.kr.get(), "a RATE KoD is applied");
 
             with!(self <= {
+                res_div: self.res_div.get() + Self::RES_INC,
+                res0: resolution_delay(self.res0.get(), res_tick, arm0),
+                res1: resolution_delay(self.res1.get(), res_tick, arm1),
+                res2: resolution_delay(self.res2.get(), res_tick, arm2),
+                res3: resolution_delay(self.res3.get(), res_tick, arm3),
                 take_m ? { nonce_hi: Bit::Zero, token_hi: Bit::Zero, oke: Bit::Zero, token_ok: Bit::Zero },
                 origin_hi ? {
                     nonce_hi: Bit::from(data == orgs.slice::<32, 32>()),

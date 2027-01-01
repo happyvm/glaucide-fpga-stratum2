@@ -1,0 +1,42 @@
+Inputs (compact then SFD), MII and negative trace controls
+rtl ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+rtl 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+matched modules excluding SFD observation 16
+grants 8000
+commits 7200
+rewinds 800
+expired 400
+complete 6800
+stamps 6800
+lead ns 40 429
+altered traces rejected 7
+
+Unit, task, depth, checks, assumptions, verdict
+arty_top_txhdl_chan prove 2 5 0 PASS
+arty_top_txhdl_chan cover 6 3 0 PASS
+arty_top_core_arb4 prove 2 16 0 PASS
+arty_top_core_arb4 cover 6 4 0 PASS
+arty_top_core_arb6 prove 2 16 0 PASS
+arty_top_core_arb6 cover 6 4 0 PASS
+arty_top_core_tx_arb prove 2 20 0 PASS
+arty_top_core_tx_arb cover 6 6 0 PASS
+arty_top_core_ipv4_tx prove 2 15 3 PASS
+arty_top_core_ipv4_tx cover 34 2 3 PASS
+arty_top_core_ipv6_tx prove 2 15 3 PASS
+arty_top_core_ipv6_tx cover 34 2 3 PASS
+ring base PASS
+ring induction PASS
+ring cover PASS
+
+Local batches on compact RTL, PASS lines, rejected variants
+ip 4 8
+channels 33 7
+ethernet 6 7
+cross 2 5
+store 3 9
+continuity 2 1
+drain 3 4
+feedback 2 3
+return 2 4
+capture PDR PASS, cover PASS
+tail gaps induction k=2 continuous induction k=2

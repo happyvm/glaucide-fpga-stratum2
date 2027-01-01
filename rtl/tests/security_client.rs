@@ -1062,31 +1062,32 @@ fn nd_run_t<T: ArpTiming>(resolve: Option<u128>, frames: &[Vec<u8>], look: &[u12
     out
 }
 
-/// NDP spoofing (finding F5, IPv6 side, fixed): an NA is learned only when
-/// it answers our outstanding solicitation (target = the address being
-/// resolved, S = 1, source = target, hop limit 255); an NS never teaches.
-/// The gateway fe80::1 is solicited and answers; whatever the attacker sends
-/// afterwards, or before the genuine NA, never wins.
+/// A pending resolution accepts one matching NA. S=0 makes the entry
+/// provisional. Once resolved, later advertisements cannot rebind it.
 #[test]
 fn nd_spoofing_of_the_gateway() {
     let legit = icmp6_frame(OUR_MAC, GW_MAC, GW6, LL, 255, 136, &na(0x60, GW6, Some(GW_MAC)));
     let all_nodes = 0xff02_0000_0000_0000_0000_0000_0000_0001u128;
     let other = 0xfe80_0000_0000_0000_0000_0000_0000_0bad_u128;
-    let cases: Vec<(&str, Vec<u8>)> = vec![
+    let provisional = [
         ("unsolicited NA, S=0 O=1", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x20, GW6, Some(ATT_MAC)))),
         ("NA with S=0 O=0", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x00, GW6, Some(ATT_MAC)))),
+        ("NA to all-nodes, S=0", icmp6_frame(0x3333_0000_0001, ATT_MAC, GW6, all_nodes, 255, 136, &na(0x20, GW6, Some(ATT_MAC)))),
+    ];
+    let rejected = [
         ("NA without TLLA, S=0", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 136, &na(0x20, GW6, None))),
         ("NA S=1 from another source address", icmp6_frame(OUR_MAC, ATT_MAC, other, LL, 255, 136, &na(0x60, GW6, Some(ATT_MAC)))),
         ("NA S=1 for another target", icmp6_frame(OUR_MAC, ATT_MAC, other, LL, 255, 136, &na(0x60, other, Some(ATT_MAC)))),
         ("NS for us with SLLA, source = gateway", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 255, 135, &ns(LL, Some(ATT_MAC)))),
         ("NA S=1 hop limit 64 (off link)", icmp6_frame(OUR_MAC, ATT_MAC, GW6, LL, 64, 136, &na(0x60, GW6, Some(ATT_MAC)))),
-        ("NA to all-nodes, S=0", icmp6_frame(0x3333_0000_0001, ATT_MAC, GW6, all_nodes, 255, 136, &na(0x20, GW6, Some(ATT_MAC)))),
     ];
-    for (what, f) in cases {
+    let cases = provisional.into_iter().map(|case| (case, ATT_MAC))
+        .chain(rejected.into_iter().map(|case| (case, GW_MAC)));
+    for ((what, f), first_mac) in cases {
         let r = nd_run(Some(GW6), &[legit.clone(), f.clone()], &[GW6]);
         assert_eq!(r, vec![(true, GW_MAC)], "{what}: after the genuine NA");
         let r = nd_run(Some(GW6), &[f.clone(), legit.clone()], &[GW6]);
-        assert_eq!(r, vec![(true, GW_MAC)], "{what}: while resolving");
+        assert_eq!(r, vec![(true, first_mac)], "{what}: while resolving");
         let r = nd_run(None, &[f, legit.clone()], &[GW6]);
         assert_eq!(r, vec![(false, 0)], "{what}: no solicitation, nothing is learned");
     }
@@ -1118,6 +1119,13 @@ fn nd_cache_eviction_by_unsolicited_na() {
 /// (`Sim` timeout: 300 cycles); on time it is learned.
 #[test]
 fn nd_na_after_the_timeout_is_not_learned() {
+    for flags in [0x00, 0x20, 0x80, 0xa0] {
+        let frame = icmp6_frame(OUR_MAC, GW_MAC, GW6, LL, 255, 136, &na(flags, GW6, Some(GW_MAC)));
+        let late = nd_run_t::<Sim>(Some(GW6), &[vec![], frame.clone()], &[GW6]);
+        assert_eq!(late, [(false, 0)], "late flags={flags:x}");
+        let timely = nd_run_t::<Sim>(Some(GW6), &[frame], &[GW6]);
+        assert_eq!(timely, [(true, GW_MAC)], "on-time flags={flags:x}");
+    }
     let legit = icmp6_frame(OUR_MAC, GW_MAC, GW6, LL, 255, 136, &na(0x60, GW6, Some(GW_MAC)));
     let r = nd_run_t::<Sim>(Some(GW6), &[vec![], legit.clone()], &[GW6]);
     assert_eq!(r, vec![(false, 0)], "late NA");

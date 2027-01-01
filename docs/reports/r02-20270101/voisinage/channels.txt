@@ -1,0 +1,40 @@
+arpm PASS
+v4m PASS
+v6m PASS
+i4m PASS
+u4m PASS
+i6m PASS
+u6m PASS
+open6m PASS
+n4m PASS
+n6m PASS
+s4m PASS
+s6m PASS
+c4m PASS
+c6m PASS
+cm PASS
+rm PASS
+q4 PASS
+q6 PASS
+cq4 PASS
+cq6 PASS
+uq4 PASS
+uq6 PASS
+ie4r PASS
+ut4r PASS
+ie6r PASS
+ic6r PASS
+ut6r PASS
+a4r PASS
+a6r PASS
+h0 PASS
+h1 PASS
+h2 PASS
+h PASS
+ut4r length rejected
+a6r hop rejected
+rm overwrite rejected
+h class rejected
+i4m address rejected
+u4m transfer rejected
+i6m head rejected

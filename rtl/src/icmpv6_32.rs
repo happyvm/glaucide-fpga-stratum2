@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native ICMPv6 echo and Neighbor Discovery, using aligned four-byte beats.
-//! NDP retains the solicited-only learning and address validation rules of
-//! the byte engine. All NDP options are multiples of eight bytes.
+//! RFC 4861 §7.2.5. Only an outstanding resolution may learn a mapping.
+//! An advertisement with S clear creates a provisional (STALE) entry.
 use super::arp::{ArpTiming, Board};
-use super::comp::{mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit};
+use super::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use super::csum::{csum_fold, csum_ok, pseudo_v6};
 use super::csum32::word_sum;
 use super::icmpv6::NdLearn;
@@ -47,6 +47,7 @@ pub struct Icmpv6Word32With<T: ArpTiming> {
     pub good: Reg<Bit>,
     pub is_na: Reg<Bit>,
     pub na_s: Reg<Bit>,
+    pub na_router: Reg<Bit>,
     pub solicitation: Reg<Bit>,
     pub flag_s: Reg<Bit>,
     pub checksum: Reg<U<16>>,
@@ -76,7 +77,7 @@ impl<T: ArpTiming>
             In<U<48>>,
             Rx<U<128>>,
         ),
-        (Tx<Ip6TxReq>, Tx<FrameWord32>, Tx<NdLearn>),
+        (Tx<Ip6TxReq>, Tx<FrameWord32>, Tx<NdLearn>, Out<U<39>>, Out<U<128>>),
     > for Icmpv6Word32With<T>
 {
     async fn run(
@@ -90,7 +91,7 @@ impl<T: ArpTiming>
             In<U<48>>,
             Rx<U<128>>,
         ),
-        (req, out, learn): (Tx<Ip6TxReq>, Tx<FrameWord32>, Tx<NdLearn>),
+        (req, out, learn, error_beat, error_dst): (Tx<Ip6TxReq>, Tx<FrameWord32>, Tx<NdLearn>, Out<U<39>>, Out<U<128>>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -113,7 +114,8 @@ impl<T: ArpTiming>
             let whole = Bit::from(w.keep == 15u8);
             let header_ok = Bit::from(code == 0u8) & whole & !w.last;
             let echo_ok =
-                header_ok & Bit::from(typ == 128u8) & Bit::from(m.len >= 8u8) & !m.multicast;
+                header_ok & Bit::from(typ == 128u8) & Bit::from(m.len >= 8u8) & !m.multicast
+                & Bit::from(m.src > 1u128);
             let ndp_ok = header_ok
                 & (Bit::from(typ == 135u8) | Bit::from(typ == 136u8))
                 & Bit::from(m.len >= 24u8)
@@ -133,6 +135,9 @@ impl<T: ArpTiming>
             let _ = meta.recv_if(take & first);
             let seed = pseudo_v6(m.src, m.dst, U::<8>::from(58u8), m.len.zext::<32>());
             let sum = mux(first, seed, self.sum.get()) + word_sum(w.data, w.keep);
+            error_beat.set(super::ntp_icmp::tap(w.data, take, w.last,
+                w.keep, !w.err & csum_ok(sum)));
+            error_dst.set(mux(take & first, m.dst, U::<128>::from(0u8)));
             let old = w.data.slice::<0, 16>() ^ U::<16>::from(0xffffu16);
             let echo_ck =
                 csum_fold(old.zext::<32>() + U::<32>::from(0x0100u32)) ^ U::<16>::from(0xffffu16);
@@ -168,18 +173,19 @@ impl<T: ArpTiming>
                 & self.target_group.get()
                 & mux(self.unspecified.get(), dad_ok, !self.option_bad.get());
             let unicast_dst = Bit::from(dst.slice::<120, 8>() != 0xffu8);
+            let all_nodes = U::<128>::from(0xff02_0000_0000_0000_0000_0000_0000_0001u128);
+            let na_dst = unicast_dst | (!self.na_s.get() & Bit::from(dst == all_nodes));
             let na_ok = self.non_multicast.get()
                 & !self.option_bad.get()
                 & self.option_seen.get()
-                & unicast_dst
+                & na_dst
                 & self.solicited.get()
-                & self.na_s.get()
+                & self.waiting.get()
                 & self.source_target.get();
             let learn_go = ck1 & self.is_na.get() & na_ok & learn.ready();
             let ns_reply = ck1 & !self.is_na.get() & ns_ok;
             let ndp_done = ck1 & mux(self.is_na.get(), !na_ok | learn.ready(), !ns_ok);
             let rs_go = rs1 & !self.own.get();
-            let all_nodes = U::<128>::from(0xff02_0000_0000_0000_0000_0000_0000_0001u128);
             let reply_mac = mux(
                 self.unspecified.get(),
                 U::<48>::from(0x333300000001u64),
@@ -215,7 +221,12 @@ impl<T: ArpTiming>
                 });
             }
             if learn_go.to_bool() {
-                learn.send(NdLearn { ip: target, mac });
+                learn.send(NdLearn {
+                    ip: target,
+                    mac,
+                    stale: !self.na_s.get(),
+                    router: self.na_router.get(),
+                });
             }
 
             let oc = self.output_word.get();
@@ -262,16 +273,17 @@ impl<T: ArpTiming>
                 });
             }
             check!(
-                !learn_go | (self.solicited.get() & self.na_s.get() & self.source_target.get()),
-                "only a solicited advertisement learns a neighbor"
+                !learn_go | (self.waiting.get() & Bit::from(target == self.resolving.get())),
+                "only an outstanding resolution learns a neighbor"
             );
             check!(!rs_go | !self.own.get(), "never solicit a local address");
 
-            check!(!learn_go | (self.is_na.get() & self.solicited.get() & self.na_s.get() & self.source_target.get()), "NDP learning requires a solicited advertisement for the queried target");
-            check!(!learn_go | (self.option_seen.get() & !self.option_bad.get() & unicast_dst), "NDP learning requires a valid link-layer option and unicast destination");
+            check!(!learn_go | (self.is_na.get() & self.solicited.get() & self.source_target.get()), "NDP learning requires an advertisement from the queried target");
+            check!(!learn_go | (self.option_seen.get() & !self.option_bad.get() & na_dst), "NDP learning requires a valid link-layer option and destination");
             check!(!ns_reply | (self.own.get() & self.non_multicast.get() & self.target_group.get()), "NDP only answers solicitations for a local unicast target");
             check!(!(ns_reply & self.unspecified.get()) | dad_ok, "DAD solicitation has no source-link-layer option and is multicast");
-            cover!(learn_go, "a solicited neighbor advertisement is learned");
+            cover!(learn_go & self.na_s.get(), "a solicited neighbor advertisement is learned");
+            cover!(learn_go & !self.na_s.get(), "a provisional neighbor is learned during resolution");
             cover!(ns_reply, "a local neighbor solicitation is answered");
             cover!(rs_go, "resolution emits a neighbor solicitation");
             cover!(ndp_end & (bad | !csum_ok(sum)), "invalid NDP is rejected");
@@ -294,7 +306,7 @@ impl<T: ArpTiming>
                     option_seen: Bit::Zero, option_bad: Bit::Zero, option_mac: Bit::Zero, bad: Bit::Zero,
                     remaining: U::<9>::from(0u8),
                     st: mux(echo_ok, U::<4>::from(ECHO), mux(ndp_ok, U::<4>::from(NDP), U::<4>::from(DROP))) },
-                take & ndp & Bit::from(pos == 4u8) ? na_s: w.data.bit(30),
+                take & ndp & Bit::from(pos == 4u8) ? { na_s: w.data.bit(30), na_router: w.data.bit(31) },
                 take & ndp & in_target ? target: (target << 32u32) | w.data.zext::<128>(),
                 take & option_header ? { remaining: (opt_len.zext::<9>() << 1u32) - 1u8,
                     option_mac: mac_header, option_seen: self.option_seen.get() | mac_header,

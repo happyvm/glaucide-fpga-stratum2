@@ -10,7 +10,7 @@ use ntp_fpga::ipv6_rx::Ip6Meta;
 use ntp_fpga::rx_layers32::{Ipv4Rx32, Ipv6Rx32};
 use ntp_fpga::stream::{FrameByte, Meta};
 use ntp_fpga::stream32::{FrameWord32, Pack32, Unpack32};
-use txhdl::comp::{chan, join2, tie, DefaultClock, In, Rx, Tx, Unit};
+use txhdl::comp::{chan, join2, signal, tie, DefaultClock, In, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 #[derive(Trace, Default)]
@@ -195,6 +195,7 @@ impl Unit<(Rx<Ip6Meta>, Rx<FrameByte>), (Tx<Meta>, Tx<FrameByte>)> for Udp6 {
 
 #[derive(Trace, Default)]
 pub struct Icmp4 {
+    pub errors: ntp_fpga::ntp_icmp::NtpIcmp<false>,
     pub pack: Pack32<DefaultClock>,
     pub native: ntp_fpga::icmp_echo32::IcmpEcho32,
     pub unpack: Unpack32<DefaultClock>,
@@ -204,12 +205,15 @@ impl Unit<(Rx<IpMeta>, Rx<FrameByte>), (Tx<IpTxReq>, Tx<FrameByte>)> for Icmp4 {
     async fn run(&mut self, (meta, data): (Rx<IpMeta>, Rx<FrameByte>), (req, out): (Tx<IpTxReq>, Tx<FrameByte>)) {
         let (wt, wr) = chan::<FrameWord32, DefaultClock>();
         let (pt, pr) = chan::<FrameWord32, DefaultClock>();
-        join2(self.pack.run(data, wt), join2(self.native.run((meta, wr), (req, pt)), self.unpack.run(pr, out))).await;
+        let (beat_o, beat) = signal::<U<39>, DefaultClock>();
+        let (dst_o, dst) = signal::<U<128>, DefaultClock>();
+        join2(self.pack.run(data, wt), join2(join2(self.native.run((meta, wr), (req, pt, beat_o, dst_o)), self.errors.run((beat, dst), ())), self.unpack.run(pr, out))).await;
     }
 }
 
 #[derive(Trace, Default)]
 pub struct Icmp6<T: ArpTiming> {
+    pub errors: ntp_fpga::ntp_icmp::NtpIcmp<true>,
     pub pack: Pack32<DefaultClock>,
     pub native: ntp_fpga::icmpv6_32::Icmpv6Word32With<T>,
     pub unpack: Unpack32<DefaultClock>,
@@ -224,6 +228,8 @@ impl<T: ArpTiming> Unit<
         (req, out, learn): (Tx<Ip6TxReq>, Tx<FrameByte>, Tx<NdLearn>)) {
         let (wt, wr) = chan::<FrameWord32, DefaultClock>();
         let (pt, pr) = chan::<FrameWord32, DefaultClock>();
-        join2(self.pack.run(data, wt), join2(self.native.run((meta, wr, ll, gua, gv, mac, resolve), (req, pt, learn)), self.unpack.run(pr, out))).await;
+        let (beat_o, beat) = signal::<U<39>, DefaultClock>();
+        let (dst_o, dst) = signal::<U<128>, DefaultClock>();
+        join2(self.pack.run(data, wt), join2(join2(self.native.run((meta, wr, ll, gua, gv, mac, resolve), (req, pt, learn, beat_o, dst_o)), self.errors.run((beat, dst), ())), self.unpack.run(pr, out))).await;
     }
 }

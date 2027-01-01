@@ -1,0 +1,104 @@
+--- a/rtl/src/selection.rs
++++ b/rtl/src/selection.rs
+@@ -243,6 +243,17 @@
+ const FINA: u8 = 17;
+ const FINB: u8 = 18;
+
++// Keep the low 34 bits for the square, plus a sticky overflow bit
++// for the saturating minimum and root distance. No rounding.
++#[lower]
++fn compact_jitter(x: U<64>) -> U<35> {
++    let high = Bit::from((x >> 34u32) != 0u8);
++    (high.zext::<35>() << 34u32) | x.slice::<0, 34>().zext::<35>()
++}
++#[lower]
++fn pick35(i: U<2>, a: U<35>, b: U<35>, c: U<35>, d: U<35>) -> U<35> {
++    mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
++}
+ #[lower]
+ fn pick64(i: U<2>, a: U<64>, b: U<64>, c: U<64>, d: U<64>) -> U<64> {
+     mux(i == 0, a, mux(i == 1, b, mux(i == 2, c, d)))
+@@ -295,6 +306,11 @@
+     pub dly: Mem<U<64>, 4, DefaultClock>,
+     #[distributed]
+     pub dsp: Mem<U<64>, 4, DefaultClock>,
++    pub jcode0: Reg<U<35>>,
++    pub jcode1: Reg<U<35>>,
++    pub jcode2: Reg<U<35>>,
++    pub jcode3: Reg<U<35>>,
++    // Original samples feed only the independent 64-bit checks and test probes.
+     pub jit0: Reg<U<64>>,
+     pub jit1: Reg<U<64>>,
+     pub jit2: Reg<U<64>>,
+@@ -542,11 +558,14 @@
+             let th_b = pick64(b, off0, off1, off2, off3);
+             let rd_a = pick33(a, rd0, rd1, rd2, rd3);
+             let rd_b = pick33(b, rd0, rd1, rd2, rd3);
+-            let jit_a = pick64(
++            let ref_jit = pick64(
+                 a, self.jit0.get(), self.jit1.get(), self.jit2.get(), self.jit3.get(),
+             );
+-            let jit_b = pick64(
+-                b, self.jit0.get(), self.jit1.get(), self.jit2.get(), self.jit3.get(),
++            let jit_a = pick35(
++                a, self.jcode0.get(), self.jcode1.get(), self.jcode2.get(), self.jcode3.get(),
++            );
++            let jit_b = pick35(
++                b, self.jcode0.get(), self.jcode1.get(), self.jcode2.get(), self.jcode3.get(),
+             );
+
+             // ------------------------------------------------ take
+@@ -599,7 +618,7 @@
+             let rds = self.rds.read(meta_peer);
+             let dly = self.dly.read(meta_peer);
+             let dsp = self.dsp.read(meta_peer);
+-            let jit = jit_a;
++            let jit = jit_a.zext::<64>();
+             let oki = pickb(ia, self.ok0.get(), self.ok1.get(), self.ok2.get(), self.ok3.get());
+             let dsum = (rdl.sext::<67>() << 16u32) + dly.zext::<67>();
+             let half = mux(dsum.bit(66) | Bit::from(dsum < MINDISP_Q32), U::<67>::from(MINDISP_Q32), dsum) >> 1u32;
+@@ -608,7 +627,7 @@
+             // inputs are stable throughout a peer's distance calculation.
+             // No FSM phase or event latency is added. phi still arrives at3.
+             let rdisp_n = (rds.zext::<67>() << 16u32) + dsp.zext::<67>();
+-            let rjit_n = jit.zext::<67>() + U::<67>::from(RHO_Q32);
++            let rjit_n = ref_jit.zext::<67>() + U::<67>::from(RHO_Q32);
+             let half_small = half_sat(rdl, dly, U::<34>::from(MINDISP_Q32));
+             let disp_small = disp_sat(rds, dsp);
+             let jit_small = jitter_sat(jit, U::<33>::from(RHO_Q32));
+@@ -791,7 +810,7 @@
+             let new_max = p_end & Bit::from(acc_n > maxs);
+             let jitp = jit_a;
+             let jitp34 = mux(
+-                jitp > 0x3_ffff_ffffu64,
++                jitp.bit(34),
+                 U::<34>::from(0x3_ffff_ffffu64),
+                 jitp.slice::<0, 34>(),
+             );
+@@ -977,6 +996,11 @@
+             // ------------------------------------------------ formal properties
+             // (orchestrator; "Facts for the formal properties" above). `ok_i` is set with
+             // the PeerStat; `el_i` and `sv_i` are recomputed per event.
++            let jcode = compact_jitter(ps.jitter);
++            check!(Bit::from(self.jcode0.get() == compact_jitter(self.jit0.get())), "peer 0 jitter encoding");
++            check!(Bit::from(self.jcode1.get() == compact_jitter(self.jit1.get())), "peer 1 jitter encoding");
++            check!(Bit::from(self.jcode2.get() == compact_jitter(self.jit2.get())), "peer 2 jitter encoding");
++            check!(Bit::from(self.jcode3.get() == compact_jitter(self.jit3.get())), "peer 3 jitter encoding");
+             let okp0 = self.ok0.get();
+             let okp1 = self.ok1.get();
+             let okp2 = self.ok2.get();
+@@ -1173,10 +1197,10 @@
+                 tk3 | advance | (dist_end & block3) ? refs3: mux(tk3 & ps_ok, refs, U::<4>::from(0u8)),
+                 take ? pending_refs: U::<4>::from(15u8),
+                 s_dist ? pending_refs: next_pending,
+-                tk0 ? { off0: ps.offset, jit0: ps.jitter, str0: ps.stratum, lp0: ps.leap },
+-                tk1 ? { off1: ps.offset, jit1: ps.jitter, str1: ps.stratum, lp1: ps.leap },
+-                tk2 ? { off2: ps.offset, jit2: ps.jitter, str2: ps.stratum, lp2: ps.leap },
+-                tk3 ? { off3: ps.offset, jit3: ps.jitter, str3: ps.stratum, lp3: ps.leap },
++                tk0 ? { off0: ps.offset, jit0: ps.jitter, jcode0: jcode, str0: ps.stratum, lp0: ps.leap },
++                tk1 ? { off1: ps.offset, jit1: ps.jitter, jcode1: jcode, str1: ps.stratum, lp1: ps.leap },
++                tk2 ? { off2: ps.offset, jit2: ps.jitter, jcode2: jcode, str2: ps.stratum, lp2: ps.leap },
++                tk3 ? { off3: ps.offset, jit3: ps.jitter, jcode3: jcode, str3: ps.stratum, lp3: ps.leap },
+                 // Distances.
+                 d0 ? { rd0: rd_sat, el0: el_new & !block0 },
+                 d1 ? { rd1: rd_sat, el1: el_new & !block1 },

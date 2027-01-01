@@ -1,0 +1,6 @@
+bank,bram36,bram18,setup_ns,hold_ns
+udp4_tx/mem,0,0,12.855,0.449
+udp6_tx/mem,0,0,14.261,0.457
+tx_path/store/cookies,0,0,2.898,0.215
+tx_path/store/targets,0,0,4.883,0.105
+tx_path/store/baseline,0,0,6.269,0.215

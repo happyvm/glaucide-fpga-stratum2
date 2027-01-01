@@ -240,12 +240,73 @@ fn rfc5905_a5_5_6_panic_cannot_refresh_the_watch_timer_or_replay_a_correction() 
         let o = observe(&mut b, t, t, sign * Q32 as i64, 4);
         assert_eq!(
             (o.state, o.synced, signed32(o.trim)),
-            (SPIK, false, sign * i64::from(MAXTRIM))
+            (PANIC, false, sign * i64::from(MAXTRIM))
         );
         assert_eq!(b.corrected_at.get().raw(), t as u128);
         let fresh = t + 16 * Q32;
         let o = observe(&mut b, fresh, fresh, 0, 4);
+        assert_eq!((o.state, o.synced, o.trim), (PANIC, false, 0));
+        let next = fresh + 16 * Q32;
+        let o = observe(&mut b, next, next, 0, 4);
         assert_eq!((o.state, o.synced, o.trim), (SYNC, true, 0));
+    }
+}
+
+#[test]
+fn tagged_panic_requires_two_clean_corrections_in_one_generation() {
+    // The exported alarm also covers a break in the recovery sequence.
+    // A replay of the first good T4 cannot qualify as a second correction.
+    for sign in [-1i64, 1] {
+        for fault in ["empty", "large", "spike", "panic", "epoch", "notice"] {
+            let mut b = locked(0, 4);
+            let huge = sign * (1000 * Q32 as i64 + 1);
+            let first = observe(&mut b, Q32, Q32, huge, 4);
+            assert_eq!((first.state, first.synced), (PANIC, false));
+            let mut epoch = 0u16;
+            for i in 2u64..=6 {
+                let mut time = i * Q32;
+                let mut t4 = if i == 3 { 2 * Q32 } else { time };
+                let mut offset = 0i64;
+                let mut valid = true;
+                if i == 4 {
+                    match fault {
+                        "empty" => valid = false,
+                        "large" => offset = sign * Q32 as i64,
+                        "spike" => offset = sign * 5_000_000,
+                        "panic" => offset = huge,
+                        "epoch" => epoch = 1,
+                        "notice" => b.leaps.send(U::from(epoch)),
+                        _ => unreachable!(),
+                    }
+                }
+                if i == 5 && fault == "notice" {
+                    // Finish the command before counting new corrections.
+                    epoch = 1;
+                    b.time.set(U::new(((time as u128) << 32) | 1));
+                    b.cycle();
+                    time += Q32 / 2;
+                    t4 = time;
+                }
+                b.time
+                    .set(U::new(((time as u128) << 32) | u128::from(epoch)));
+                // At the step, the queued selection still carries the old generation.
+                b.tx.send(Selected {
+                    epoch: U::from(if i == 4 { 0 } else { epoch }),
+                    t4: U::from(t4),
+                    ..sel(valid, offset as u64, 0)
+                });
+                for cycle in 0..SETTLE {
+                    let o = b.cycle();
+                    assert!(!o.step_en);
+                    let open = i == 6 && cycle >= 2;
+                    assert_eq!(
+                        (o.state, o.synced),
+                        (if open { SYNC } else { PANIC }, open),
+                        "{fault}, i={i}, cycle={cycle}, sign={sign}"
+                    );
+                }
+            }
+        }
     }
 }
 

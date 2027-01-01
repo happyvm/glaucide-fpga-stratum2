@@ -1,0 +1,17 @@
+native PASS 151 common state words including maxs, 3336 bits, 511 interface bits, arbitrary inputs and reset
+plain PASS 151 common state words including maxs, 3336 bits, 511 interface bits, arbitrary inputs and reset
+rtl PASS 151 common state words including maxs, 3336 bits, 511 interface bits, arbitrary inputs and reset
+full PASS 151 common state words including maxs, 3336 bits, 511 interface bits, arbitrary inputs and reset
+sfd PASS 151 common state words including maxs, 3336 bits, 511 interface bits, arbitrary inputs and reset
+PASS stalls=0 scenarios=473 events=1994 cycles=632492 stalled=0 longest=545 cluster=752 jitter=4814
+PASS stalls=1 scenarios=473 events=1994 cycles=656364 stalled=23872 longest=545 cluster=752 jitter=4814
+selection_metadata Induction step proven: SUCCESS!
+rejected shifted_square
+rejected stale_maximum
+tests/client_sync.rs 26 passed 0 failed 0 ignored
+tests/root_distance.rs 2 passed 0 failed 0 ignored
+tests/selection.rs 38 passed 0 failed 0 ignored
+tests/sync_state.rs 48 passed 0 failed 0 ignored
+SBY 12:02:24 [selection] summary: successful proof by k-induction.
+SBY 12:02:24 [selection] DONE (PASS, rc=0)
+PASS: one-slot induction, selection spacing >=168 cycles, servo idle by 61, state always ready

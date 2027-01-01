@@ -1,0 +1,24 @@
+SBY v0.72
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+Z3 version 4.13.3 - 64 bit
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+635019d9f16d0c457f7c2e8efc5f359566dd4d3d571762b7f2932d223d959fa9  rtl/arty_top.v
+5e6dbed02f9358ab38085542acb14339318669336cfec0d3f9c5ea7e72adac91  synth/rtl/arty_top.v
+fcs PASS
+fcs 4 assertions
+fcs_cover PASS
+fcs_bad rejected
+eth PASS
+eth 19 assertions
+eth_cover PASS
+eth_bad rejected
+4 PASS
+4 30 assertions
+4_cover PASS
+4_bad rejected
+6 PASS
+6 34 assertions
+6_cover PASS
+6_bad rejected
+cases frames controls per profile 139 109618 95088
+max no-slot ns IPv4 IPv6 Ethernet 140220 140340 140300

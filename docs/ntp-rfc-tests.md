@@ -6,6 +6,8 @@ Les tests Rust dont le nom commence par `rfc<numéro>_s<section>_` ou `rfc<numé
 
 La [matrice R01](reports/rfc-20261230/matrix.md) donne pour chaque scénario la rubrique retenue, la force du texte, le rôle concerné, les lignes Rust, les assertions exercées et les résultats des bancs. Le [rejeu complet](reports/rfc-20261230/README.md#reproduire) inclut les douze bancs et contrôle chaque résultat.
 
+Le [lot du 1er janvier 2027](reports/r02-20270101/README.md) porte la matrice à **279 scénarios** sur 33 RFC. Le [cas supplémentaire](reports/r02-20270101/entrelacement/README.md) vérifie que le T3 confirmé en alarme ne valide pas un nouveau contexte de même T2.
+
 ## KoD et retrait des associations du 30 décembre 2026
 
 Les lots 19 et 20 de R02 conservent **278 noms RFC**. Les essais dédiés aux KoD complètent les scénarios nommés. Le rejeu ciblé inclut la matrice de sondage et les deux profils MII.
@@ -36,7 +38,7 @@ Le [scénario serveur existant](../rtl/tests/support/ntp_rfc_wire.rs#L1182) vér
 
 ## Relancer les contrôles
 
-La commande ci-dessous sélectionne 274 cas nommés par RFC et quatre tests supplémentaires du module `rfc_sync_matrix`. Le filtre Cargo porte sur le nom qualifié complet. Les quatre tests RFC 1071 s’exécutent dans les bancs `csum` et `ipv4_native32` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
+La commande ci-dessous sélectionne 275 cas nommés par RFC, quatre tests supplémentaires du module `rfc_sync_matrix` et un du module `rfc_discipline`. Le filtre Cargo porte sur le nom qualifié complet. Les quatre tests RFC 1071 s’exécutent dans les bancs `csum` et `ipv4_native32` de la suite complète. L’option `--no-fail-fast` maintient l’exécution des autres bancs en cas d’échec.
 
 ```sh
 cargo test --release -p ntp_fpga --test clock_filter --test client_sync --test ntp_client --test ntp_server --test ntp_server_native32 --test selection --test servo --test sync_state --test top_split32 --no-fail-fast -- rfc
@@ -120,7 +122,7 @@ avec un tag vérifié sur la réponse.
 
 ## Périmètre des RFC
 
-L’inventaire contient 278 noms de tests Rust distincts par RFC, tous actifs. La commande principale en sélectionne 274. Les bancs `csum` et `ipv4_native32` ajoutent respectivement trois tests et un test. Un test paramétré ou commun à `top_native32` et `top_split32` compte une fois.
+L’inventaire contient 279 noms de tests Rust distincts par RFC, tous actifs. La commande principale en sélectionne 275. Les bancs `csum` et `ipv4_native32` ajoutent respectivement trois tests et un test. Un test paramétré ou commun à `top_native32` et `top_split32` compte une fois.
 
 | RFC | Tests nommés |
 |---|---:|
@@ -156,7 +158,7 @@ L’inventaire contient 278 noms de tests Rust distincts par RFC, tous actifs. L
 | 8633 | 17 |
 | 9109 | 8 |
 | 9748 | 3 |
-| 9769 | 31 |
+| 9769 | 32 |
 
 | RFC | Fonctions exercées en Rust | Fonctions ou exigences hors du profil actuel |
 |---|---|---|
@@ -410,8 +412,16 @@ cargo test --release -p ntp_fpga --test ntp_server_native32 -- rfc9769_s2_reset_
 Le chemin natif 32 bits reconnaît un en-tête Fragment immédiatement suivi
 d’UDP si l’offset et le bit M valent zéro. Il retire les huit octets de
 l’en-tête du calcul de longueur UDP et traite ce datagramme de façon
-indépendante. Le réassemblage, les chaînes d’autres extensions et les
-fragments atomiques non UDP restent hors du profil implémenté.
+indépendante. Les chaînes d’autres extensions et les fragments atomiques
+non UDP restent hors du profil implémenté. Le [réassemblage IPv4 et IPv6
+est reporté en R04 (P2)](feature-roadmap.md#r04--réassemblage-ipv4-et-ipv6-p2).
+La [prise en charge étendue des options IPv4](feature-roadmap.md#r05--options-ipv4-p2)
+et le [parcours des extensions IPv6](feature-roadmap.md#r06--extensions-ipv6-p2)
+passent aussi en P2. IPsec (AH et ESP) est hors périmètre v1. La validation
+des en-têtes admis et les extensions NTP du profil mixte restent en R02.
+Les [essais de rejet et de reprise N01](reports/network-20261230/ip/README.md)
+documentent le comportement exigé en v1. Ils ne démontrent pas le
+réassemblage requis pour la conformité intégrale d’un hôte IP.
 
 Le [banc Rust gigabit](../rtl/tests/support/native_gigabit_cases.rs) insère
 un datagramme atomique entre deux fragments incomplets de mêmes adresses

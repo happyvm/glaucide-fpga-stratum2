@@ -1,0 +1,4 @@
+variant,slices,lut_ff,lut_only,ff_only,other,fifo_only,shared,outside,fifo_lut,fifo_lutram,fifo_ff,fifo_ramb36,fifo_ramb18
+base,12997,8462,1675,2810,50,410,331,12256,1107,0,2426,0,0
+distributed,13545,8274,2171,2971,129,185,215,13145,1214,810,12,0,0
+block,13434,8181,2012,3123,118,37,179,13218,486,0,12,34,1

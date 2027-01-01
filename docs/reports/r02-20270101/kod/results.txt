@@ -1,0 +1,34 @@
+compact cb92f805aa6bf7275c86706ea09f21483bd2172a7882461b271d66a35eda9884
+sfd 8b0799c8565bb0ba9759f9775bf124e1bc81fbe66fd41480309bcff978c84b54
+PollMiss path 9 queue positions 14 events 1310 SYNC cycles each 733600 ns
+stop PASS 15 assertions
+priority client PASS
+change client mutant rejected
+late client mutant rejected
+origin client mutant rejected
+priority client mutant rejected
+retain client mutant rejected
+passive client mutant rejected
+denial client PASS
+membership client mutant rejected
+partial client mutant rejected
+late_stamp client mutant rejected
+GATE client PASS
+cadence client PASS
+stale client mutant rejected
+early client mutant rejected
+COMMIT client PASS
+refresh0 client PASS
+refresh1 client PASS
+refresh2 client PASS
+refresh3 client PASS
+refresh4 client PASS
+compact PASS
+sfd PASS
+prove PASS
+cover PASS
+pause rejected
+early rejected
+step rejected
+retry rejected
+alias rejected

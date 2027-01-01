@@ -1407,14 +1407,12 @@ fn cold_france_never_steps_on_two_sources_alone() {
 
 #[test]
 fn cold_france_recovers_quickly_when_the_phy_needs_seven_seconds() {
-    type Mixed = ntp_fpga::config::ServerCmac<BoardFrance>;
-    // At 50,000x four 31.25 ms retries are offered every ~16 MII model
-    // cycles, while an ARP frame occupies 168 cycles. The native engine
-    // really produces those retries; the impossible accelerated backlog
-    // would expire queued NTP nonces before their physical SFD. Keep the
-    // same seven-second link delay and 30-second acquisition bound, but
-    // scale the clock so the retry stream fits the modeled wire rate.
-    cold_gateway::<Mixed, 4_000>(&french_peers(), &[], None, 7);
+    // Scale NET's independent resolution divider and WarpClock equally.
+    // 2^12 still leaves room on the modeled wire for a complete exchange.
+    // Neither the number of divider wraps nor the acquisition deadline changes.
+    cold_gateway::<WarpFrance, { 1 << WarpFrance::RESOLUTION_SIM_SHIFT }>(
+        &french_peers(), &[], None, 7,
+    );
 }
 
 fn french_peers() -> [u32; 4] {
@@ -1453,6 +1451,7 @@ fn cold_gateway<C: ConfigSet + 'static, const A: u64>(
     let mut polls = [0u64; 4];
     let mut post_step = [0u64; 4];
     let mut saw_gateway = false;
+    let mut last_arp = None;
     let mut unsynced = false;
     let mut next_probe = 15 * cycles_per_s;
     let offset = ((AFTER_STEP as u64) << 32).wrapping_sub((CLOCK_START >> 32) as u64);
@@ -1475,6 +1474,14 @@ fn cold_gateway<C: ConfigSet + 'static, const A: u64>(
         match kind(&frame.bytes) {
             Kind::ArpReq(ip) => {
                 assert_eq!(ip, gateway, "resolve the next hop, not the public address");
+                if link_delay_s != 0 {
+                    if let Some(previous) = last_arp {
+                        assert!(cycle - previous >= cycles_per_s, "ARP gap below one second");
+                    } else {
+                        assert!(cycle < cycles_per_s, "missing initial ARP before link recovery");
+                    }
+                    last_arp = Some(cycle);
+                }
                 if cycle < link_delay_s * cycles_per_s { continue; }
                 board.send(&gateway_reply, 12);
                 saw_gateway = true;
@@ -2035,4 +2042,30 @@ fn udp_arb_alternates_whole_packets() {
         .map(|&(s, k)| todo[s][k].1.clone())
         .collect();
     assert_eq!(out.iter().map(|o| o.1.clone()).collect::<Vec<_>>(), want);
+}
+
+// Keep the deployed mixed profile intact. Only the test divider advances
+// faster, exactly like the matching WarpClock on this synthetic link.
+type MixedFrance = ntp_fpga::config::ServerCmac<BoardFrance>;
+struct WarpFrance;
+impl ConfigSet for WarpFrance {
+    const RESOLUTION_SIM_SHIFT: u8 = 12;
+    const RANDOMIZE_UPSTREAM_PORT: bool = MixedFrance::RANDOMIZE_UPSTREAM_PORT;
+    const UPSTREAM_XLEAVE: bool = MixedFrance::UPSTREAM_XLEAVE;
+    const SERVER_CMAC: bool = MixedFrance::SERVER_CMAC;
+    const UPSTREAM_CMAC: [(u32, u128); 4] = MixedFrance::UPSTREAM_CMAC;
+    const LOCAL_MAC: u64 = MixedFrance::LOCAL_MAC;
+    const LOCAL_IP4: u32 = MixedFrance::LOCAL_IP4;
+    const GATEWAY_IP4: u32 = MixedFrance::GATEWAY_IP4;
+    const NETMASK4: u32 = MixedFrance::NETMASK4;
+    const GATEWAY_IP6: u128 = MixedFrance::GATEWAY_IP6;
+    const LOCAL_GUA: u128 = MixedFrance::LOCAL_GUA;
+    const GUA_ENABLED: bool = MixedFrance::GUA_ENABLED;
+    const UPSTREAM: [(bool, u128, bool); 4] = MixedFrance::UPSTREAM;
+    const POLL_LOG2: u8 = MixedFrance::POLL_LOG2;
+    const PRECISION_LOG2: i8 = MixedFrance::PRECISION_LOG2;
+    const RATE_LIMIT_PER_S: u16 = MixedFrance::RATE_LIMIT_PER_S;
+    const KOD_ENABLE: bool = MixedFrance::KOD_ENABLE;
+    const RATE_SECRET: u64 = MixedFrance::RATE_SECRET;
+    const ENTROPY_SEED: u64 = MixedFrance::ENTROPY_SEED;
 }

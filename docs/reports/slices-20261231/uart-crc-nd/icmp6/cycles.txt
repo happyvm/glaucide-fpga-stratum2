@@ -1,0 +1,2 @@
+PASS icmp6 cycles=50000 ready_low=25125 ck2=2055 ck3=2053 req_go=2049 send=16201 resolve_take=2060
+PASS icmp6 negative control: after clock 4

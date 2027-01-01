@@ -1,0 +1,6 @@
+server unchanged
+native PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset
+plain PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset
+rtl PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset
+full PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset
+sfd PASS 10452 -> 10372 state bits, 456 output bits, arbitrary inputs and reset

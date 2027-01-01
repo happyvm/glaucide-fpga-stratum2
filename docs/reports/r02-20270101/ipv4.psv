@@ -1,0 +1,175 @@
+768|Introduction|21-25|DESCRIPTION|Service de datagrammes sans garantie de livraison|établi|rtl/src/ntp_client32.rs|Les échéances et confirmations des sondes relèvent du client NTP. Aucun flux ordonné attendu.
+768|Format|31-43|DESCRIPTION|Émission de l’en-tête UDP|établi|rtl/src/udp4_tx32.rs|Les deux ports complets, la longueur et la somme occupent quatre champs de seize bits dans cet ordre.
+768|Fields|48-51,66-67|should|Retour au port source indiqué|limité|rtl/src/ntp_server32.rs|Les réponses NTP visent le port du demandeur. Le profil écarte les sources 0, 7, 13, 17, 19 et 37.
+768|Fields|69-71|DESCRIPTION|Émission de la longueur incluant huit octets|établi|rtl/src/udp4_tx32.rs|La longueur envoyée compte aussi l’en-tête et dépend du nombre réel d’octets.
+768|Fields|69-71|DESCRIPTION|Réception des longueurs UDP|limité|rtl/src/udp_rx32.rs|La longueur doit correspondre à la charge IP. Le datagramme vide de longueur huit est valide en UDP mais ne livre aucun message NTP.
+768|Fields|73-90|DESCRIPTION|Somme avec pseudo-en-tête et dernier octet impair|établi|rtl/src/udp4_tx32.rs|Les adresses, le protocole et la longueur complètent les mots UDP. Les octets absents du dernier mot valent zéro.
+768|Fields|92-95|DESCRIPTION|Zéro calculé en émission|établi|rtl/src/udp4_tx32.rs|La conversion finale réserve 0xffff au résultat nul. Aucune émission sans somme.
+768|Fields|92-95|DESCRIPTION|Zéro reçu en IPv4|établi|docs/reports/network-20261230/README.md|Le banc distingue somme absente autorisée et somme présente de valeur 0xffff soumise à vérification.
+768|User Interface|100-108|should|Ouverture et choix des ports et adresses|limité|rtl/src/udp_rx32.rs|Écoute spécialisée sur le port configuré et les retours des sondes. Aucune interface générale de création de ports.
+768|IP Interface|127-130|must|Identification des deux adresses et du protocole|établi|rtl/src/ip_rx32.rs|Le descripteur conserve les deux adresses et le protocole. Le chemin UDP reçoit les datagrammes classés comme tels.
+768|Protocol Number|141-145|DESCRIPTION|Numéro de protocole UDP|établi|rtl/src/udp4_tx32.rs|Le protocole IPv4 porté par les demandes d’émission UDP vaut 17.
+791|3.1|858-866|DESCRIPTION|Version et longueur en mots|établi|rtl/src/ip_rx32.rs|Version 4 et IHL de 5 à 15. Le début de charge tient compte des mots supplémentaires.
+791|3.1|889-895,929|DESCRIPTION|Octet de service|limité|rtl/src/ipv4_tx32.rs|Émission à zéro. Lecture actuelle selon 2474 et 3168, sans service différencié annoncé.
+791|3.1|956-960|DESCRIPTION|Longueur totale|établi|rtl/src/ipv4_tx32.rs|Vingt octets fixes ajoutés à la charge. Le bourrage Ethernet reste extérieur.
+791|3.1|961-968|must|Réception de 576 octets même en fragments|P2|docs/reports/network-20261230/ip/README.md|R04 couvre le réassemblage absent. Une capacité de trame suffisante ne couvre pas les fragments.
+791|3.1|974-991|must|Identification et drapeaux à l’émission|établi|rtl/src/ipv4_tx32.rs|Le bit réservé et MF sont nuls, DF vaut un. Identifiant constant autorisé par 6864 pour ce format atomique.
+791|3.1|993-998|DESCRIPTION|Décalage des fragments|P2|rtl/src/ip_rx32.rs|Un décalage non nul ou MF exclut la livraison. Réassemblage reporté en R04.
+791|3.1|1010-1018|must|Durée de vie à la destination finale|limité|rtl/src/ip_rx32.rs|Le filtre écarte TTL nul et livre TTL un. Conserver la réserve du §3.2.1.7 de 1122.
+791|3.1|1023-1027|DESCRIPTION|Aiguillage par protocole|limité|rtl/src/ip_rx32.rs|Seuls ICMP et UDP ont un consommateur IPv4.
+791|3.1|1029-1043|DESCRIPTION|Complément de la somme des mots de l’en-tête|établi|rtl/src/ipv4_hdr_equiv.rs|La construction de l’en-tête fixe est confrontée à la forme de vérification, champ de somme inclus.
+791|3.1|1045-1054|DESCRIPTION|Adresses source et destination|établi|rtl/src/ipv4_tx32.rs|La source locale et la destination fournie à la demande sont codées sur 32 bits.
+791|3.1|1066-1089|must|Forme des options et longueur des données|limité|rtl/src/ip_rx32.rs|Le parseur vérifie la structure et les bornes. Il ne valide pas toute la sémantique propre à chaque type.
+791|3.1|1157-1169,1183-1193,1555-1558|DESCRIPTION|Fin, absence d’opération et remplissage|établi|docs/reports/rfc-20261230/matrix.md|Les cas NOP et fin de liste conservent la livraison. Un octet non nul après la fin entraîne le rejet.
+791|3.1|1195-1205,1262|DESCRIPTION|Ancienne option de sécurité IPv4|P2|rtl/src/ip_rx32.rs|R05. Aucune interprétation de ses champs de classification. Cette option est distincte d’IPsec.
+791|3.1|1313,1322,1375,1381,1386|must|Routage par source lâche ou strict|P2|rtl/src/ip_rx32.rs|R05. Rejet explicite des deux types, aucune réponse sur route inverse.
+791|3.1|1421-1424,1455,1524,1539|must|Création des options route enregistrée et date|P2|rtl/src/ipv4_tx32.rs|R05. Aucun en-tête émis ne porte ces options.
+791|3.2|1562-1569|must|Interopérabilité en réception|limité|docs/reports/network-20261230/README.md|Scénarios d’admission, de rejet et de reprise. Les exclusions de fragments et options restent visibles.
+791|3.2|1623-1629|must|Correspondance entre hôte et interface|limité|rtl/src/config.rs|Une seule interface Ethernet et une adresse IPv4 statique dans la configuration retenue.
+791|3.2|1658-1675|must|Fragmentation en transit et livraison à destination|P2|docs/reports/r02-20261231/README.md|Pas de transit. À destination les messages doivent parvenir en une seule pièce, y compris sous 576 octets.
+791|3.2|1902-1908|must|Unicité pour le réassemblage|hors rôle|rtl/src/ipv4_tx32.rs|6864 restreint cette règle au non atomique. DF fixé, aucun fragment émis.
+791|3.2|1979-1989|must|Décrément lors du transit|hors rôle|rtl/src/ip_rx32.rs|Le terminal ne relaie aucun paquet IPv4.
+791|3.2|2014-2024|must|Traitement complet des options|P2|docs/reports/r02-20261231/README.md|R05 conserve l’écart entre validation structurelle et mise en œuvre de chaque option.
+791|3.3|2048-2054,2134-2138|must|Interface locale et compte rendu des échecs|limité|rtl/src/ntp_client32.rs|Canaux spécialisés et échéances NTP. Aucune interface IP générale de retour d’erreur d’envoi.
+791|3.3|2155-2159|must|Contrôle de la source à l’émission|établi|rtl/src/ipv4_tx32.rs|La source vient directement de la configuration locale.
+826|Notes|63-66,122-126|must|Ordre des octets et codes ARP|établi|rtl/src/arp32.rs|Lecture et production en ordre réseau, requête 1 et réponse 2.
+826|Packet format|137-155|DESCRIPTION|ARP Ethernet et IPv4|établi|rtl/src/arp32.rs|Sept mots complets avec contrôles des types et longueurs matérielle et protocolaire.
+826|Packet Generation|161-175|must|Recherche de la MAC du prochain saut|établi|rtl/src/ntp_client32.rs|Selon le masque le client résout l’amont ou la passerelle. Une entrée utilisable évite la résolution.
+826|Packet Generation|176-190|DESCRIPTION|Demande ARP sur échec de consultation|établi|rtl/src/arp32.rs|Diffusion du couple local et de la cible demandée.
+826|Packet Reception|197-208|DESCRIPTION|Validation avant livraison|établi|docs/reports/rfc-20261230/matrix.md|Les réponses ARP invalides exercées ne libèrent pas la sonde amont.
+826|Packet Reception|209-218,227-234|DESCRIPTION|Fusion de l’adresse de l’expéditeur|limité|rtl/src/arp32.rs|Seule une réponse sollicitée met à jour le cache. Un changement spontané de MAC peut attendre la prochaine résolution.
+826|Packet Reception|219-225|DESCRIPTION|Réponse aux requêtes locales|établi|rtl/src/arp32.rs|La réponse prend les coordonnées locales pour source et celles du demandeur pour cible.
+894|Frame Format|25-28|must|EtherType IPv4 en émission|établi|rtl/src/ipv4_tx32.rs|Émission du type 0x0800 avant l’en-tête. Le contrôle en réception est distinct.
+894|Frame Format|25-28|must|Reconnaissance du type en réception|établi|docs/reports/rfc-20261230/matrix.md|Le scénario NTP compare le type IPv4 aux types écartés.
+894|Frame Format|30-34|should|Bourrage minimal Ethernet hors longueur IP|établi|rtl/src/eth_tx32.rs|Le remplissage à zéro intervient après encapsulation IP et avant le FCS.
+894|Frame Format|36-43|DESCRIPTION|Charge Ethernet de 1 500 octets|limité|docs/reports/network-20261230/length/README.md|La borne de trame ne vaut pas capacité de réassemblage. Le FPGA ne sert pas de passerelle.
+894|Frame Format|45-50|should|Taille vers réseau distant|établi|rtl/src/udp4_tx32.rs|Les envois NTP sont bornés par 128 octets de données UDP, sous le seuil de 576 octets avec en-têtes.
+894|Address Mappings|76-82,90-91|must|Adresse locale et résolution dynamique|établi|rtl/src/arp32.rs|Le bloc répond pour l’adresse configurée et traduit les prochains sauts par ARP.
+894|Broadcast Address|86-88|should|Correspondance de diffusion IP|hors rôle|rtl/src/ipv4_tx32.rs|Le service n’émet pas de diffusion IPv4. La diffusion d’une demande ARP est indépendante.
+894|Trailer Formats|96-103|should|Encapsulation alternative négociée|hors rôle|rtl/src/eth_tx32.rs|Aucune émission dans ce format.
+1071|1|40-48|DESCRIPTION|Somme en complément à un et insertion|établi|rtl/src/ipv4_tx32.rs|Le générateur omet le champ nul de la somme avant pliage et complément.
+1071|1|50-53|DESCRIPTION|Vérification champ inclus|établi|rtl/tests/ipv4_native32.rs|Le banc parcourt aussi les longueurs d’options avec attentes pour UDP et ICMP.
+1071|1|65-78|DESCRIPTION|Dernier octet impair et report circulaire|établi|rtl/src/csum32.rs|Les masques conservent la position des octets significatifs avant le pliage.
+1071|2|100-109,123-132,154-169|DESCRIPTION|Composition des sommes partielles et parité|limité|docs/reports/rfc-20261230/matrix.md|Les découpages et permutations exercés valident les exemples choisis.
+1071|3|246-264|EXEMPLE|Vecteur numérique de référence|établi|docs/reports/rfc-20261230/matrix.md|Le vecteur publié fournit 0x220d après complément.
+1122|2.3.1|1209,1218|MUST|Encapsulation à remorque si activée|hors rôle|rtl/src/eth_tx32.rs|Aucune négociation ni activation de ce format.
+1122|2.3.2.1|1287-1289|MUST|Éviction ARP|établi|rtl/src/arp32.rs|Grâce au compteur d’âge saturant, une entrée expirée ne bloque plus une nouvelle résolution.
+1122|2.3.2.1|1288-1289|SHOULD|Délai ARP configurable|limité|rtl/src/arp.rs|Les constantes du profil déterminent le délai à la génération.
+1122|2.3.2.1|1291-1294|MUST|Limiter les demandes répétées pour une même cible|établi|docs/reports/r02-20270101/voisinage/README.md|Garde partagée par prochain saut. Pour quatre amonts sur la même passerelle, 8 ARP sur 8 fenêtres et 256 consultations. La temporisation porte sur l’admission NET.
+1122|2.3.2.2|1375-1378|SHOULD|Conserver un paquet en attente de résolution|limité|rtl/src/ntp_client32.rs|La sonde est construite après résolution. Aucune file générique de datagrammes par cible.
+1122|2.3.3|1399-1401,1430-1433|MUST|Ethernet RFC 894 et résolution ARP|établi|docs/reports/network-20261230/README.md|Les campagnes associent requêtes et réponses IPv4 aux échanges ARP sur Ethernet.
+1122|2.3.3|1402-1403|SHOULD|Réception mixte avec encapsulation 1042|écart|rtl/src/eth_rx32.rs|Ethernet II seul. Les trames LLC/SNAP ne livrent pas de datagramme au service.
+1122|2.3.3|1409-1411,1427|MUST|Sélection entre deux encapsulations et paramètres 802|hors rôle|rtl/src/eth_tx32.rs|Aucun émetteur alternatif.
+1122|2.4|1469-1470|MUST|Indication de diffusion à la couche IP|établi|rtl/src/ip_rx32.rs|La destination Ethernet et l’indication de groupe sont disponibles avant admission.
+1122|2.4|1490-1491|MUST|Service demandé transmis à la liaison|écart|rtl/src/ipv4_tx32.rs|Le descripteur Ethernet ne porte pas le TOS, fixé à zéro dans le datagramme.
+1122|2.4|1493-1494|MUST NOT|Échec ARP sans destination inaccessible immédiate|établi|rtl/src/arp32.rs|Une consultation infructueuse permet la résolution. Elle ne produit aucune erreur ICMP.
+1122|3|1578-1580,1662-1664|MUST|Hôte terminal IP et ICMP|limité|rtl/src/ip_rx32.rs|Les chemins UDP et ICMP existent, sans fonction de relais. Voir les limites ICMP par type.
+1122|3|1671-1674|SHOULD|Diagnostic des rejets silencieux|écart|rtl/src/ip_rx32.rs|Le filtre vide les paquets rejetés. Aucun journal de leur contenu ni compteur agrégé de rejets IP dans la télémétrie. Cela limite le diagnostic opérateur.
+1122|3.2.1.1|1686-1687|MUST|Version autre que quatre|établi|rtl/src/ip_rx32.rs|Une version incorrecte empêche la livraison sans réponse.
+1122|3.2.1.2|1691-1693|MUST|Somme IP de chaque paquet reçu|établi|rtl/src/ip_rx32.rs|La validation couvre aussi tous les mots d’options avant admission.
+1122|3.2.1.3|1736,1744,1750,1759,1764,1780,1786,1805|MUST NOT|Sources spéciales sur le réseau|établi|rtl/src/config.rs|Dans le profil retenu l’adresse statique est une adresse individuelle du LAN. Ne pas extrapoler à une configuration arbitraire.
+1122|3.2.1.3|1800-1803|MUST|Sous-réseau local|établi|rtl/src/ntp_client32.rs|L’adresse et le masque déterminent le prochain saut des sondes.
+1122|3.2.1.3|1809-1817|MUST|Destination locale|limité|rtl/src/ip_rx32.rs|L’unicast exige la destination configurée. Le profil exclut la diffusion et le multicast IPv4.
+1122|3.2.1.3|1843-1846|MUST|Rejet des sources interdites|limité|rtl/src/ip_rx32.rs|Les préfixes zéro, boucle locale et classes D et E sont filtrés. Le test ne dépend pas du masque et ne couvre donc pas toutes les diffusions dirigées.
+1122|3.2.1.6|1940-1943|MUST|Choix du TOS à l’émission|écart|rtl/src/ipv4_tx32.rs|Valeur par défaut zéro respectée, sans sélection par datagramme.
+1122|3.2.1.6|1942,1957|SHOULD|Traitement du TOS reçu|limité|rtl/src/ip_rx32.rs|Pas de conversion historique ni de restitution du champ au transport.
+1122|3.2.1.7|1977-1978|MUST NOT|TTL nul en émission|établi|rtl/src/ipv4_tx32.rs|TTL fixé à 64.
+1122|3.2.1.7|1980-1981|MUST NOT|Livraison finale avec TTL inférieur à deux|écart|rtl/src/ip_rx32.rs|TTL un accepté. Le filtre rejette TTL zéro contrairement à la lecture littérale de cette clause.
+1122|3.2.1.7|1983-1986|MUST|Réglage du TTL|écart|rtl/src/ipv4_tx32.rs|Constante commune sans commande du transport.
+1122|3.2.1.8|2029-2031|MUST|Options choisies par le transport|P2|rtl/src/ipv4_tx32.rs|R05. L’en-tête émis a cinq mots.
+1122|3.2.1.8|2033-2038|MUST|Interprétation et remise des options hors NOP et fin|P2|rtl/src/ip_rx32.rs|R05. L’analyse structurelle ne livre pas les options au transport ni à ICMP.
+1122|3.2.1.8|2091-2092|MUST|Option obsolète de flux|limité|rtl/src/ip_rx32.rs|Les options ordinaires bien formées sont absorbées. Aucun traitement spécifique du flux.
+1122|3.2.1.8|2097-2115|MUST|Route source en émission et en retour|P2|rtl/src/ip_rx32.rs|R05. Les deux options de routage par source sont écartées.
+1122|3.2.1.8|2174-2177,2190-2196|MUST|Inscription et format d’horodatage IP|P2|rtl/src/ip_rx32.rs|R05. Aucune date inscrite dans une option IP.
+1122|3.2.2|2222-2223|MUST|Type ICMP inconnu|établi|rtl/src/icmp_echo32.rs|Aucune réponse hors demande Echo valide. Le flux diagnostique reste interne.
+1122|3.2.2|2225-2228,2236-2237|MUST|Contenu des citations en erreur ICMPv4 émise|hors rôle|rtl/src/icmp_echo32.rs|Aucun chemin d’émission d’erreur ICMPv4. Voir séparément les obligations de génération.
+1122|3.2.2|2230-2234|MUST|Aiguillage des erreurs vers UDP|établi|rtl/src/ntp_icmp.rs|La citation identifie le protocole 17 et les adresses des paquets produits par le service.
+1122|3.2.2|2249-2264|MUST NOT|Interdictions d’émission d’erreur|établi|rtl/src/icmp_echo32.rs|Aucune émission d’erreur IPv4, y compris en réponse à une autre erreur.
+1122|3.2.2.1|2322-2331|SHOULD|Protocole ou port inaccessible|écart|rtl/src/ip_rx32.rs|Silence en IPv4. L’émission de ces erreurs en IPv6 ne couvre pas IPv4.
+1122|3.2.2.1|2333-2339|MUST|IC4 remise des destinations inaccessibles|établi|rtl/src/ntp_icmp.rs|Le type 3 est présenté à l’application pour les citations UDP identifiables du profil, y compris le port inaccessible.
+1122|3.2.2.1|2344-2347|MUST NOT|Interprétation des indications transitoires|établi|rtl/src/ntp_icmp.rs|Les diagnostics ne condamnent pas un amont et ne changent pas les états de sondage.
+1122|3.2.2.2|2351-2352|SHOULD NOT|Émission de Redirect|établi|rtl/src/icmp_echo32.rs|Aucune redirection émise.
+1122|3.2.2.2|2354-2357,2370-2374|MUST|Mise à jour des routes sur Redirect|écart|rtl/src/ntp_icmp.rs|Une redirection peut être signalée. La passerelle statique ne change pas.
+1122|3.2.2.3|2385-2389|MUST|Source Quench dans le texte historique|hors rôle|rtl/src/ntp_icmp.rs|La [RFC 6633 §5](https://www.rfc-editor.org/rfc/rfc6633.html#section-5) précise la règle pour UDP. UDP doit ignorer ces messages. Le type 4 ne produit aucune notification.
+1122|3.2.2.4|2413-2415|MUST|Remise de Time Exceeded|établi|rtl/src/ntp_icmp.rs|Type 11 transmis pour les citations UDP du profil.
+1122|3.2.2.5|2442-2444|SHOULD|Émission de Parameter Problem|écart|rtl/src/icmp_echo32.rs|Aucune génération de type 12.
+1122|3.2.2.5|2443-2445|MUST|Remise de Parameter Problem|établi|rtl/src/ntp_icmp.rs|Type 12 transmis pour les citations UDP du profil.
+1122|3.2.2.6|2463-2465,2492-2494|MUST|Serveur Echo et adresse de réponse|établi|rtl/src/icmp_echo32.rs|Réponse unicast à la source. Une seule destination locale IPv4 est admise.
+1122|3.2.2.6|2496-2500|MUST|Retour des données Echo|établi|docs/reports/network-20261230/length/README.md|Échos vérifiés jusqu’à la MTU sans fragmentation.
+1122|3.2.2.6|2465-2467,2502-2504|SHOULD|Interface utilisateur des demandes et retours Echo|limité|rtl/src/icmp_echo32.rs|Aucun demandeur Echo local ni interface de ping sortant.
+1122|3.2.2.6|2507-2511|SHOULD|Restitution des options de date et route enregistrée dans Echo|P2|rtl/src/ipv4_tx32.rs|R05. Aucune option en retour.
+1122|3.2.2.6|2513-2515|MUST|Route inverse Echo|P2|rtl/src/ip_rx32.rs|R05. Route source rejetée.
+1122|3.2.2.7|2518|SHOULD NOT|Messages Information|établi|rtl/src/icmp_echo32.rs|Aucun traitement de ces messages.
+1122|3.2.2.8|2531,2556,2561,2569,2580,2584|MUST|Si ICMP Timestamp est offert|hors rôle|rtl/src/icmp_echo32.rs|Cette fonction facultative est absente. La datation NTP est indépendante.
+1122|3.2.2.9|2605-2619|MUST|Masque statique et choix du mode|limité|rtl/src/config.rs|Masque configuré à la génération, aucun choix de découverte dynamique.
+1122|3.2.2.9|2624,2626,2635,2642,2647,2664,2666,2678|MUST|Demande dynamique ou agent de masque|hors rôle|rtl/src/icmp_echo32.rs|Aucun mode de découverte ni agent. Aucune réponse de masque émise.
+1122|3.3.1.1|2747-2754,2783-2785|MUST|Choix local ou distant|établi|rtl/src/ntp_client32.rs|Pour une sonde locale le client résout la destination directement. Sinon il résout la passerelle.
+1122|3.3.1.2|2792-2795,2839-2842|MUST|Cache de routes et passerelles multiples|écart|rtl/src/config.rs|Une passerelle statique. Le cache ARP ne constitue pas un cache de routes.
+1122|3.3.1.4|2999-3002,3019,3025,3030,3036|MUST|Détection de panne du prochain saut|limité|rtl/src/ntp_client32.rs|Les échecs de résolution ou de sondage ne diagnostiquent pas isolément la panne d’une passerelle.
+1122|3.3.1.5|3213-3215|MUST|Bascule vers une autre passerelle|écart|rtl/src/config.rs|Aucune passerelle de repli.
+1122|3.3.1.6|3260-3269|MUST|Saisie des paramètres réseau|limité|rtl/src/config.rs|Adresse, masque et passerelle configurables à la génération. Pas de liste ordonnée de passerelles.
+1122|3.3.2|3281-3288|MUST|IP4-1 réassemblage et capacité minimale|P2|docs/reports/network-20261230/ip/README.md|R04. Les fragments sont ignorés dans les deux ordres, sans perturber le datagramme suivant.
+1122|3.3.2|3327-3329|MUST|Capacité de réception fournie au transport|P2|docs/reports/r02-20261231/README.md|R04. Aucune capacité de réassemblage à communiquer.
+1122|3.3.2|3337-3344|MUST|IP4-2 expiration et notification si fragment initial reçu|P2|docs/reports/r02-20261231/README.md|R04. Ni état de réassemblage ni notification d’expiration.
+1122|3.3.3|3393-3403,3407-3410|MUST|Taille admissible à l’émission sans fragmentation locale|limité|rtl/src/udp4_tx32.rs|Le plafond de données est fixe. Aucune interrogation de taille par destination.
+1122|3.3.3|3415-3417|SHOULD|Destination distante sans MTU connue|établi|rtl/src/udp4_tx32.rs|Les datagrammes NTP produits restent sous 576 octets.
+1122|3.3.3|3431-3433|MUST|MTU réglable|écart|rtl/src/eth_tx32.rs|MTU Ethernet fixe du profil.
+1122|3.3.4.2|3609,3617,3622|MUST|Choix de la source parmi plusieurs interfaces|hors rôle|rtl/src/config.rs|Une seule adresse IPv4 et un seul lien.
+1122|3.3.5|3792,3799,3804,3825,3842,3855-3859|MUST|Acheminement des routes par source|P2|rtl/src/ip_rx32.rs|R05. Rejet avant livraison. Aucun relais assuré par le terminal.
+1122|3.3.6|3882-3886,3901-3902|MUST|Reconnaissance des formes de diffusion IPv4|écart|rtl/src/ip_rx32.rs|Le profil unicast écarte les diffusions au lieu de les livrer.
+1122|3.3.6|3908-3910|MUST|Diffusion Ethernet à destination IP de groupe|hors rôle|rtl/src/ipv4_tx32.rs|Pas d’émission IPv4 en diffusion dans le profil.
+1122|3.3.6|3912-3914|SHOULD|Unicast IP reçu en diffusion Ethernet|établi|rtl/src/ip_rx32.rs|Le filtre de groupe élimine ces datagrammes.
+1122|3.3.7|3939,3977,4002|SHOULD|Multicast IPv4 local|hors rôle|rtl/src/ip_rx32.rs|Service limité à l’unicast IPv4.
+1122|3.3.8|4021-4023|MUST|Renvoi d’erreurs quand praticable|limité|rtl/src/icmp_echo32.rs|Aucune erreur générée en IPv4. Les datagrammes refusés peuvent rester sans diagnostic distant.
+1122|3.4|4033-4039,4085-4087|MUST|Interface IP complète|écart|rtl/src/ip_rx32.rs|La destination est conservée. L’accès aux paramètres par paquet et aux options reste incomplet.
+1122|3.4|4140-4143|MUST|Demande ICMP depuis le transport|écart|rtl/src/icmp_echo32.rs|Aucune commande UDP pour émettre une erreur IPv4 ou une interrogation.
+1122|3.4|4153-4161|MUST|IC4 remise de la citation complète au transport|établi|rtl/src/icmp_echo32.rs|Chaque mot accepté, son masque d’octets et le verdict final restent disponibles. La synthèse diagnostique intervient après cette interface.
+1122|4.1.3.1|4526-4529|SHOULD|Port UDPv4 fermé|écart|rtl/src/udp_rx32.rs|Aucune réponse Port Unreachable en IPv4.
+1122|4.1.3.2|4533-4534|MUST|IP4-3 remise des options à l’application|P2|rtl/src/udp_rx32.rs|R05. Les options IP ne traversent pas UDP en réception.
+1122|4.1.3.2|4536-4539|MUST|IP4-4 sélection et transmission des options|P2|rtl/src/ipv4_tx32.rs|R05. Aucun choix d’option par l’application à l’émission.
+1122|4.1.3.3|4565-4568|MUST|IC4 notification à l’application|établi|rtl/src/ntp_icmp.rs|Les erreurs identifiables passent à l’application par un canal indépendant. Une citation tardive ne modifie pas une association.
+1122|4.1.3.4|4584-4587|MUST|Génération par défaut|établi|rtl/src/udp4_tx32.rs|La somme est systématique.
+1122|4.1.3.4|4589-4593|MUST|Élimination des sommes présentes incorrectes|établi|docs/reports/network-20261230/README.md|Le banc isole l’erreur UDP d’une erreur de FCS. L’absence de somme reste admise en IPv4.
+1122|4.1.3.4|4617-4622|must|Encodage de zéro calculé|établi|rtl/src/udp4_tx32.rs|Le résultat nul est émis sous forme de seize bits à un.
+1122|4.1.3.5|4626-4635,4639-4641|MUST|Destination précise et sélection de source|limité|rtl/src/udp_rx32.rs|Destination disponible à la réception. Le profil n’offre pas d’adresse IPv4 alternative.
+1122|4.1.3.6|4646-4648|must|Sources UDP invalides|limité|rtl/src/ip_rx32.rs|La validation relève d’IP. Même réserve sur les diffusions dirigées qu’au §3.2.1.3.
+1122|4.1.3.6|4650-4651|MUST|Adresse source locale|établi|rtl/src/ipv4_tx32.rs|Tous les datagrammes émis utilisent l’adresse de l’interface.
+1122|4.1.4|4655-4656,4668-4673|MUST|Services de l’interface UDP générale|limité|rtl/src/ntp_icmp.rs|Le canal d’erreur dessert NTP. Pas d’interface générale de consultation des tailles et routes.
+1122|4.1.4|4675-4678|MUST|Sélection du TTL, TOS et options UDP|écart|rtl/src/ipv4_tx32.rs|Valeurs fixes. La partie options est suivie en R05.
+1122|4.2|4846,4852|DESCRIPTION|Connexions TCP|hors rôle|rtl/src/ip_rx32.rs|Aucun chemin TCP dans le service UDP.
+1624|3|119-132|DESCRIPTION|Correction incrémentale après transformation IP|hors rôle|rtl/src/ipv4_tx32.rs|Aucun transfert IP. La somme de chaque en-tête émis est calculée entièrement.
+1624|5|184-194|DESCRIPTION|Contrôle des deux représentations de zéro|établi|docs/reports/rfc-20261230/matrix.md|Le banc après modification de TTL vérifie les deux représentations valides et le rejet de la somme périmée.
+1624|9|254-256|recommended|Mise à jour incrémentale de la somme Internet|limité|rtl/src/icmp_echo32.rs|Pour Echo la correction est spécialisée au changement de type. Le témoin IPv4 du §5 ne prouve pas tous les cas de cette opération ICMP.
+2474|3|365-376,404-408|MUST|Classement par DSCP complet sans les deux autres bits|hors rôle|rtl/src/ip_rx32.rs|Aucun classement pour relais différencié. Le terminal livre indépendamment du DSCP.
+2474|3|413-417|MUST|Table configurable du traitement par saut|hors rôle|rtl/src/ip_rx32.rs|Aucune fonction de nœud DiffServ revendiquée.
+2474|3|429-432|MUST NOT|Code inconnu en entrée|établi|docs/reports/rfc-20261230/matrix.md|Les 64 DSCP permettent la livraison NTP IPv4. Aucune conclusion sur un relais.
+2474|4.1|482-484,501-503|RECOMMENDED|Marquage par défaut|établi|rtl/src/ipv4_tx32.rs|DSCP émis égal à zéro. Aucune garantie de traitement par les nœuds traversés.
+2474|4.2.2.1|597-604|MUST|Classes de priorité historiques|hors rôle|rtl/src/ip_rx32.rs|Aucun transfert avec sélection de classe.
+3168|5|325-333,356-358|DESCRIPTION|Signalement ECN en émission|établi|rtl/src/ipv4_tx32.rs|Les deux bits émis valent zéro, service sans ECN.
+3168|5.2|578-585|MUST NOT|Marquage ECT sans réponse aux pertes|établi|rtl/src/ipv4_tx32.rs|Le service ne positionne aucun des deux codes ECT.
+3168|5.3|611-616,624-633|MUST NOT|Conservation des indications de congestion au réassemblage|P2|rtl/src/ip_rx32.rs|R04. Aucun paquet recomposé. Garder la distinction entre rejet complet et perte des indications à la recomposition.
+3168|6.1|693-696,847-849|MUST NOT|Négociation ECN pour TCP|hors rôle|rtl/src/ip_rx32.rs|Aucun transport TCP.
+3168|9.1.1|1519,1537-1538|MUST|Encapsulation en tunnel|hors rôle|rtl/src/ipv4_tx32.rs|Aucun tunnel IP ni IPsec.
+3168|17|2480-2493|DESCRIPTION|Somme IPv4 après marquage|établi|docs/reports/rfc-20261230/matrix.md|Le banc joue le rôle du routeur. Le terminal accepte le passage à CE avec somme mise à jour et rejette la somme périmée.
+5227|1.3|365-374|DESCRIPTION|Applicabilité sur Ethernet|établi|rtl/src/arp32.rs|Le profil associe IPv4 et ARP sur Ethernet. L’adresse statique ne prouve aucune procédure de détection de conflit.
+5227|2.1|513-522|MUST|Test de l’adresse avant usage et à la reconnexion pour un hôte ACD|écart|rtl/src/arp32.rs|Aucune vérification locale préalable par sonde. L’unicité de l’adresse configurée reste à assurer au déploiement.
+5227|2.1|524-527|MUST NOT|Sondage périodique de sa propre adresse|établi|rtl/src/arp32.rs|Aucun sondage ACD périodique. Les résolutions des prochains sauts ont un autre objet.
+5227|2.1.1|532-541|MUST|Format des sondes ACD locales|écart|rtl/src/arp32.rs|L’émetteur de résolution emploie son adresse locale. Aucune séquence de sondes avec source IPv4 nulle.
+5227|2.1.1|543-549|should|Temporisation et répétition des sondes ACD|écart|rtl/src/arp32.rs|Aucune attente aléatoire ni série de sondes de l’adresse candidate.
+5227|2.1.1|551-558|MUST|Détection d’une adresse déjà utilisée pendant le sondage|écart|rtl/src/arp32.rs|Aucun état de vérification préalable ni rejet de la configuration sur ce critère.
+5227|2.1.1|567-572|SHOULD|Détection de sonde concurrente avant usage|écart|rtl/src/arp32.rs|Le répondant en service ne départage pas deux adresses candidates lors du démarrage.
+5227|2.1.1|586-592|MUST|Limitation des essais après conflits répétés|hors rôle|rtl/src/arp32.rs|Aucune boucle de choix automatique d’une autre adresse.
+5227|2.3|636-646|MUST|Annonce de prise d’adresse|écart|rtl/src/arp32.rs|Aucune annonce ACD en début de service. Les voisins peuvent conserver une ancienne correspondance.
+5227|2.4|655-666,692-694,709-724|MUST|Conflit en cours de service et défense|écart|rtl/src/arp32.rs|Aucune stratégie ACD d’abandon ou de défense temporisée. Une réponse à une demande ARP ne démontre pas cette fonction.
+5227|2.5|757-767|MUST|Répondre aux requêtes ordinaires pour une adresse déjà en service|établi|rtl/src/arp32.rs|Une requête valide pour l’adresse locale déclenche une réponse au demandeur.
+5227|2.5|757-767|MUST|Répondre aux sondes de tiers à source IPv4 nulle|établi|docs/reports/rfc-20261230/matrix.md|Le scénario classé en 2.1.1 teste le tiers qui découvre l’adresse occupée. La preuve du répondant relève de 2.5.
+5227|2.6|823-826|SHOULD NOT|Diffusion systématique des réponses|établi|rtl/src/arp32.rs|Une réponse vise la MAC du demandeur.
+6864|4.1|354-355|MUST NOT|Usage de l’identifiant pour dédoublonner|établi|docs/reports/rfc-20261230/matrix.md|Des identifiants atomiques répétés ne suppriment pas les requêtes NTP.
+6864|4.1|375-376|MUST|Ignorer l’identifiant atomique|établi|rtl/src/ip_rx32.rs|Le champ contribue à la somme d’en-tête sans déterminer l’admission ni l’association.
+6864|4.2|421-423|MUST NOT|Réutilisation à la retransmission non atomique|hors rôle|rtl/src/ipv4_tx32.rs|Seuls des datagrammes atomiques sont émis.
+6864|4.3|438-441|MUST NOT|Répétition d’identifiant pour un flux non atomique|hors rôle|rtl/src/ipv4_tx32.rs|DF vaut un, MF et décalage sont nuls. L’identifiant zéro peut être commun aux paquets émis.
+6864|4.3|458|MUST NOT|Fragmentation lorsque DF vaut un|établi|rtl/src/ipv4_tx32.rs|Le générateur n’émet aucun fragment.
+6864|4.3|460|MUST NOT|Suppression de DF en transit|hors rôle|rtl/src/ip_rx32.rs|Le terminal ne relaie aucun paquet.
+6864|5.2|542-546|MUST|Cadence permettant l’unicité des identifiants non atomiques|hors rôle|rtl/src/ipv4_tx32.rs|Aucune source non atomique. La limitation NTP répond à un autre besoin.
+6864|5.2|550-553|SHOULD|Intégrité au-dessus d’IPv4|limité|docs/reports/network-20261230/README.md|Contrôle UDP lorsqu’une somme est présente. Le service mixte admet les messages clairs sans somme UDP en IPv4.
+6864|5.3.1|625-628|MUST|Réécriture des adresses en transit|hors rôle|rtl/src/ip_rx32.rs|Aucun mécanisme de traduction d’adresses.

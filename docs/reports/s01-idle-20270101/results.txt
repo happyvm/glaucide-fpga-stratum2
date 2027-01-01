@@ -1,0 +1,36 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+compact ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+SFD 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+gaps PASS
+gaps assertions 53
+gaps_cover PASS
+gaps_bad rejected
+chan PASS
+chan assertions 1
+chan_cover PASS
+chan_bad rejected
+fcs PASS
+fcs assertions 3
+fcs_cover PASS
+cross PASS
+cross assertions 24
+cross_cover PASS
+busy PASS
+busy assertions 49
+busy_cover PASS
+busy_bad rejected
+unread, bytes, minimum MAC accepts, minimum span (ns), startup ceiling (ns) 644 2453 2439 195040 4830
+distinct slots, earliest FCS, earliest arbiter NET offset 8192 7872 7869
+required late missing header/payload cycles >= 836 * N - 109372
+hypothetical missing budget per frame 0 first excluded number of complete refusals 131
+hypothetical missing budget per frame 64 first excluded number of complete refusals 192
+hypothetical missing budget per frame 128 first excluded number of complete refusals 349
+hypothetical missing budget per frame 208 first excluded number of complete refusals 28748
+line 40 cases per profile eligible=160 delayed=0 max_wait=0 wait_net=0 reserved_net=0 max_open=0 stall_net=0 max_age_ns=0 idle_waits=0 idle_tx=0 blocked=0 idle_blocked=0 word=0 idle_word=0 terminal=0 idle_terminal=0 prefix=0 idle_prefix=0 no_header=0 idle_no_header=0 no_payload=0 idle_no_payload=0
+queue 20 cases per profile eligible=120 delayed=90 max_wait=7537 wait_net=348629 reserved_net=19840 max_open=7537 stall_net=1071443 max_age_ns=20 idle_waits=0 idle_tx=0 blocked=327974 idle_blocked=0 word=20497 idle_word=0 terminal=158 idle_terminal=0 prefix=0 idle_prefix=0 no_header=0 idle_no_header=0 no_payload=0 idle_no_payload=0
+natural 4 cases per profile eligible=8 delayed=2 max_wait=48 wait_net=50 reserved_net=0 max_open=48 stall_net=0 max_age_ns=0 idle_waits=2 idle_tx=25 blocked=0 idle_blocked=0 word=26 idle_word=13 terminal=1 idle_terminal=0 prefix=1 idle_prefix=1 no_header=22 idle_no_header=11 no_payload=0 idle_no_payload=0
+poll 41 cases per profile eligible=82 delayed=24 max_wait=46 wait_net=624 reserved_net=0 max_open=46 stall_net=0 max_age_ns=0 idle_waits=24 idle_tx=312 blocked=0 idle_blocked=0 word=444 idle_word=228 terminal=24 idle_terminal=0 prefix=12 idle_prefix=12 no_header=144 idle_no_header=72 no_payload=0 idle_no_payload=0
+total 105 cases per profile eligible=370 delayed=116 max_wait=7537 wait_net=349303 reserved_net=19840 max_open=7537 stall_net=1071443 max_age_ns=20 idle_waits=26 idle_tx=337 blocked=327974 idle_blocked=0 word=20967 idle_word=241 terminal=183 idle_terminal=0 prefix=13 idle_prefix=13 no_header=166 idle_no_header=83 no_payload=0 idle_no_payload=0

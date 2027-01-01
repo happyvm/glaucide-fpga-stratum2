@@ -1,0 +1,15 @@
+tap4 PASS
+4 PASS
+4_cover PASS
+4_bad rejected
+tap6 PASS
+6 PASS
+6_cover PASS
+6_bad rejected
+limit PASS
+limit_bad rejected
+tap4 6 assertions
+tap6 6 assertions
+4 14 assertions
+6 14 assertions
+limit 29 assertions

@@ -1,0 +1,9 @@
+PASS E=16 S=1 Hz=300000 baud=100000 period=1500 interrupt=107 cycles=13979 complete_bytes=314
+PASS E=32 S=27 Hz=300000 baud=100000 period=17000 interrupt=8401 cycles=75991 complete_bytes=1070
+PASS E=32 S=45 Hz=300000 baud=100000 period=30000 interrupt=21595 cycles=133207 complete_bytes=1394
+PASS E=32 S=45 Hz=300000 baud=100000 period=21608 interrupt=139 cycles=86575 complete_bytes=1394
+PASS E=32 S=45 Hz=300000 baud=100000 period=1 interrupt=713 cycles=43935 complete_bytes=1394
+PASS E=2 S=1 Hz=300000 baud=100000 period=1 interrupt=109 cycles=2039 complete_bytes=62
+PASS E=1 S=2 Hz=300000 baud=100000 period=962 interrupt=960 cycles=4812 complete_bytes=62
+PASS E=1 S=1 Hz=300000 baud=100000 period=2 interrupt=1 cycles=1376 complete_bytes=44
+PASS E=32 S=45 Hz=50000000 baud=115200 period=50000000 interrupt=0 cycles=103025680 complete_bytes=1394

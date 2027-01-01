@@ -1,0 +1,43 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+compact ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+SFD 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+pace PASS
+pace 37
+restart PASS
+first_cost rejected
+echo PASS
+echo 6
+body PASS
+lost_end rejected
+quote PASS
+quote 16
+local PASS
+oversize rejected
+profiles identical, cases 40 target 15
+residual, in transit, strict progress 757 20 778
+bounds in ns 319100 327420
+columns: target min/max and all phases min/max
+resume_ns -14 0 -14 25
+rx_end_ns -75433 -75433 -75433 -75433
+rx_push_ns -75313 -75313 -75313 -75313
+rx_pop_ns 151890 151910 151890 151930
+rx_fcs_ns 160460 160480 160460 160500
+rx4_ns 164540 164560 164540 164580
+echo_end_ns 165160 165180 165160 165200
+ip4_end_ns 165780 165800 165780 165820
+quote_end_ns 301160 301180 301160 301200
+echo_blocked_net 7891 7892 7891 7893
+arp0_net 220 221 220 222
+arp1_net 556 557 556 558
+echo_net 8556 8557 8556 8558
+error_net 15356 15357 15356 15358
+poll_net 15900 15901 15900 15902
+take_net 15901 15902 15901 15903
+slack_net 481 482 480 482
+credit757_ns 317910 317930 317910 317950
+credit778_ns 326230 326250 326230 326270
+credits_window 782 782 782 782
+max_delay_ns 730 740 730 740

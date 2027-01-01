@@ -1,0 +1,5 @@
+variant,fault,result,step
+banks,tail,rejected,2
+banks,idle,rejected,1
+banks,pop,rejected,2
+banks,full,rejected,3

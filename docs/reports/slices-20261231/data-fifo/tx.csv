@@ -1,0 +1,9 @@
+unit,model,phase_ns,writer_edges,tx_edges,tagged,coincident_commit
+arty_top_core_tx_path_store,rtl,0,34043,8242,79,1
+arty_top_core_tx_path_store,rtl,8,33854,8195,79,1
+arty_top_core_tx_path_store,rtl,21,33853,8195,79,1
+arty_top_core_tx_path_store,rtl,39,33854,8195,79,1
+arty_top_core_tx_path_store,mapped,0,34043,8242,79,1
+arty_top_core_tx_path_store,mapped,8,33854,8195,79,1
+arty_top_core_tx_path_store,mapped,21,33853,8195,79,1
+arty_top_core_tx_path_store,mapped,39,33854,8195,79,1

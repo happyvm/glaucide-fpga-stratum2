@@ -167,11 +167,17 @@ struct Out {
     sent: Vec<Sent>,
     /// (cycle, ip, mac) seen on icmpv6's `learn` output.
     learns: Vec<(usize, u128, u64)>,
+    /// (stale, router) on the same accepted transactions.
+    learn_flags: Vec<(bool, bool)>,
     /// (cycle, found, mac) of the cache.
     rsp: Vec<(usize, bool, u64)>,
 }
 
 fn run(b: &Bench) -> Out {
+    run_with_cache::<ntp_fpga::arp::Board>(b)
+}
+
+fn run_with_cache<T: ntp_fpga::arp::ArpTiming>(b: &Bench) -> Out {
     let (mac_o, mac1) = signal::<U<48>, DefaultClock>();
     let mac2 = mac1.clone();
     let (sn_o, sn1) = signal::<U<24>, DefaultClock>();
@@ -224,7 +230,7 @@ fn run(b: &Bench) -> Out {
         Icmpv6::default(),
         Ipv6Tx::default(),
         TxArb::default(),
-        NbrCache::default(),
+        ntp_fpga::nbr_cache::NbrCacheWith::<T>::default(),
     );
     let mut sim = Running::new(join2(
         join2(
@@ -277,6 +283,7 @@ fn run(b: &Bench) -> Out {
         if fwd.is_none() {
             if let Some(l) = ln_r.recv() {
                 out.learns.push((t, l.ip.raw(), l.mac.raw() as u64));
+                out.learn_flags.push((l.stale.to_bool(), l.router.to_bool()));
                 fwd = Some(l);
             }
         }
@@ -447,8 +454,7 @@ fn resolve_waits_for_an_na_in_progress() {
 // ------------------------------------------------------------ learning from NA
 
 /// Frames fed 120 cycles apart, starting at 200; `resolve` (a target) is
-/// solicited at cycle 0 (F5: a Neighbor Advertisement is learnt only as the
-/// answer to our own solicitation).
+/// solicited at cycle 0. Only an outstanding target can be learned.
 fn learns_for(resolve: Option<u128>, frames: Vec<Vec<u8>>) -> Out {
     let n = frames.len();
     run(&bench(
@@ -500,9 +506,12 @@ fn na_learning_table() {
         ("S=1 R=1 O=0", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0xc0, &tlla, PEER, GUA)), PEER, Some((PEER, AA_MAC))),
         ("SLLA ignored in NA", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &opt(1, AA_MAC), GUA)), PEER, None),
         ("unknown option skipped", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &[&[9, 1, 0, 0, 0, 0, 0, 0][..], &tlla].concat(), GUA)), PEER, Some((PEER, AA_MAC))),
-        // F5: not solicited.
-        ("S=0 O=0", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0, &tlla, PEER, GUA)), PEER, None),
-        ("S=0 O=1", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0x20, &tlla, PEER, GUA)), PEER, None),
+        ("S=0 O=0", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0, &tlla, PEER, GUA)), PEER, Some((PEER, AA_MAC))),
+        ("S=0 O=1", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0x20, &tlla, PEER, GUA)), PEER, Some((PEER, AA_MAC))),
+        ("S=1 to all nodes", eth6(0x3333_0000_0001, PEER, ALL_NODES, 255, &ok_msg(PEER, &tlla, ALL_NODES)), PEER, None),
+        ("S=0 to solicited-node", eth6(sn_mac(GUA), PEER, sn_of(GUA), 255, &na_msg(PEER, 0, &tlla, PEER, sn_of(GUA))), PEER, None),
+        ("S=0 source differs from target", eth6(MAC, PEER, GUA, 255, &na_msg(FAR, 0, &tlla, PEER, GUA)), FAR, None),
+        ("S=0 unrelated target", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0, &tlla, PEER, GUA)), FAR, None),
         ("R flag only", eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0x80, &[], PEER, GUA)), PEER, None),
         ("target differs from source", eth6(MAC, PEER, GUA, 255, &ok_msg(FAR, &tlla, GUA)), FAR, None),
         ("NA for another target than the one resolved", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &tlla, GUA)), PEER_LL, None),
@@ -519,13 +528,12 @@ fn na_learning_table() {
         ("TLLA of length 2", eth6(MAC, PEER, GUA, 255, &ok_msg(PEER, &long, GUA)), PEER, None),
     ];
     for (what, f, resolving, want) in cases {
-        // Each case alone, then the good NA for the same target right after
-        // (the unit recovers; after a learn the second NA is ignored: one learn
-        // per solicitation).
-        let good = na_frame(resolving, &tlla, GUA);
+        // A different TLLA on the second NA distinguishes recovery after
+        // rejection from accidental acceptance of the first frame.
+        let good = na_frame(resolving, &opt(2, PEER_MAC), GUA);
         let o = learns_for(Some(resolving), vec![f, good]);
         check_frames(what, &o.sent, &[exp_ns(resolving, ns_src(resolving))]);
-        let w = want.unwrap_or((resolving, AA_MAC));
+        let w = want.unwrap_or((resolving, PEER_MAC));
         let got: Vec<(u128, u64)> = o.learns.iter().map(|(_, i, m)| (*i, *m)).collect();
         // A multicast or malformed case still ends with the valid NA: learnt
         // only if the target is not multicast.
@@ -535,11 +543,14 @@ fn na_learning_table() {
 }
 
 #[test]
-fn na_unsolicited_is_never_learnt() {
-    // F5: no solicitation outstanding: a perfect NA teaches nothing, before, during
-    // or after another resolution.
+fn na_without_matching_resolution_is_not_learned() {
     let tlla = opt(2, AA_MAC);
-    let o = learns(vec![na_frame(PEER, &tlla, GUA), na_frame(PEER_LL, &tlla, LL)]);
+    let o = learns(vec![
+        na_frame(PEER, &tlla, GUA),
+        na_frame(PEER_LL, &tlla, LL),
+        eth6(MAC, PEER, GUA, 255, &na_msg(PEER, 0, &tlla, PEER, GUA)),
+        eth6(0x3333_0000_0001, PEER, ALL_NODES, 255, &na_msg(PEER, 0, &tlla, PEER, ALL_NODES)),
+    ]);
     assert!(o.learns.is_empty() && o.sent.is_empty());
     // A solicitation for PEER does not let an NA for FAR through.
     let o = learns_for(Some(PEER), vec![na_frame(FAR, &tlla, GUA), na_frame(PEER, &tlla, GUA)]);
@@ -694,7 +705,10 @@ fn cache_run_t<T: ntp_fpga::arp::ArpTiming>(s: &CacheScript, cycles: usize, rsp_
         fl_o.set(Bit::from_bool(s.flush.contains(&t)));
         if li < s.learns.len() && t >= s.learns[li].0 && lt.ready().to_bool() {
             let (_, ip, mac) = s.learns[li];
-            lt.send(NdLearn { ip: U::<128>::from(ip), mac: U::<48>::from(mac) });
+            lt.send(NdLearn {
+                ip: U::<128>::from(ip), mac: U::<48>::from(mac),
+                stale: Bit::Zero, router: Bit::Zero,
+            });
             li += 1;
         }
         if ki < s.lookups.len() && t >= s.lookups[ki].0 && kt.ready().to_bool() {
@@ -924,4 +938,47 @@ fn neighbor_renewal_after_expiry_keeps_round_robin_and_lookup_order() {
             (true, 0x22), (true, 0x33), (true, 0x44), (true, 0x55),
         ]
     );
+}
+
+#[test]
+fn na_during_resolution_sets_stale_and_router_once() {
+    for (dst, mac) in [(GUA, MAC), (ALL_NODES, 0x3333_0000_0001)] {
+        for flags in [0, 0x20, 0x40, 0x60, 0x80, 0xa0, 0xc0, 0xe0] {
+            let solicited = flags & 0x40 != 0;
+            let router = flags & 0x80 != 0;
+            if dst == ALL_NODES && solicited {
+                continue; // Covered as a rejection in na_learning_table.
+            }
+            let msg = na_msg(PEER, flags, &opt(2, AA_MAC), PEER, dst);
+            let frame = eth6(mac, PEER, dst, 255, &msg);
+            let reply = na_frame(PEER, &opt(2, PEER_MAC), GUA);
+            let result = learns_for(Some(PEER), vec![frame, reply]);
+            check_frames("one resolution", &result.sent, &[exp_ns(PEER, GUA)]);
+            let learned: Vec<_> = result.learns.iter().map(|(_, ip, mac)| (*ip, *mac)).collect();
+            assert_eq!(learned, [(PEER, AA_MAC)], "dst={dst:x} flags={flags:x}");
+            assert_eq!(result.learn_flags, [(!solicited, router)], "dst={dst:x} flags={flags:x}");
+        }
+    }
+}
+
+#[test]
+fn stale_neighbor_delay_starts_at_first_lookup_and_is_not_renewed() {
+    let msg = na_msg(PEER, 0x80, &opt(2, AA_MAC), PEER, ALL_NODES);
+    let b = Bench {
+        frames: vec![
+            (200, eth6(0x3333_0000_0001, PEER, ALL_NODES, 255, &msg)),
+            (1000, na_frame(PEER, &opt(2, PEER_MAC), GUA)),
+        ],
+        resolves: vec![(0, PEER), (800, PEER)],
+        // The first use is well after six ticks from the initial learn.
+        // Four ticks later it still hits. Seven ticks later it must miss.
+        lookups: vec![(512, PEER), (576, PEER), (624, PEER), (1320, PEER)],
+        cycles: 1400,
+        ..Default::default()
+    };
+    let o = run_with_cache::<FastAge>(&b);
+    check_frames("re-resolution", &o.sent, &[exp_ns(PEER, GUA), exp_ns(PEER, GUA)]);
+    assert_eq!(o.learn_flags, [(true, true), (false, false)]);
+    let hits: Vec<_> = o.rsp.iter().map(|&(_, found, mac)| (found, mac)).collect();
+    assert_eq!(hits, [(true, AA_MAC), (true, AA_MAC), (false, 0), (true, PEER_MAC)]);
 }

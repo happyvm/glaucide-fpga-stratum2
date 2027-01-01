@@ -12,9 +12,9 @@
 //!
 //! # Behaviour
 //!
-//! * `learn(ip, mac)` (F5/F6: `icmpv6` now only emits it for an NA that
-//!   answers its own solicitation, so no host of the link can create entries or
-//!   evict the gateway): always taken (never held back). If `ip` is already in a
+//! * `learn` is issued only for a pending target with a valid address option.
+//!   The advertisement carries the router bit and whether the mapping is
+//!   provisional. It is always taken (never held back). If `ip` is already in a
 //!   valid entry, that entry is updated in place (a MAC change replaces the old
 //!   one; no duplicate address ever exists). Otherwise the entry at the
 //!   round-robin pointer `rr` is replaced (valid or not) and `rr` advances
@@ -35,10 +35,10 @@
 //!   cycle (that learn is lost); a lookup of that cycle still sees the old
 //!   contents.
 //! * On the 128th one-second network clock tick after the write, the
-//!   mapping becomes stale. A lookup started on that edge still sees
-//!   the previous state. No autonomous resolution is generated. The
-//!   address remains allocated for an in-place update after the next
-//!   solicited advertisement. Lookups never extend the lifetime.
+//!   mapping expires. For STALE, the first lookup can use the mapping but
+//!   starts a bounded delay of five to six seconds, capped by the original
+//!   expiry. A further lookup after expiry requires fresh resolution.
+//!   Static next hops do not use Router Discovery or autonomous NUD probes.
 //!
 //! # Integration
 //!
@@ -74,6 +74,14 @@ pub struct NbrCacheWith<T: ArpTiming> {
     pub mac1: Reg<U<48>>,
     pub mac2: Reg<U<48>>,
     pub mac3: Reg<U<48>>,
+    pub stale0: Reg<Bit>,
+    pub stale1: Reg<Bit>,
+    pub stale2: Reg<Bit>,
+    pub stale3: Reg<Bit>,
+    pub router0: Reg<Bit>,
+    pub router1: Reg<Bit>,
+    pub router2: Reg<Bit>,
+    pub router3: Reg<Bit>,
     pub rr: Reg<U<2>>,
     // Monitors (check!/cover! only): the last pair learned, and whether flush was high.
     pub m_have: Reg<Bit>,
@@ -136,6 +144,12 @@ impl<T: ArpTiming> Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for
             let k2 = fresh2 & Bit::from(ip2 == lip);
             let k3 = fresh3 & Bit::from(ip3 == lip);
             let lfound = k0 | k1 | k2 | k3;
+            // Keep the first use even under output stalls. Never let a
+            // concurrent lookup age a new mapping learned on this edge.
+            let use0 = !fl & lk_take & k0 & self.stale0.get();
+            let use1 = !fl & lk_take & k1 & self.stale1.get();
+            let use2 = !fl & lk_take & k2 & self.stale2.get();
+            let use3 = !fl & lk_take & k3 & self.stale3.get();
             let lmac = mux(
                 k0,
                 mac0,
@@ -233,18 +247,28 @@ impl<T: ArpTiming> Unit<(Rx<NdLearn>, Rx<U<128>>, In<Bit>), (Tx<ArpEntry>,)> for
 
             with!(self <= {
                 age_div: mux(age_tick, U::<27>::from(0u8), age_div + U::<27>::from(1u8)),
-                age0: cache_age(self.age0.get(), age_tick, fl | w0),
-                age1: cache_age(self.age1.get(), age_tick, fl | w1),
-                age2: cache_age(self.age2.get(), age_tick, fl | w2),
-                age3: cache_age(self.age3.get(), age_tick, fl | w3),
-                w0 ? { v0: Bit::One, ip0: l.ip, mac0: l.mac },
-                w1 ? { v1: Bit::One, ip1: l.ip, mac1: l.mac },
-                w2 ? { v2: Bit::One, ip2: l.ip, mac2: l.mac },
-                w3 ? { v3: Bit::One, ip3: l.ip, mac3: l.mac },
+                age0: cache_age(self.age0.get(), age_tick, fl),
+                age1: cache_age(self.age1.get(), age_tick, fl),
+                age2: cache_age(self.age2.get(), age_tick, fl),
+                age3: cache_age(self.age3.get(), age_tick, fl),
+                use0 ? stale0: Bit::Zero,
+                use0 & Bit::from(self.age0.get() < 122u8) ? age0: U::<8>::from(122u8),
+                w0 ? { v0: Bit::One, ip0: l.ip, mac0: l.mac, stale0: l.stale, router0: l.router, age0: U::<8>::from(0u8) },
+                use1 ? stale1: Bit::Zero,
+                use1 & Bit::from(self.age1.get() < 122u8) ? age1: U::<8>::from(122u8),
+                w1 ? { v1: Bit::One, ip1: l.ip, mac1: l.mac, stale1: l.stale, router1: l.router, age1: U::<8>::from(0u8) },
+                use2 ? stale2: Bit::Zero,
+                use2 & Bit::from(self.age2.get() < 122u8) ? age2: U::<8>::from(122u8),
+                w2 ? { v2: Bit::One, ip2: l.ip, mac2: l.mac, stale2: l.stale, router2: l.router, age2: U::<8>::from(0u8) },
+                use3 ? stale3: Bit::Zero,
+                use3 & Bit::from(self.age3.get() < 122u8) ? age3: U::<8>::from(122u8),
+                w3 ? { v3: Bit::One, ip3: l.ip, mac3: l.mac, stale3: l.stale, router3: l.router, age3: U::<8>::from(0u8) },
                 ln & !any_hit ? rr: rr + 1,
                 ln ? { m_have: Bit::One, m_lip: l.ip, m_lmac: l.mac },
                 m_fl: fl,
                 fl ? {
+                    stale0: Bit::Zero, stale1: Bit::Zero, stale2: Bit::Zero, stale3: Bit::Zero,
+                    router0: Bit::Zero, router1: Bit::Zero, router2: Bit::Zero, router3: Bit::Zero,
                     v0: Bit::Zero,
                     v1: Bit::Zero,
                     v2: Bit::Zero,

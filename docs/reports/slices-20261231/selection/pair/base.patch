@@ -1,0 +1,38 @@
+--- original.rs
++++ base.rs
+@@ -423 +422,0 @@
+-    pub acc: Reg<U<70>>,
+@@ -447,0 +447,2 @@
++    /// Low 70 bits accumulate squared differences in CLU. SYS2 clears
++    /// all 95 bits before the weighted jitter sum in CMBM.
+@@ -778 +779,10 @@
+-            let acc_n = self.acc.get() + mq.zext::<70>();
++            // CLU and CMBM use the same product and never overlap. In CLU,
++            // cmb_j2 is false and truncating the sum gives the original
++            // 70-bit addition, including wraparound.
++            let ms = self.ms.get();
++            let cmb_w = s_cmbm & ph3;
++            let cmb_j2 = cmb_w & Bit::from(ms == 3);
++            let jj = self.jj.get();
++            let weighted_part = mq.zext::<95>();
++            let jj_n = jj + mux(cmb_j2, weighted_part << 34u32, weighted_part);
++            let acc_n = jj_n.slice::<0, 70>();
+@@ -841 +850,0 @@
+-            let ms = self.ms.get();
+@@ -846 +854,0 @@
+-            let cmb_w = s_cmbm & ph3;
+@@ -850 +857,0 @@
+-            let cmb_j2 = cmb_w & Bit::from(ms == 3);
+@@ -853 +859,0 @@
+-            let jj = self.jj.get();
+@@ -857,2 +862,0 @@
+-            let weighted_part = mq.zext::<95>();
+-            let jj_n = jj + mux(cmb_j2, weighted_part << 34u32, weighted_part);
+@@ -1265 +1269 @@
+-                    acc: U::<70>::from(0u8),
++                    jj: U::<95>::from(0u8),
+@@ -1273,2 +1277,2 @@
+-                clu_w ? { acc: acc_n, cq: cq + 1 },
+-                p_end ? { acc: U::<70>::from(0u8), cp: cp + 1 },
++                clu_w ? { jj: jj_n, cq: cq + 1 },
++                p_end ? { jj: U::<95>::from(0u8), cp: cp + 1 },

@@ -1,0 +1,16 @@
+compact 172 predicates PASS base and induction
+premature rejected by induction
+past rejected by induction
+late rejected by induction
+sfd 172 predicates PASS base and induction
+4 PASS
+4 36 assertions
+4_cover PASS
+4_bad rejected
+6 PASS
+6 40 assertions
+6_cover PASS
+6_bad rejected
+tail PASS
+cover PASS
+bad rejected

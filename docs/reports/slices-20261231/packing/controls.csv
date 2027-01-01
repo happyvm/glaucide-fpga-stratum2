@@ -1,0 +1,6 @@
+name,control_sets,minimum,synth_replication,phys_replication,fanout_below_4,unused_registers_in_register_slices,sys_reset_nets,sys_reset_sets,net_reset_nets,net_reset_sets,lut_ff,lut_no_ff,ff_no_lut,other,slices
+region,1234,447,102,685,219,4290,17,84,69,602,8462,1675,2810,50,12997
+region_merge,1158,496,0,662,195,4014,23,89,67,575,8514,1763,2964,74,13315
+region_nopsip,756,654,102,0,34,1984,1,32,1,176,8550,1775,2575,61,12961
+region_both,702,702,0,0,14,1817,1,32,1,176,8608,1828,2705,78,13219
+net_auto,808,622,102,84,58,2251,17,84,1,176,8366,1753,2711,54,12884

@@ -1,0 +1,6 @@
+PASS icmp6 rtl states=16 bits=737 outputs=556
+PASS icmp6 plain states=16 bits=737 outputs=556
+PASS icmp6 server states=16 bits=737 outputs=556
+PASS icmp6 native states=16 bits=737 outputs=556
+PASS icmp6 full states=16 bits=737 outputs=556
+PASS icmp6 sfd states=16 bits=737 outputs=556

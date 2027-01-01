@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Local safety checks of the generated client. Run at the repository root."""
 import argparse
+import contextlib
+import io
 from pathlib import Path
 import re
 import sys
@@ -115,6 +117,29 @@ FIXED = r"""
 """
 
 
+def gate_probe(unit):
+    """Keep the original guard contract for pre-R02 generated clients."""
+    legacy = "assign rate_open = ((group_w == 4'h0) | group_ready);"
+    guarded = "assign rate_open = (({{3{1'b0}}, exponent} >= ecur) & ((group_w == 4'h0) | group_ready));"
+    if unit.count(legacy) == 1:
+        return GATE
+    if unit.count(guarded) != 1:
+        raise ValueError("unrecognised RATE admission guard")
+    # A solo peer also waits for the registered exponent. Preserve all
+    # period, pending confirmation and round-robin checks for aliases.
+    return GATE.replace("(group_w != 0 || rate_open)",
+                        "(group_w != 0 || (rate_open == (exponent >= bound)))")
+
+
+def refresh_parts():
+    """Prove the same five conjuncts separately to bound local SAT costs."""
+    prefix, expression = REFRESH.split("wire checked = ")
+    terms = expression.strip().removesuffix(";").split("&&")
+    if len(terms) != 5:
+        raise ValueError("unexpected refresh checks")
+    return [prefix + "wire checked = " + term.strip() + ";\n" for term in terms]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("top", type=Path)
@@ -126,19 +151,25 @@ def main():
         ("codes", CODES, [("consume", "(~ignored_kod)", "1'b1")]),
         ("commit", COMMIT, [("partial", "kx3 <= enew;", "kx3 <= kx3;"),
                             ("step", "4'b1010);", "4'b1011);")]),
-        ("gate", GATE, [("fire", "& due) & rate_open", "& due) & 1'b1"),
+        ("gate", gate_probe(unit), [("fire", "& due) & rate_open", "& due) & 1'b1"),
                         ("retry", "& rt_ok) & rate_open", "& rt_ok) & 1'b1"),
-                        ("turn", "assign rate_open = ((group_w == 4'h0) | group_ready);",
-                         "assign rate_open = ((group_w == 4'h0) | (group_ready && ix != 2));")]),
+                        ("turn", "(group_w == 4'h0) | group_ready",
+                         "(group_w == 4'h0) | (group_ready && ix != 2)")]),
         ("refresh", REFRESH, [("stamp", "assign refresh = (anchors |", "assign refresh = (4'd0 |")]),
     ]
     if args.fixed:
         cases.append(("fixed", FIXED, [("shadow", "assign m_idx = (mt0 ?", "assign m_idx = (same0 ?")]))
     with tempfile.TemporaryDirectory() as work:
         for label, probe, mutations in cases:
-            check.PROBES = {"client": probe}
             print(label, end=" ", flush=True)
+            parts = refresh_parts() if label == "refresh" else [probe]
+            with contextlib.redirect_stdout(io.StringIO()):
+                for part in parts[:-1]:
+                    check.PROBES = {"client": part}
+                    check.verify(Path(work), source, "client", False)
+            check.PROBES = {"client": parts[-1]}
             check.verify(Path(work), source, "client", False)
+            check.PROBES = {"client": probe}
             for name, old, new in mutations:
                 if unit.count(old) != 1:
                     raise ValueError(f"{name} expected one mutation site, found {unit.count(old)}")

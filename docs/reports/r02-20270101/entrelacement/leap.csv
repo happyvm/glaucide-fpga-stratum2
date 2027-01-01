@@ -1,0 +1,9 @@
+mode,phase,port,slot,rx_t2,sent_t3,confirmed_t3,sfd_ns,li,stratum,saved,consumed
+plain4,0,45000,178,d93dabfff455f10d,d93dabfff4569a80,d93dabfff4569aec,71980,1,2,1,0
+plain6,0,45002,104,d93dabfff45760cf,d93dabfff458271e,d93dabfff4582789,95620,1,2,1,0
+signed4,0,45004,1024,d93dabfff458eb69,d93dabfff45a0442,d93dabfff45a0402,124020,1,2,1,0
+signed6,0,45006,1024,d93dabfff45a7602,d93dabfff45babb8,d93dabfff45bab77,149260,1,2,1,0
+plain4,1,45000,178,d93dabfff455f10d,d93dabfff4569a80,d93dabfff4569aec,1000071980,3,16,0,0
+plain6,1,45002,104,d93dabfff45760cf,d93dabfff458271e,d93dabfff4582789,1000095620,3,16,0,0
+signed4,1,45004,1024,d93dabfff458eb69,d93dabfff45a0442,d93dabfff45a0402,1000124020,3,16,0,0
+signed6,1,45006,1024,d93dabfff45a7602,d93dabfff45babb8,d93dabfff45bab77,1000149260,3,16,0,0

@@ -1,0 +1,36 @@
+metric,count_or_slack_ns,endpoints,data_ns,from,to,skew_ns
+nets,67529,,,,,
+Slice LUTs,33416,,,,,
+Slice Registers,41563,,,,,
+Slice,13240,,,,,
+Block RAM Tile,54,,,,,
+DSPs,5,,,,,
+setup,1.912,,,,,
+hold,0.006,,,,,
+pulse_width,3.000,,,,,
+all_t3_max,2.777,64,17.149,u_top/core/ef_chan/tail_v_reg_inv/C,u_top/core/server/t3p_reg[61]/D,
+all_t3_min,0.382,64,0.572,u_top/core/time_network/receive/value_reg[46]/C,u_top/core/server/t3p_reg[15]/D,
+estimate_max,7.513,64,12.417,u_top/core/lat/remaining_reg[2]/C,u_top/core/server/t3p_reg[61]/D,
+estimate_min,1.679,64,1.863,u_top/core/lat/remaining_reg[15]/C,u_top/core/server/t3p_reg[21]/D,
+fcs_max,3.000,64,16.929,u_top/core/eth_tx/fcs/st_reg[0]/C,u_top/core/server/t3p_reg[61]/D,
+fcs_min,2.035,64,2.221,u_top/core/eth_tx/fcs/st_reg[1]/C,u_top/core/server/t3p_reg[15]/D,
+metadata_max,17.687,195,2.285,u_top/core/rm_chan/tail_reg[187]/C,u_top/core/rm_chan/head_reg[187]/D,
+metadata_min,0.090,195,0.273,u_top/core/rm_chan/tail_reg[110]/C,u_top/core/rm_chan/head_reg[110]/D,
+reset_lock_max,9.066,1,0.788,u_reset/u_lock/pending_reg[1]/C,u_reset/u_lock/local_reset_reg[0]/D,
+reset_lock_min,0.112,1,0.253,u_reset/u_lock/pending_reg[1]/C,u_reset/u_lock/local_reset_reg[0]/D,
+reset_rx_max,39.105,1,0.788,u_reset/u_rx/pending_reg[1]/C,u_reset/u_rx/local_reset_reg[0]/D,
+reset_rx_min,0.162,1,0.253,u_reset/u_rx/pending_reg[1]/C,u_reset/u_rx/local_reset_reg[0]/D,
+reset_tx_max,39.104,1,0.788,u_reset/u_tx/pending_reg[1]/C,u_reset/u_tx/local_reset_reg[0]/D,
+reset_tx_min,0.163,1,0.253,u_reset/u_tx/pending_reg[1]/C,u_reset/u_tx/local_reset_reg[0]/D,
+cdc_safe,3359,,,,,
+skew_commit,,11,,,,1.239
+skew_rx_path/cred/rgray_w1,,3,,,,0.917
+skew_rx_path/cred/wgray_r1,,3,,,,0.813
+skew_rx_path/ev/rgray_w1,,3,,,,0.665
+skew_rx_path/ev/wgray_r1,,3,,,,0.826
+skew_rx_path/data/rgray_w1,,12,,,,1.485
+skew_rx_path/data/wgray_r1,,12,,,,0.906
+skew_tx_path/store/rg1,,11,,,,1.466
+skew_tx_path/store/phase1,,2,,,,0.893
+skew_commit+hreq,,12,,,,1.239
+skew_phase+sfd,,3,,,,0.979

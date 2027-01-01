@@ -1,0 +1,98 @@
+--- a/rtl/hdl/arty_debug_uart.v
++++ b/rtl/hdl/arty_debug_uart.v
+@@ -24,17 +24,6 @@
+     reg [EVENTS-1:0] events_q;
+     reg [2:0] phy_q, phy_snapshot;
+-    wire [32 * EVENTS-1:0] counts;
+-    genvar i;
+-    generate for (i = 0; i < EVENTS; i = i + 1) begin : counters
+-        reg [31:0] count;
+-        always @(posedge clk) begin
+-            if (rst) count <= 0;
+-            else if (events_q[EVENTS-1-i]) count <= count + 1'b1;
+-        end
+-        assign counts[32 * (EVENTS-i) - 1 -: 32] = count;
+-    end endgenerate
+-
+     reg [TIMER_BITS-1:0] timer;
+-    reg [32 * FIELDS-1:0] remaining;
++    reg [32 * STATUS_WORDS-1:0] remaining;
+     reg [INDEX_BITS-1:0] index;
+     reg [3:0] column;
+@@ -44,23 +33,63 @@
+     reg [9:0] serial;
+     wire start_report = timer == REPORT_CYCLES-1 && !active && bits_left == 0;
+-    // The status portion of the shifter doubles as the input register.
+-    // Capture one cycle before the count snapshot, as in the two-bank
+-    // implementation. The last byte finishes shifting out of serial with
+-    // active already low, so even back-to-back lines have a sampling slot.
++    // Fold one channel per clock into distributed RAM. For EVENTS <= 32
++    // even the shortest UART prefix allows a complete sweep (4 * 11 clocks).
++    // Keep scanning across report boundaries. A snapshot taken d clocks
++    // before visiting a channel yields intervals EVENTS-d and EVENTS+d.
++    // Thus at most 63 increments separate consecutive samples.
++    localparam integer ADDR = EVENTS > 1 ? $clog2(EVENTS) : 1;
++    localparam integer LOW = ADDR + 1;
++    localparam [ADDR-1:0] LAST = EVENTS-1;
++    reg [ADDR-1:0] scan, frozen_left, field;
++    reg primed;
++    reg [LOW-1:0] live [0:EVENTS-1], saved [0:EVENTS-1];
++    reg [31:0] totals [0:EVENTS-1], snapshot [0:EVENTS-1];
++    genvar i;
++    generate for (i = 0; i < EVENTS; i = i + 1) begin : counters
++        always @(posedge clk) begin
++            if (rst) live[i] <= 0;
++            else if (events_q[EVENTS-1-i]) live[i] <= live[i] + 1'b1;
++            if (start_report) saved[i] <= live[i];
++        end
++    end endgenerate
++
++    wire [LOW-1:0] sample = frozen_left != 0 ? saved[scan] : live[scan];
++    wire [31:0] prev = primed ? totals[scan] : 0;
++    wire [LOW-1:0] delta = sample - prev[LOW-1:0];
++    wire [31:0] updated = prev + {{(32-LOW){1'b0}},delta};
++    always @(posedge clk) begin
++        if (rst) begin
++            scan <= 0;
++            primed <= 0;
++            frozen_left <= 0;
++        end else begin
++            totals[scan] <= updated;
++            if (start_report || frozen_left != 0) snapshot[scan] <= updated;
++            if (scan == LAST) begin
++                scan <= 0;
++                primed <= 1;
++            end else scan <= scan + 1'b1;
++            if (start_report) frozen_left <= LAST;
++            else if (frozen_left != 0) frozen_left <= frozen_left - 1'b1;
++        end
++    end
++
++    // Status is still sampled one clock before the counters.
+     localparam integer SAMPLE_AT = REPORT_CYCLES > 1 ? REPORT_CYCLES-2 : 0;
+     wire sample_status = !active && timer == SAMPLE_AT && !start_report;
+     wire shift_digit = active && bits_left == 0 && index > 3 && column != 8;
++    wire counting = index < 4 + 9 * EVENTS;
+     always @(posedge clk) begin
+         if (rst) begin
+-            // Only a one-cycle report period can start before sampling.
+-            if (REPORT_CYCLES == 1) remaining[32 * STATUS_WORDS-1:0] <= 0;
+-        end else if (shift_digit) begin
+-            remaining <= remaining << 4;
+-        end else begin
+-            if (sample_status) remaining[32 * STATUS_WORDS-1:0] <= status;
+-            if (start_report) remaining[32 * FIELDS-1:32 * STATUS_WORDS] <= counts;
+-        end
++            if (REPORT_CYCLES == 1) remaining <= 0;
++        end else if (shift_digit && !counting) remaining <= remaining << 4;
++        else if (sample_status) remaining <= status;
++        if (start_report) field <= 0;
++        else if (shift_digit && counting && column == 7 && field != LAST)
++            field <= field + 1'b1;
+     end
+-    wire [3:0] digit = index == 2 ? {1'b0, phy_snapshot} : remaining[32 * FIELDS-1 -: 4];
++    wire [31:0] current_count = snapshot[field];
++    wire [3:0] digit = index == 2 ? {1'b0, phy_snapshot} :
++        counting ? current_count[31 - 4*column[2:0] -: 4] : remaining[32 * STATUS_WORDS-1 -: 4];
+     wire [7:0] hex = digit < 10 ? 8'h30 + digit : 8'h41 + digit - 8'd10;
+     reg [7:0] next_byte;

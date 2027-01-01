@@ -1138,6 +1138,35 @@ fn native_ipv6_routed_poll_resolves_gateway_but_checks_remote_source() {
 
 // ------------------------------------------------------------ resolution
 
+#[test]
+fn resolution_guard_shares_a_gateway_but_keeps_distinct_targets_independent() {
+    for (v6, off, local, gateway) in [
+        (false, PEER4_OFF as u128, PEER4 as u128, GW4 as u128),
+        (true, PEER6_OFF, PEER6, GW6),
+    ] {
+        for (peers, expected) in [
+            ([off, off + 1, off + 2, gateway], vec![gateway]),
+            ([local, local, off, off + 1], vec![local, gateway]),
+            ([local, local + 1, local + 2, off], vec![local, local + 1, local + 2, gateway]),
+        ] {
+            let mut b = bench_profile::<true>();
+            b.all_found = false;
+            for (slot, addr) in peers.into_iter().enumerate() {
+                b.slot(slot, addr, v6, true);
+            }
+            b.run(100);
+            b.advance(SEC, 64, 80);
+            assert_eq!(b.lookups.len(), 4 * usize::from(RES_TRIES));
+            let sent: Vec<_> = b.resolves.iter().map(|&(family, addr, _)| {
+                assert_eq!(family, v6);
+                addr
+            }).collect();
+            assert_eq!(sent, expected);
+            assert!(b.reqs.is_empty() && b.misses.is_empty());
+        }
+    }
+}
+
 /// Lookup miss, resolve, retry after the retry delay, hit, request; no miss.
 #[test]
 fn lookup_miss_resolve_hit() {
@@ -1175,7 +1204,10 @@ fn tagged_startup_bounds_resolution_and_counts_the_first_real_poll() {
         // Missing neighbour at t = 0, 2, ..., 12 s. At t = 14 s we
         // should be backing off even though no NTP packet has left.
         b.advance(14 * SEC, 14 * 64, 50);
-        assert_eq!(b.resolves.len(), 7 * RES_TRIES as usize);
+        assert_eq!(b.lookups.len(), 7 * RES_TRIES as usize);
+        // Only NTP time advanced by 14 seconds. The resolution guard
+        // uses the independent network clock (less than 45k cycles here).
+        assert_eq!(b.resolves.len(), 1);
         assert!(b.reqs.is_empty() && b.misses.is_empty());
         b.all_found = true;
         b.advance(61 * SEC, 1, 200);
@@ -1206,7 +1238,7 @@ fn resolution_cap() {
         b.advance(SEC / 64, 1, 100);
     }
     assert_eq!(b.lookups.len(), RES_TRIES as usize);
-    assert_eq!(b.resolves.len(), RES_TRIES as usize);
+    assert_eq!(b.resolves.len(), 1);
     assert!(b.reqs.is_empty() && b.misses.is_empty());
     // the next iburst poll (2 s after the first) retries; now it resolves
     b.tab4.insert(PEER4 as u128, mac_of(PEER4 as u128));
@@ -2564,7 +2596,8 @@ fn client_generation_retries_an_interrupted_last_burst_lookup_after_two_seconds(
                     for _ in 1..RES_TRIES - 1 {
                         b.advance(SEC / 32, 1, 100);
                     }
-                    assert_eq!(b.resolves.len(), usize::from(RES_TRIES - 1));
+                    assert_eq!(b.lookups.len(), sent + usize::from(RES_TRIES - 1));
+                    assert_eq!(b.resolves.len(), 1);
                 }
                 let lookups = b.lookups.len();
                 b.hold_lookup = true;

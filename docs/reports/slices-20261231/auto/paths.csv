@@ -1,0 +1,6 @@
+profile,setup_ns,from,to,total_ns,logic_ns,route_ns
+net_auto,1.559,u_top/core/clock/acc_reg[45]/C,u_top/core/tx_path/store/expire_reg/D,8.434,3.683,4.751
+sys_auto,1.527,u_top/core/clock/acc_reg[45]/C,u_top/core/tx_path/store/expire_reg/D,8.461,3.853,4.608
+root_auto,0.798,u_reset/startup_hold_reg/C,u_reset/reset_sync_q_reg_rep__5/D,8.708,0.456,8.252
+all_auto,1.001,u_reset/startup_hold_reg/C,u_reset/reset_sync_q_reg_rep__3/D,8.411,0.456,7.955
+uart_auto,1.475,u_top/core/i6m_chan/second_reg[1]/C,u_top/core/ie6p_chan/head_reg[0]/D,18.413,6.569,11.844

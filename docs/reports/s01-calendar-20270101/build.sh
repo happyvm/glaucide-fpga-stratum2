@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+umask 077
+here=$(dirname "$(realpath "$0")")
+mkdir "$2"
+verilator --binary --timing -j 4 -Wno-fatal --top-module calendar_tb --Mdir "$2/obj" \
+   "$here/top.sv" "$1" "$here"/../../../rtl/hdl/arty_debug_{load,sfd,peers,samples,uart}.v >"$2/build.log" 2>&1

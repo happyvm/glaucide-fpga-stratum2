@@ -1,0 +1,40 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Icarus Verilog version 13.0 (stable) (v13_0)
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+compact ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+SFD 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+pack PASS
+pack_end PASS
+early rejected
+icmp4 PASS
+icmp4_end PASS
+icmp6 PASS
+icmp6_end PASS
+prove PASS 46
+cover PASS 16
+extra rejected assert (extra <= 6548);
+mixed PASS
+pack assertions 5
+icmp4 assertions 6
+icmp6 assertions 5
+mixed assertions 43
+lanes PASS
+undercount rejected
+initial 2 accepted 64689
+initial 4 accepted 129281
+initial 8 accepted 226569
+initial 12 accepted 375033
+initial, arrivals, surplus in TX 94962 6548 1644
+average idle TX 0 first excluded number of consecutive missed windows 58
+average idle TX 512 first excluded number of consecutive missed windows 84
+average idle TX 1024 first excluded number of consecutive missed windows 154
+average idle TX 1644 first excluded number of consecutive missed windows None
+identical profiles, cases 60
+frames requests full transitions windows delayed reopened 13700 280 67119 430 90 0
+maxima 645_ns consecutive_busy open_net want_net 248260 22 7537 7537
+maxima service 645,1024 ns 276460 434540
+all 360 max wire fifo end missing held 117507 117627 145980 5525 7140
+receiving 290 max wire fifo end missing held 117507 117627 145980 5525 7140
+receiving+wait 32 max wire fifo end missing held 102547 102667 145720 0 6918

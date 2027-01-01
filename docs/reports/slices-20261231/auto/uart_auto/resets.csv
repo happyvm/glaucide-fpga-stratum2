@@ -1,0 +1,5 @@
+domain,drivers,loads,peak_loads,setup_ns,hold_ns
+sys,25,1271,168,2.882,0.162
+net,1,9881,9881,4.081,0.252
+sync,20,4462,241,23.990,0.243
+root,5,50,17,5.414,0.177

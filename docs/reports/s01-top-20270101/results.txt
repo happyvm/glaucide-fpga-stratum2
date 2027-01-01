@@ -1,0 +1,15 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+compact ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+SFD 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+prove PASS 46
+cover PASS 16
+missing_finish rejected if (matched) assert (next_debt==1);
+arp PASS
+arp_end PASS
+arp_short rejected
+compact prove PASS 103 assertions
+sfd prove PASS 103 assertions
+witness cover PASS 2 reached, steps 8,9

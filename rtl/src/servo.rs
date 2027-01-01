@@ -24,7 +24,7 @@
 //! | `trim` | `Out<U<32>>` | to `DisciplinedClock.trim`: two's complement, 2^-64 s per cycle (0.005421 ppb per LSB), **always in [-MAXTRIM, +MAXTRIM]** (±500 ppm) |
 //! | `step` | `Out<U<96>>` | to `DisciplinedClock.step`: the last commanded step (two's complement, 2^-64 s), held; 0 after reset |
 //! | `step_en` | `Out<Bit>` | to `DisciplinedClock.step_en`: high for exactly one cycle per step |
-//! | `state` | `Out<U<3>>` | discipline state, below (for diagnostics and the sync state T4.6) |
+//! | `state` | `Out<U<3>>` | discipline state for diagnostics, with PANIC held during tagged recovery |
 //! | `synced` | `Out<Bit>` | FREQ, SYNC or a rejected small spike while the last accepted update is less than 2^(pl+3) s old (8 poll intervals) |
 //! | `corrected_at` | `Out<U<64>>` | Local 32.32 time of the last accepted correction, including the offset on a step |
 //!
@@ -65,8 +65,8 @@
 //! Let `el = (now_s − tl) mod 2^48` (units 2^-16 s), `pn` = clamped
 //! `poll_log2`, `big = a > STEPT_Q`, `huge = a > PANICT_Q`,
 //! `spk = a > max(3·jitter, SPKMIN_Q)` (the gate; `jitter ≥ 2^31` never
-//! gates). `valid = 0`: the event is dropped, **nothing changes**
-//! (holdover). Otherwise, by state:
+//! gates). An eligible empty selection keeps the current correction but
+//! clears progress toward PANIC recovery. For a valid event, by internal state:
 //!
 //! | state | condition | action | next state |
 //! |---|---|---|---|
@@ -94,7 +94,14 @@
 //! A step is never commanded in any other state: after start-up, an offset
 //! above STEPT is first ignored (SPIK), then slewed at ≤ 500 ppm after
 //! STEPOUT; above PANICT it is never followed (PANIC is reported through
-//! `state` and `synced` = 0). RFC 5905 would step in both cases.
+//! `state` and `synced` = 0). RFC 5905 §11.2.3 recommends termination
+//! with a diagnostic on PANIC.
+//!
+//! **Tagged recovery**: the loop can steer while the diagnostic stays at
+//! PANIC and synchronization stays low. Release requires two fresh, valid
+//! corrections in one generation, both within STEPT and the jitter gate.
+//! A large offset, spike, empty selection in the current generation or
+//! epoch invalidation clears progress. Stale estimates cannot advance it.
 //!
 //! **Ignore**: the discipline state and spike holdover flag may change;
 //! the last correction and trim remain unchanged until the slew expires.
@@ -433,6 +440,9 @@ fn in_trim(x: U<32>) -> Bit {
 pub struct ServoOf<const TAGGED: bool, const DEDUP: bool = true> {
     pub observed_epoch: Reg<U<16>>,
     pub need_correction: Reg<Bit>,
+    /// Keep publication inhibited while steering out of PANIC.
+    pub panic_hold: Reg<Bit>,
+    pub panic_first: Reg<Bit>,
     /// Candidate in FIN2, previous frequency for one cycle after FIN2.
     pub staged_freq: Reg<U<32>>,
     pub just_finished: Reg<Bit>,
@@ -629,6 +639,13 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let p_spkbig = ev & sp & big & !huge & (el_so | (slw & !hold));
             let p_spksmall = ev & sp & !big;
             let proc = p_nset | p_sync | p_freq | p_spkbig | p_spksmall;
+            // Count only accepted, quiet updates. A duplicate T4 is not an
+            // update, and cannot release an alarm. Preserve the PI dynamics.
+            let alarm = self.panic_hold.get();
+            let first = self.panic_first.get();
+            let panic_start = tagged & ev & !nset & huge;
+            let restart = invalidate | (pop & eligible & !h.valid) | (ev & (big | spk));
+            let clean = alarm & proc & !big & !spk & !invalidate;
             let ki_freq = p_nset | p_freq;
             let ien = muv & !hold & !p_spkbig;
             let fc_inc = mux(
@@ -751,7 +768,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
             let se = self.se.get();
             let stp = self.stp.get();
             let o_trim = mux(hold | self.sx.get(), learned, tr);
-            let o_synced = (fs | self.small_spike.get()) & !self.x8.get() & !hold;
+            let o_synced = (fs | self.small_spike.get()) & !self.x8.get() & !hold & !alarm;
             let wrote_freq = mux(tagged, Bit::from(m_ph == FIN2), Bit::from(m_ph == FIN));
             let cyc = m_cyc.zext::<8>();
             let cnt8 = cnt.zext::<8>();
@@ -863,7 +880,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
                         & !m_done),
                 "NSET: no step yet, trim 0"
             );
-            // No change without a valid event.
+            // The PI loop holds its correction even when PANIC recovery restarts.
             check!(
                 !self.m_quiet.get()
                     | (Bit::from(st == m_st)
@@ -952,6 +969,8 @@ impl<const TAGGED: bool, const DEDUP: bool>
 
             with!(self <= {
                 observed_epoch: epoch,
+                panic_hold: panic_start | (alarm & !(first & clean)),
+                panic_first: alarm & !restart & (first ^ clean),
                 just_finished: tagged & commit,
                 self.step_wait.get() & step_arrived ? step_wait: Bit::Zero,
                 pending_leap ? { step_wait: Bit::One, step_epoch: issued },
@@ -1059,7 +1078,7 @@ impl<const TAGGED: bool, const DEDUP: bool>
             trim.set(o_trim);
             step.set(stp);
             step_en.set(se);
-            state.set(st);
+            state.set(mux(alarm, U::<3>::from(PANIC), st));
             synced.set(o_synced);
             corrected_at.set(last_correction);
         }

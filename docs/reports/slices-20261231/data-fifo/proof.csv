@@ -1,0 +1,11 @@
+unit,check,result
+arty_top_core_udp4_tx,induction,PASS
+arty_top_core_udp6_tx,induction,PASS
+arty_top_core_udp4_tx,protocol,PASS
+arty_top_core_udp6_tx,protocol,PASS
+arty_top_core_udp4_tx,cover,PASS
+arty_top_core_udp6_tx,cover,PASS
+arty_top_core_udp4_tx,pause,rejected
+arty_top_core_udp6_tx,pause,rejected
+arty_top_core_udp4_tx,collision,rejected
+arty_top_core_udp6_tx,collision,rejected

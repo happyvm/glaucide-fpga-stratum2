@@ -1,0 +1,8 @@
+all ['before', 14004, 1369, 501486, 510606, 624537, 278053, -29.337, 25.146, -23.498, 32.116]
+all ['after', 14004, 1453, 501486, 510606, 624537, 278053, -29.337, 25.146, -23.498, 32.116]
+['paired_before', 1002, 1002, 501486, 501497, 510606, 159493, -29.337, 25.146, -23.498, 32.116]
+['paired_after', 1002, 1002, 501486, 501497, 510606, 166053, -29.337, 25.146, -23.498, 32.116]
+changed response classes {'RATE to time': 451, 'time to RATE': 367}
+common latency min max, max absolute change in T3 error (capture, pin) ns 0 20320 0.233 0.166
+identical candidate profiles 75 pairs per profile, MAC frames 59666
+confirmed controls 157 granted during drain 51

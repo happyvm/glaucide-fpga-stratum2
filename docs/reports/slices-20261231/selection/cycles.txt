@@ -1,0 +1,2 @@
+PASS stalls=0 scenarios=473 events=1994 cycles=632492 stalled=0 longest=545 cluster=752 jitter=4814
+PASS stalls=1 scenarios=473 events=1994 cycles=656364 stalled=23872 longest=545 cluster=752 jitter=4814

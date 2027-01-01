@@ -1,0 +1,5 @@
+dfbd107a90b85f1d6674c92411058d6fd40f8efdd820f64924cbdf140e6fe267  banks/input/arty_top.v
+bd353f4cfbfdf8eff23924ef1c584b28e60afdc3903d7d7a58aecc1283b07494  banks/plain/arty_top.v
+2c17407271472af870f93dc982ceaa77f72271e74a2ed543bc133753d58b37aa  banks/synth/rtl/arty_top.v
+7079242fe1f65cdd50bf12e7d88c5ba4d44fc17d0ba91472d34f86b3c9e00f48  banks/synth/rtl/arty_top_board.v
+2332b58ef42be65f4112731f14669dc684afd324068c17c19713bd3bc105385d  banks/synth/post_synth.dcp

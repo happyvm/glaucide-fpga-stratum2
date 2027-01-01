@@ -364,3 +364,21 @@ fn rfc9769_s2_stalled_hit_preserves_the_other_way_and_cannot_replay() {
         });
     }
 }
+
+#[test]
+fn rfc9769_s2_repeated_alarm_time_cannot_confirm_a_later_unconfirmed_reply() {
+    for (v6, peer) in CLOCK_PEERS {
+        with_xleave_completion_cookie(LAT, v6, |cookie| cookie, |poll, sync| {
+            // An alarm response produces a real SFD but no reusable context.
+            // A backward step can reproduce its T2 exactly after recovery.
+            sync.set(Bit::Zero);
+            poll(peer, SECOND, 0, false, Some(SECOND + 33));
+            sync.set(Bit::One);
+            poll(peer, SECOND, 0, true, None);
+            let (_, tx, flags) = poll(peer, 2 * SECOND, SECOND, true, Some(2 * SECOND + 81));
+            assert_eq!((tx, flags & 12), (2 * SECOND + LAT, 4));
+            let (_, tx, flags) = poll(peer, 3 * SECOND, 2 * SECOND, true, None);
+            assert_eq!((tx, flags & 12), (2 * SECOND + 81, 8));
+        });
+    }
+}

@@ -1,0 +1,9 @@
+variant,queue,bits,induction,covers
+distributed,u6m,352,PASS,4
+distributed,open6m,273,PASS,4
+distributed,n6m,300,PASS,4
+distributed,s6m,284,PASS,4
+block,u6m,352,PASS,4
+block,open6m,273,PASS,4
+block,n6m,300,PASS,4
+block,s6m,284,PASS,4

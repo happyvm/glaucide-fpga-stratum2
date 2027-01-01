@@ -1,0 +1,3 @@
+profile,setup_ns,from,to,total_ns,logic_ns,route_ns
+net_auto,1.559,u_top/core/clock/acc_reg[45]/C,u_top/core/tx_path/store/expire_reg/D,8.434,3.683,4.751
+tx-depth,1.059,u_top/core/tx_path/store/cookie_rd_reg[3]/C,u_top/core/tx_path/store/cookies_reg_0_63_30_32/RAMA/WE,8.003,1.384,6.619

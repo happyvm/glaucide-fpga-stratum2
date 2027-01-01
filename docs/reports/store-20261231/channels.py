@@ -25,8 +25,11 @@ def channels(text):
     values['h'] = 'x[417:0]'
     for name, full, compressed, code in blocks:
         (kind, instance), = re.findall(
-            r'^  (arty_top_txhdl_chan(?:_chain)?) (#\(\.W\('+compressed+r'\)\) '+name+r'_chan\(.*?^  \);)',
+            r'^  (arty_top_txhdl_chan(?:_chain)?|metadata_distributed|metadata_block|metadata_banks) '
+            r'(#\(\.W\('+compressed+r'\)\) '+name+r'_chan\(.*?^  \);)',
             text, re.S | re.M)
+        if kind.startswith('metadata_') and name not in ('u6m', 'open6m', 'n6m', 's6m'):
+            raise ValueError(f'unexpected memory trial on {name}')
         fifo, = re.findall('^module '+kind+r' #.*?^endmodule$', text, re.S | re.M)
         yield name, int(full), int(compressed), code, values[name], fifo, kind, instance
 
@@ -57,6 +60,15 @@ assign seen_wr = wr;
         signals = 'wire [N-1:0] s1;'
         assign = 'assign s1 = tail;'
         ports = ['s1']
+        if kind == 'metadata_banks':
+            assign = 'assign s1 = front ? bank0 : bank1;'
+        elif kind.startswith('metadata_'):
+            expose += ', output zero_rows'
+            signals += ' wire zero_rows;'
+            assign = """assign s1 = mem[{1'b0,~front}];
+assign zero_rows = mem[2] == 0 && mem[3] == 0;"""
+            ports.append('zero_rows')
+            checks.append('zero_rows')
         checks += ['b == 0', f"a != 2 || {name}_unpack(s1, 1'b1) == word1"]
     fifo = once(fifo, 'input rx_ready', 'input rx_ready, '+expose)
     fifo = once(fifo, 'endmodule', assign+'\nendmodule')
@@ -64,8 +76,9 @@ assign seen_wr = wr;
     instance = once(instance, '  );', '    , '+extra+'\n  );')
     sample = f'{name}_tx_data'
     if name == 'h':
+        more = " || x[161:34] == all_nodes" if width == 293 else ""
         sample = '''{x[417:162], (x[161:34] == local_ll || x[161:34] == local_gua ||
-                   x[161:34] == solicited_node) ? x[161:34] : 128'd0, x[33:0]}'''
+                   x[161:34] == solicited_node@MORE@) ? x[161:34] : 128'd0, x[33:0]}'''.replace('@MORE@', more)
     words = '\n'.join(f'reg [F-1:0] word{i} = 0;' for i in range(limit))
     moves = '\n'.join(f'if (pop) word{i} <= word{i+1};' for i in range(limit-1))
     writes = '\n'.join(f'if (push && at == {i}) word{i} <= sample;' for i in range(limit))
@@ -145,11 +158,13 @@ def main(top, work):
         for name in pool.map(check, items):
             print(name, 'PASS', flush=True)
     by_name = {item[0]: item for item in items}
+    last = 3 if by_name["h"][2] == 292 else 4
+    bits = 2 if last == 3 else 3
     for name, label, old, new in [
         ('ut4r', 'length', 'ut4r_tx_data[2]', 'ut4r_tx_data[1]'),
         ('a6r', 'hop', 'a6r_tx_data[0]', 'a6r_tx_data[6]'),
         ('rm', 'overwrite', 'if (!tail_v)', 'if (tail_v)'),
-        ('h', 'class', "2'd3 : 2'd0;", "2'd2 : 2'd0;"),
+        ('h', 'class', f"{bits}'d{last} : {bits}'d0;", f"{bits}'d{last-1} : {bits}'d0;"),
         ('i4m', 'address', 'storage[wr] <=', "storage[wr+2'd1] <="),
         ('u4m', 'transfer', 'second != 2;', 'second != 1;'),
         ('i6m', 'head', 'rd + pop;', 'rd;'),

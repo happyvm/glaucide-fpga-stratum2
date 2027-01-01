@@ -220,7 +220,12 @@ restent identiques. TxHDL reste à `cacb2413`.
 | Envoi IP IPv6 | `ie6r`, `ic6r`, `ut6r`, `a6r` | 336 | 194 / 194 / 194 / 195 |
 
 Une fois la destination vérifiée, un bit distingue les deux adresses
-locales IPv6. Le drapeau multicast identifie le groupe sollicité.
+locales IPv6. Le tableau décrit le compactage initial. Dans le
+[profil R02](reports/r02-20270101/voisinage/etat/README.md), le canal
+`h` passe de 292 à 293 bits pour distinguer les deux unicast locales,
+le groupe sollicité, `ff02::1` et les autres destinations. Le descripteur
+`i6m` actuel conserve 282 bits. Le bit de sélection distingue les deux
+groupes en multicast et les deux adresses locales en unicast.
 Les adresses distantes et les horodatages conservent tous leurs bits.
 La voie UDP conserve les en-têtes IPv6 et de fragment à citer en cas
 de port fermé. Les longueurs restent sur 16 bits jusqu’au contrôle UDP.

@@ -1,0 +1,3 @@
+variant,slices,filter_sites,exclusive,shared,outside,filter_lut,filter_lutram,filter_ff,filter_carry4,lut_and_ff,lut_only,ff_only,other
+reference,12997,652,410,242,12345,2028,603,905,159,8462,1675,2810,50
+filter,13177,637,380,257,12540,1940,603,825,139,8715,1460,2940,62

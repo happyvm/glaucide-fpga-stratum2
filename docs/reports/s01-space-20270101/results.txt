@@ -1,0 +1,23 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+rtl ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+rtl 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+matched modules excluding SFD observation 16
+bridge PASS
+paths PASS
+early rejected
+space PASS
+short rejected
+bridge induction PASS, assertions 17
+space induction PASS, assertions 60
+bridge covers 6/6, negative controls 2/2
+edge_last opening, take, wait_ns, EF blocked_ns 58484 59604 22400 21280
+openings with guaranteed room under continued refusal 47
+profiles identical, cases 146 continuous from reset 101
+words, full transitions, openings, cookie only cycles 214145 42961 62 8640
+ns: stall SYS, stall NET, returns 1 16 380 645
+bounds 8990 9110 4660 14820 189260 316900
+maxima 1910 1900 1900 6700 159980 271980
+full, SYS or EF stalls without hold 0

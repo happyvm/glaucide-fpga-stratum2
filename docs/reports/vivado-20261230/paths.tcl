@@ -12,7 +12,8 @@ check_timing -verbose -file [file join $reports check.rpt]
 
 proc path_report {name source dest {async 0}} {
     global reports
-    if {![llength $dest] || ($name ne "all_t3" && ![llength $source])} {
+    set all_sources [expr {$name eq "all_t3" || ($name eq "metadata" && [info exists ::single_rm])}]
+    if {![llength $dest] || (!$all_sources && ![llength $source])} {
         error "Missing routed registers for $name"
     }
     set data [get_pins -of_objects $dest -filter {REF_PIN_NAME == D}]
@@ -48,8 +49,11 @@ path_report all_t3 {} $t3
 path_report estimate $latency $t3
 set fcs [get_cells -hier -regexp {.*eth_tx/fcs/st_reg\[[0-9]+\]}]
 path_report fcs $fcs $t3
-set tail [get_cells -hier -regexp {.*rm_chan/tail_reg\[[0-9]+\]}]
+set tail [get_cells -quiet -hier -regexp {.*rm_chan/tail_reg\[[0-9]+\]}]
 set head [get_cells -hier -regexp {.*rm_chan/head_reg\[[0-9]+\]}]
+if {[info exists ::single_rm] && ([llength $tail] || [llength $head] != 195)} {
+    error "expected one 195-bit metadata stage"
+}
 path_report metadata $tail $head
 foreach domain {lock rx tx} {
     set pending [get_cells [format {u_reset/u_%s/pending_reg[1]} $domain]]

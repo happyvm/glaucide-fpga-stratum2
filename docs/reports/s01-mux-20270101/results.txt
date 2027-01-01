@@ -1,0 +1,26 @@
+SBY v0.72
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+Z3 version 4.13.3 - 64 bit
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+635019d9f16d0c457f7c2e8efc5f359566dd4d3d571762b7f2932d223d959fa9  rtl/arty_top.v
+5e6dbed02f9358ab38085542acb14339318669336cfec0d3f9c5ea7e72adac91  synth/rtl/arty_top.v
+input PASS
+input 4 assertions
+input_cover PASS
+input_bad rejected
+source PASS
+source 17 assertions
+source_cover PASS
+source_bad rejected
+mux PASS
+mux 26 assertions
+mux_cover PASS
+mux_bad rejected
+chain PASS
+chain 18 assertions
+chain_cover PASS
+chain_bad rejected
+cases controls joint-grants 16 6272 4
+nd 6208 max wait / ic6r / grant / commit / FCS (ns) 103440 103540 104140 124420 484664
+echo 48 max wait / ic6r / grant / commit / FCS (ns) 104940 104980 105580 123940 484184
+error 16 max wait / ic6r / grant / commit / FCS (ns) 30460 30500 32380 123820 484064

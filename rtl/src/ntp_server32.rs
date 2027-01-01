@@ -174,6 +174,8 @@ pub struct NtpServer32Of<C: ConfigSet, const XL: bool = false, const TAGGED: boo
     pub xl_ctx_q: Reg<U<66>>,
     pub xl_peer_q: Reg<U<128>>,
     pub xl_stamps_q: Reg<U<128>>,
+    /// Matching receipt written during the last synchronous RAM read.
+    pub xl_stamp_overlap: Reg<Bit>,
     #[ram_style("block")]
     pub xl_old_ctx: Mem<U<66>, XLEAVE_CACHE_SLOTS, DefaultClock>,
     #[ram_style("block")]
@@ -300,6 +302,7 @@ impl<C: ConfigSet, const XL: bool, const TAGGED: bool> Default for NtpServer32Of
             xl_ctx_q: Default::default(),
             xl_peer_q: Default::default(),
             xl_stamps_q: Default::default(),
+            xl_stamp_overlap: Default::default(),
             xl_old_ctx: Default::default(),
             xl_old_peer: Default::default(),
             xl_old_tx: Default::default(),
@@ -740,8 +743,17 @@ impl<C: ConfigSet, const XL: bool, const TAGGED: bool>
             // A guard reaching the server during the trailer still rolls the
             // packet back. Never leave a partial datagram in the transport.
             let abort = o_last & (self.abort_reply.get() | tx_guard);
+            // A pre-step alarm or v3 reply has an SFD but no saved context.
+            // If its T2 repeats, the latest stamp in this set can predate
+            // the new reply. Never pair that stamp with the new context.
+            // Include the RAM read/write overlap and the save edge itself.
+            let stamp_overlap = record_stamp & Bit::from(tag.slice::<0,11>() == lookup_slot)
+                & Bit::from(tx_cookie == rx);
+            let stamp_alias = (Bit::from(stamps.slice::<64,64>() == rx)
+                & Bit::from(stamps.slice::<0,64>() != 0u64))
+                | self.xl_stamp_overlap.get() | stamp_overlap;
             let save_ctx = cache_ok & xl_version & send_o & o_last & !abort & !kod
-                & monotonic & Bit::from(rx != 0u64);
+                & monotonic & Bit::from(rx != 0u64) & !stamp_alias;
             let reply_tag = self.aes_state.get();
             let auth_word = mux(k == 48u8, wire_id, word(reply_tag, k.slice::<2, 2>() - 1u8));
             let header_word = mux(at40, t3.slice::<32, 32>(), ra.slice::<96, 32>());
@@ -899,6 +911,7 @@ impl<C: ConfigSet, const XL: bool, const TAGGED: bool>
                 xl_on ? {
                     xl_old_ctx_q: old_ctx_read, xl_old_peer_q: old_peer_read, xl_old_tx_q: old_tx_read,
                     xl_main_match: main_match, xl_old_match: old_match, xl_rows_ready: !xl_initializing,
+                    xl_stamp_overlap: stamp_overlap,
                     xl_events: events,
                 },
                 xl_on & take_m ? xl_lookup_slot: peer_slot(n_src, pick6),

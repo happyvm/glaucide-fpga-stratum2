@@ -1,0 +1,14 @@
+compact cb92f805aa6bf7275c86706ea09f21483bd2172a7882461b271d66a35eda9884
+p02/words 9 PASS
+p02/dates 9 PASS
+p02/match 1 PASS
+p02/ways 25 PASS
+consume 30 PASS
+fence 15 PASS
+sfd 8b0799c8565bb0ba9759f9775bf124e1bc81fbe66fd41480309bcff978c84b54
+p02/words 9 PASS
+p02/dates 9 PASS
+p02/match 1 PASS
+p02/ways 25 PASS
+consume 30 PASS
+fence 15 PASS

@@ -73,7 +73,7 @@ Les 32 canaux ordinaires font également l’objet d’un contrôle de représen
 
 Le canal supplémentaire `h` réduit le préfixe IPv6 de 418 à 292 bits. Il conserve les trois destinations reconnues et représente les autres par zéro. Le [comparateur du consommateur](destination.py) confronte les deux versions de l’en-tête dans deux copies du cœur IPv6. À état identique et entrées communes, les 15 registres restent identiques. Les validations, les acquittements et les données valides sont égaux, y compris pour une destination inconnue. Ce résultat porte sur le profil d’adresses fixe.
 
-Ces vérifications sont locales. Pour composer les preuves, il reste notamment à démontrer que les producteurs NTP respectent le contrat de longueur dans toutes les séquences d’interruption et à relier la disponibilité des confirmations au débit réel. Les données de mémoires sans rapport avec le contrôle sont rendues libres dans les bancs de descripteurs. Une offre satisfaisant les prédicats locaux n’établit pas à elle seule son accessibilité depuis le reset du système complet.
+Ces vérifications sont locales. Le [suivi P02](../p02-length-20261231/README.md) établit le contrat de longueur des producteurs NTP jusqu’à la sortie UDP sur la référence retenue. Il reste à relier la disponibilité des confirmations au débit réel. Les données de mémoires sans rapport avec le contrôle sont rendues libres dans les bancs de descripteurs. Une offre satisfaisant les prédicats locaux n’établit pas à elle seule son accessibilité depuis le reset du système complet.
 
 ## R02 · Extensions NTP
 

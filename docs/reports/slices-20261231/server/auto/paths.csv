@@ -1,0 +1,4 @@
+profile,setup_ns,from,to,total_ns,logic_ns,route_ns
+net_auto,1.559,u_top/core/clock/acc_reg[45]/C,u_top/core/tx_path/store/expire_reg/D,8.434,3.683,4.751
+writes,0.982,u_top/core/clock/acc_reg[44]/C,u_top/core/tx_path/store/expire_reg/D,8.979,3.815,5.164
+shared,1.258,u_top/core/clock/acc_reg[33]/C,u_top/core/tx_path/store/expire_reg/D,8.719,4.139,4.580

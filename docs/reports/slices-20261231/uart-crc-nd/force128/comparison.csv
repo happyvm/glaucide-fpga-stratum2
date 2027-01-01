@@ -1,0 +1,5 @@
+name,Slice LUTs,Slice Registers,Slice,Block RAM Tile,DSPs,setup,hold,pulse_width,nets,cdc_safe,control_sets,free_slices,saved_slices,slice_pct
+reference-region,33375,41622,12997,54,5,1.578,0.016,3.000,67599,3360,1234,2853,0,82.00
+reference-force128,33373,41629,12997,54,5,1.464,0.019,3.000,67600,3367,1342,2853,0,82.00
+uart-region,33274,39984,13129,54,5,1.427,0.013,3.000,66131,3367,1231,2721,-132,82.83
+uart-force128,33278,39986,13183,54,5,1.702,0.021,3.000,66135,3369,1383,2667,-186,83.17

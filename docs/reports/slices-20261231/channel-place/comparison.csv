@@ -1,0 +1,4 @@
+profile,status,slices,lut,ff,control_sets,bram36,dsp,routing_errors,reported_setup_ns,reported_hold_ns,tns_ns,setup_failing_endpoints
+net_auto,PASS,12884,33381,41549,808,54,5,0,1.559,0.014,0.000,0
+chan4,REJECTED_SETUP,13268,33335,41565,850,54,5,0,-3.112,0.014,-16.663,8
+chan8,REJECTED_ROUTE,13387,33348,41555,832,54,5,1,0.591,0.009,0.000,0

@@ -12,6 +12,7 @@ use crate::eth_tx32::EthTx32 as EthTx;
 use crate::fcs32::FcsCheck32 as FcsCheck;
 use crate::icmp6_unreachable32::Icmp6Unreachable32;
 use crate::icmpv6::NdLearn;
+use crate::ntp_icmp::NtpIcmp;
 use crate::ip_arb32::{IpArb432 as IpArb4, IpArb632 as IpArb6};
 use crate::ip_rx32::IpDesc32;
 use crate::ipv4_rx::IpMeta;
@@ -50,6 +51,8 @@ pub struct ArtyCoreClientNative32<R: Clock, T: Clock, C: ConfigSet, K: ClockSour
     pub arp: Arp,
     pub ipv4_rx: Ipv4Rx,
     pub icmp4: IcmpEcho,
+    pub errors4: NtpIcmp<false>,
+    pub errors6: NtpIcmp<true>,
     pub udp4_rx: Udp4Native32,
     pub ipv6_rx: Ipv6Rx,
     pub icmp6: Icmpv6,
@@ -99,6 +102,8 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource> Default
             arp: Default::default(),
             ipv4_rx: Default::default(),
             icmp4: Default::default(),
+            errors4: Default::default(),
+            errors6: Default::default(),
             udp4_rx: Default::default(),
             ipv6_rx: Default::default(),
             icmp6: Default::default(),
@@ -325,6 +330,10 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
         let (ndres_tx, ndres_rx) = chan::<U<128>, DefaultClock>();
         let (ndlk_tx, ndlk_rx) = chan::<U<128>, DefaultClock>();
         let (ndr_tx, ndr_rx) = chan::<ArpEntry, DefaultClock>();
+        let (err4beat_o, err4beat) = signal::<U<39>, DefaultClock>();
+        let (err4dst_o, err4dst) = signal::<U<128>, DefaultClock>();
+        let (err6beat_o, err6beat) = signal::<U<39>, DefaultClock>();
+        let (err6dst_o, err6dst) = signal::<U<128>, DefaultClock>();
         let (ndl_tx, ndl_rx) = chan::<NdLearn, DefaultClock>();
         let (smp_tx, smp_rx) = chan::<Sample, DefaultClock>();
         let (miss_tx, miss_rx) = chan::<PollMiss, DefaultClock>();
@@ -433,21 +442,27 @@ impl<R: Clock, T: Clock, C: ConfigSet, K: ClockSource>
                     join2(
                         join2(
                             join2(
-                                self.icmp4.run((i4m_rx, i4p_rx), (ie4r_tx, ie4p_tx)),
+                                join2(
+                                    self.icmp4.run((i4m_rx, i4p_rx), (ie4r_tx, ie4p_tx, err4beat_o, err4dst_o)),
+                                    self.errors4.run((err4beat, err4dst), ()),
+                                ),
                                 self.udp4_rx.run((u4m_rx, u4p_rx), (n4m_tx, n4p_tx)),
                             ),
                             join2(
-                                self.icmp6.run(
-                                    (
-                                        i6m_rx,
-                                        i6p_rx,
-                                        local_ll_b,
-                                        local_gua_b,
-                                        gua_valid_b,
-                                        local_mac_c,
-                                        ndres_rx,
+                                join2(
+                                    self.icmp6.run(
+                                        (
+                                            i6m_rx,
+                                            i6p_rx,
+                                            local_ll_b,
+                                            local_gua_b,
+                                            gua_valid_b,
+                                            local_mac_c,
+                                            ndres_rx,
+                                        ),
+                                        (ie6r_tx, ie6p_tx, ndl_tx, err6beat_o, err6dst_o),
                                     ),
-                                    (ie6r_tx, ie6p_tx, ndl_tx),
+                                    self.errors6.run((err6beat, err6dst), ()),
                                 ),
                                 join2(
                                     self.unreachable6.run(

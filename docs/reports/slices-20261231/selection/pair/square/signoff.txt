@@ -1,0 +1,14 @@
+base 1.912 0.006 3.000
+Slow 1.912 0.138 3.000
+Fast 5.797 0.006 3.000
+stress 1.912 0.006 3.000
+io eth_rx max 6.299
+io eth_rx min 10.425
+io eth_tx max 20.645
+io eth_tx min 2.857
+dsp u_top/ max 2.777
+dsp u_top/ min 0.529
+stress rx 5.299
+stress tx 1.857
+CDC max skew and data 1.485 4.869
+PASS

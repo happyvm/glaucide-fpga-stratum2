@@ -1,0 +1,13 @@
+Warning eth_rx_clk clkout0_sys No Common Primary Clock Asynch Clock Groups 20 20 0 0 0
+Warning eth_tx_clk clkout0_sys No Common Primary Clock Asynch Clock Groups 18 18 0 0 0
+Warning clkout0_sys eth_rx_clk No Common Primary Clock Asynch Clock Groups 20 20 0 0 0
+Warning clkout0_sys eth_tx_clk No Common Primary Clock Asynch Clock Groups 16 16 0 0 0
+Info clkout1_25 clkout0_sys Safely Timed None 138 138 0 0 0
+Info clkout2_net clkout0_sys Safely Timed None 97 97 0 0 0
+Info input port clock clkout0_sys No Common Primary Clock False Path 1 1 0 0 0
+Info clkout0_sys clkout1_25 Safely Timed None 109 109 0 0 0
+Info clkout2_net clkout1_25 Safely Timed None 386 386 0 0 0
+Info clkout0_sys clkout2_net Safely Timed None 1665 1665 0 0 0
+Info clkout1_25 clkout2_net Safely Timed None 895 895 0 0 0
+Info eth_rx_clk clkout2_net No Common Primary Clock Asynch Clock Groups 1 1 0 0 0
+Info eth_tx_clk clkout2_net No Common Primary Clock Asynch Clock Groups 3 3 0 0 0

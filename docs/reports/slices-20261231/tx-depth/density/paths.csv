@@ -1,0 +1,7 @@
+design,rows,setup_ns,from,to,total_ns,logic_ns,route_ns
+reference,0,1.559,u_top/core/clock/acc_reg[45]/C,u_top/core/tx_path/store/expire_reg/D,8.434,3.683,4.751
+reduced,0,1.059,u_top/core/tx_path/store/cookie_rd_reg[3]/C,u_top/core/tx_path/store/cookies_reg_0_63_30_32/RAMA/WE,8.003,1.384,6.619
+reference,25,1.104,u_top/core/clock/acc_reg[37]/C,u_top/core/tx_path/store/expire_reg/D,8.900,4.081,4.819
+reduced,25,1.400,u_top/core/clock/acc_reg[37]/C,u_top/core/tx_path/store/expire_reg/D,8.459,4.121,4.338
+reference,39,1.261,u_top/core/eth_tx/fcs/st_reg[2]/C,u_top/core/server/t3p_reg[61]/D,18.603,11.002,7.601
+reduced,39,1.899,u_top/core/clock/acc_reg[33]/C,u_top/core/tx_path/store/expire_reg/D,8.159,4.237,3.922

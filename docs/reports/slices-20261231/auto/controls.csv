@@ -1,0 +1,6 @@
+name,control_sets,minimum,synth_replication,phys_replication,fanout_below_4,unused_registers_in_register_slices,sys_reset_nets,sys_reset_sets,net_reset_nets,net_reset_sets,lut_ff,lut_no_ff,ff_no_lut,other,slices
+net_auto,808,622,102,84,58,2251,17,84,1,176,8366,1753,2711,54,12884
+sys_auto,756,653,102,1,34,1989,1,32,1,176,8442,1739,2686,56,12923
+root_auto,808,624,102,82,58,2248,17,84,1,176,8409,1752,2694,64,12919
+all_auto,756,654,102,0,34,1984,1,32,1,176,8390,1768,2694,49,12901
+uart_auto,829,619,104,106,74,2426,23,106,1,177,8452,1895,2663,85,13095

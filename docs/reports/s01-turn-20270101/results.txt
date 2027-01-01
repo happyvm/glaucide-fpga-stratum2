@@ -1,0 +1,62 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+635019d9f16d0c457f7c2e8efc5f359566dd4d3d571762b7f2932d223d959fa9  rtl/arty_top.v
+5e6dbed02f9358ab38085542acb14339318669336cfec0d3f9c5ea7e72adac91  synth/rtl/arty_top.v
+e05aa2e6a4f36affdd8ec98ba7a8c83c8cae22c61953b9636b36ab2850f8f148  synth/post_synth.dcp
+0fe008ffaddc8477eb0248cf28d4e11e399ec7a2f372c26cb1e5eb532365bdba  floor39/route/post_route.dcp
+arty_top_core_arb4 prove PASS
+arty_top_core_arb4 cover PASS
+arty_top_core_arb4 forget rejected
+arty_top_core_arb4 reuse rejected
+arty_top_core_arb4 fresh rejected
+arty_top_core_arb6 prove PASS
+arty_top_core_arb6 cover PASS
+arty_top_core_arb6 forget rejected
+arty_top_core_arb6 reuse rejected
+arty_top_core_arb6 fresh rejected
+arty_top_core_tx_arb prove PASS
+arty_top_core_tx_arb cover PASS
+arty_top_core_tx_arb forget rejected
+arty_top_core_tx_arb reuse rejected
+arty_top_core_tx_arb fresh rejected
+uarb4 cf7a252803cbfd3b04f7e24a2cdf9b230bc0fb70e3b70852da0718db823e80b0 assert=26 cover=11 assume=0
+uarb6 8b8d7517a7fdb1b5356fc78fd2ba7ac54b69b6a6db1fe062ff7a23ad578d6839 assert=26 cover=11 assume=0
+prove PASS 45
+cover PASS 18
+guided cover PASS cycle 357 (SBY step 358)
+joined prove PASS 94 assertions
+empty4 PASS
+empty 4 PASS
+empty6 PASS
+empty 6 PASS
+arp PASS
+arp assertions 4
+arp_cover PASS
+arp_bad rejected
+v4 PASS
+v4 assertions 22
+v4_cover PASS
+v4_bad rejected
+v6 PASS
+v6 assertions 26
+v6_cover PASS
+v6_bad rejected
+ethernet PASS
+ethernet assertions 54
+ethernet_cover PASS
+ethernet_bad rejected
+compact SAT base and induction PASS (111 predicates)
+sfd SAT base and induction PASS (111 predicates)
+prove PASS
+cover PASS
+empty drain PASS
+poll base and induction PASS 12 poll predicates + 109 P02
+prove PASS
+cover PASS
+empty drain PASS
+poll base and induction PASS 12 poll predicates + 109 P02
+changed modules ['arty_top_core_arb4', 'arty_top_core_arb6', 'arty_top_core_tx_arb']
+changed modules ['arty_top_core_arb4', 'arty_top_core_arb6', 'arty_top_core_tx_arb']
+fixed, residual margin, excluded windows, upper bound ns 111100 762 146 47841280

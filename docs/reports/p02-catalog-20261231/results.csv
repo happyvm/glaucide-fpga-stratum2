@@ -1,0 +1,37 @@
+job,method,verdict,checks_or_witnesses,rejected_controls
+rx,induction + cover,PASS,28+4,3
+no_withdraw,mutation,expected FAIL,1,1
+decision,SAT,PASS,,7
+generation,SAT,PASS,,5
+commands,SAT,PASS,,2
+panic,SAT,PASS,,5
+alarm,SAT,PASS,,4
+math,SAT,PASS,,0
+bucket,mutations,PASS,,4
+witness,simulation,PASS,,0
+ageing,SAT,PASS,,0
+restart,SAT,PASS,,0
+bucket/prove/run,induction,PASS,8,
+bucket/cover/run,cover,PASS,4,
+tagged/servo,induction,PASS,48,
+notice/prove,pdr,PASS,8,
+notice/cover,cover,PASS,1,
+focused/state/test,induction,PASS,30,
+focused/servo_cover/test,cover,PASS,5,
+focused/state_cover/test,cover,PASS,5,
+measure/stages_prove,induction,PASS,7,
+measure/stages_cover,cover,PASS,6,
+client/job,pdr,PASS,17,
+client_cover/job,cover,PASS,5,
+server/job,pdr,PASS,16,
+header/test,induction,PASS,9,
+cache/match/test,induction,PASS,1,
+cache/ways/test,induction,PASS,25,
+cache/words/test,induction,PASS,9,
+cache/dates/test,induction,PASS,9,
+threshold/test,cover,PASS,7,
+selection/job,cover,PASS,2,
+filter/job,bmc545,PASS,1,
+clock/prove/test,induction,PASS,15,
+clock/cover/test,cover,PASS,2,
+cache_bench,simulation,PASS,60,6

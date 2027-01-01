@@ -1,0 +1,8 @@
+selection: assuming compile-time peer_ids and n_en as in ClientSync
+assertions 47
+engine_0.basecase: Status returned by engine for basecase: pass
+engine_0.induction: Status returned by engine for induction: pass
+summary: successful proof by k-induction.
+DONE (PASS, rc=0)
+selection_metadata Induction step proven: SUCCESS!
+PASS: one-slot induction, selection spacing >=168 cycles, servo idle by 61, state always ready

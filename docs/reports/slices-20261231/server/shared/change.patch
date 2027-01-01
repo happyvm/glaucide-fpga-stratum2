@@ -1,0 +1,50 @@
+--- base.rs
++++ shared.rs
+@@ -107,5 +106,0 @@
+-    /// Reply image: `ra` bytes 0-15, `rb` 16-31, `rc` 32-39; byte k is the
+-    /// top byte of `ra` when it is sent, the three shift left by32 together.
+-    pub ra: Reg<U<128>>,
+-    pub rb: Reg<U<128>>,
+-    pub rc: Reg<U<64>>,
+@@ -263,3 +257,0 @@
+-            ra: Default::default(),
+-            rb: Default::default(),
+-            rc: Default::default(),
+@@ -427,3 +418,0 @@
+-            let ra = self.ra.get();
+-            let rb = self.rb.get();
+-            let rc = self.rc.get();
+@@ -747 +736,9 @@
+-            let header_word = mux(at40, t3.slice::<32, 32>(), ra.slice::<96, 32>());
++            // The same image feeds the wire and the signer. C holds T2 in
++            // its low half until the high word of T3 is accepted at byte 40.
++            let a = self.cmac_a.get();
++            let b = self.cmac_b.get();
++            let c = self.cmac_c.get();
++            let first = word(mux(k.bit(4), b, a), k.slice::<2, 2>());
++            let last = mux(at40, t3.slice::<32, 32>(),
++                           mux(k.bit(2), c.slice::<0, 32>(), c.slice::<32, 32>()));
++            let header_word = mux(k.bit(5), last, first);
+@@ -757,4 +753,0 @@
+-            let ra_sh = (ra << 32u32) | rb.slice::<96, 32>().zext::<128>();
+-            let ra_n = mux(at40, t3.zext::<128>() << 96u32, ra_sh);
+-            let rb_sh = (rb << 32u32) | rc.slice::<32, 32>().zext::<128>();
+-
+@@ -791,3 +783,0 @@
+-            let a = self.cmac_a.get();
+-            let b = self.cmac_b.get();
+-            let c = self.cmac_c.get();
+@@ -1018 +1008 @@
+-                signed & done & go ? {
++                done & go ? {
+@@ -1021 +1011 @@
+-                signed & send_o & at40 ? cmac_c: c.slice::<0, 64>().concat::<64, 128>(t3),
++                send_o & at40 ? cmac_c: c.slice::<0, 64>().concat::<64, 128>(t3),
+@@ -1046,3 +1035,0 @@
+-                    ra: n_ra,
+-                    rb: n_rb,
+-                    rc: n_rc,
+@@ -1056,3 +1042,0 @@
+-                    ra: ra_n,
+-                    rb: rb_sh,
+-                    rc: rc << 32u32,

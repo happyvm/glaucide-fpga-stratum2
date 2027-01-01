@@ -1419,13 +1419,11 @@ fn rfc826_reception_invalid_arp_reply_fields_do_not_release_the_ntp_poll() {
         let mut bad = arp_reply(UP4, UP4_MAC);
         bad[offset] ^= 1;
         board.send(&bad, 12);
-        for pending in board.run(850) {
-            assert_eq!(kind(&pending.bytes), Kind::ArpReq(UP4), "ARP byte {offset}");
-        }
-        let retry = board.next(60_000).expect("no retry after rejected ARP");
-        assert_eq!(kind(&retry.bytes), Kind::ArpReq(UP4), "ARP byte {offset}");
+        // WarpClock advances NTP time only. A second query in this short
+        // physical interval would violate the shared resolution timer.
+        assert!(board.run(850).is_empty(), "unexpected TX after ARP byte {offset}");
         assert!(!board.p.out(0));
-        assert!(answer_resolution(&mut board, &retry));
+        assert!(answer_resolution(&mut board, &query));
         let poll = next_upstream_poll(&mut board, false, 60_000);
         assert_eq!(&poll.bytes[..6], &mac6(UP4_MAC));
     }
@@ -1451,13 +1449,11 @@ fn check_upstream_resolution_waits_for_valid_advertisement(rejected: &[Vec<u8>])
         let solicitation = board.next(60_000).expect("no neighbor solicitation");
         assert_eq!(kind(&solicitation.bytes), Kind::Ns(UP6));
         board.send(frame, 12);
-        for pending in board.run(850) {
-            assert_eq!(kind(&pending.bytes), Kind::Ns(UP6), "advertisement {case} released the NTP poll");
-        }
-        let retry = board.next(60_000).expect("no retry after rejected advertisement");
-        assert_eq!(kind(&retry.bytes), Kind::Ns(UP6), "advertisement {case} released the NTP poll");
+        // WarpClock advances NTP time only. A second query in this short
+        // physical interval would violate the shared resolution timer.
+        assert!(board.run(850).is_empty(), "unexpected TX after advertisement {case}");
         assert!(!board.p.out(1));
-        assert!(answer_resolution(&mut board, &retry));
+        assert!(answer_resolution(&mut board, &solicitation));
         let request = next_upstream_poll(&mut board, true, 60_000);
         assert_eq!(&request.bytes[..6], &mac6(UP6_MAC));
     }

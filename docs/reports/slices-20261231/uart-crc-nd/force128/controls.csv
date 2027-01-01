@@ -1,0 +1,5 @@
+name,control_sets,minimum,synth_replication,phys_replication,fanout_below_4,unused_registers_in_register_slices,sys_reset_nets,sys_reset_sets,net_reset_nets,net_reset_sets,lut_ff,lut_no_ff,ff_no_lut,other,slices
+reference-region,1234,447,102,685,219,4290,17,84,69,602,8462,1675,2810,50,12997
+reference-force128,1342,447,102,793,284,4835,17,84,78,710,8493,1671,2784,49,12997
+uart-region,1231,442,104,685,226,4400,23,106,74,579,8459,1782,2810,78,13129
+uart-force128,1383,447,104,832,274,5006,23,106,81,731,8504,1823,2787,69,13183

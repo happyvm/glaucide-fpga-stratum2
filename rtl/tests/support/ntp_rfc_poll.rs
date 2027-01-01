@@ -256,9 +256,11 @@ fn rfc5905_s13_2_failed_resolution_counts_once_and_paces_next_attempt() {
         let (mut b, q, _) = rfc_poll(v6);
         b.feed(rfc_time_reply(&q, T0));
         b.all_found = false;
+        let before = b.lookups.len();
         b.advance(2 * SEC, 1, 300);
         b.advance(SEC / 2, 32, 80);
-        assert_eq!(b.resolves.len(), RES_TRIES as usize);
+        assert_eq!(b.lookups.len() - before, RES_TRIES as usize);
+        assert_eq!(b.resolves.len(), 1);
         assert_eq!((b.misses.len(), b.reqs.len()), (1, 1));
         b.all_found = true;
         expect_next_poll(&mut b, SEC + SEC / 2);

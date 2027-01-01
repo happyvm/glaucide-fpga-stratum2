@@ -1,0 +1,9 @@
+source	target	slack_ns
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[216]/D	-3.112
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[217]/D	-3.044
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[215]/D	-2.733
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[214]/D	-2.608
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[213]/D	-1.364
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[212]/D	-1.309
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[211]/D	-1.300
+u_top/core/client/plo_reg[2]/C	u_top/core/smp_chan/head_reg[210]/D	-1.193

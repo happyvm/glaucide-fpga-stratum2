@@ -1,0 +1,3 @@
+trial,unit,slices,touch,exclusive,shared,outside,lut,lutram,ff,carry4
+net_auto,debug_uart,12884,756,648,108,12128,1306,0,3555,263
+uart_auto,debug_uart,13095,446,352,94,12649,1109,54,1907,17

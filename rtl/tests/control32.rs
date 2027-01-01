@@ -10,7 +10,7 @@ use ntp_fpga::icmpv6_32::Icmpv6Word32;
 use ntp_fpga::ipv4_rx::IpMeta;
 use ntp_fpga::ipv6_rx::Ip6Meta;
 use ntp_fpga::stream32::FrameWord32;
-use txhdl::comp::{chan, tie, DefaultClock, Unit};
+use txhdl::comp::{chan, signal, tie, DefaultClock, Unit};
 use txhdl::types::{Bit, U};
 
 fn words(bytes: &[u8], error: bool) -> Vec<FrameWord32> {
@@ -147,8 +147,10 @@ fn ipv4_echo_all_final_lanes_survive_output_stalls() {
             let (pt, pr) = chan::<FrameWord32, DefaultClock>();
             let (ht, hr) = chan();
             let (ot, or) = chan::<FrameWord32, DefaultClock>();
+            let (beat, _beat) = signal::<U<39>, DefaultClock>();
+            let (dst, _dst) = signal::<U<128>, DefaultClock>();
             let mut dut = IcmpEcho32::default();
-            let mut sim = Running::new(cosim::replay_run!(dut, (mr, pr), (ht, ot)));
+            let mut sim = Running::new(cosim::replay_run!(dut, (mr, pr), (ht, ot, beat, dst)));
             mt.send(IpMeta {
                 rx_epoch: U::from(0u8),
                 src: U::from(PEER_IP),
@@ -213,6 +215,8 @@ fn ipv6_echo_preserves_an_odd_final_word() {
     let (ht, hr) = chan();
     let (ot, or) = chan::<FrameWord32, DefaultClock>();
     let (lt, _lr) = chan();
+    let (beat, _beat) = signal::<U<39>, DefaultClock>();
+    let (dst, _dst) = signal::<U<128>, DefaultClock>();
     let mut dut = Icmpv6Word32::default();
     let mut sim = Running::new(cosim::replay_run!(
         dut,
@@ -225,7 +229,7 @@ fn ipv6_echo_preserves_an_odd_final_word() {
             tie(U::from(LOCAL_MAC)),
             rr
         ),
-        (ht, ot, lt)
+        (ht, ot, lt, beat, dst)
     ));
     mt.send(Ip6Meta {
         rx_epoch: U::from(0u8),
@@ -260,4 +264,181 @@ fn ipv6_echo_preserves_an_odd_final_word() {
     }
     assert_eq!(headers, 1);
     assert_eq!(output, expected);
+}
+
+#[test]
+fn ntp_application_receives_checked_udp_errors_with_the_original_tuple() {
+    use ntp_fpga::ntp_icmp::NtpIcmp;
+    use txhdl::comp::join2;
+
+    const LOCAL6: u128 = 0x2001_0db8_0001_0002_0003_0004_0005_0006;
+    const PEER6: u128 = 0x2001_0db8_0011_0012_0013_0014_0015_0016;
+    const ROUTER6: u128 = 0xfe80_0000_0000_0000_0000_0000_0000_0001;
+    let (m4, i4) = chan::<IpMeta, DefaultClock>();
+    let (m6, i6) = chan::<Ip6Meta, DefaultClock>();
+    let (p4, w4) = chan::<FrameWord32, DefaultClock>();
+    let (p6, w6) = chan::<FrameWord32, DefaultClock>();
+    let (h4, oh4) = chan();
+    let (h6, oh6) = chan();
+    let (o4, op4) = chan();
+    let (o6, op6) = chan();
+    let (l6, ol6) = chan();
+    let (_resolve, nr) = chan();
+    let (tap4, beat4) = signal();
+    let (tap6, beat6) = signal();
+    let (dst4, local4) = signal();
+    let (dst6, local6) = signal();
+    let mut ic4 = IcmpEcho32::default();
+    let mut ic6 = Icmpv6Word32::default();
+    let mut app4 = NtpIcmp::<false>::default();
+    let mut app6 = NtpIcmp::<true>::default();
+    let app = |t: &NtpIcmp<false>| {
+        (
+            t.error_count,
+            t.notice,
+            t.last_ports,
+            t.last_local,
+            t.last_remote,
+            t.last_kind,
+            t.last_info,
+        )
+    };
+    let s4 = app(&app4);
+    let s6 = (
+        app6.error_count,
+        app6.notice,
+        app6.last_ports,
+        app6.last_local,
+        app6.last_remote,
+        app6.last_kind,
+        app6.last_info,
+    );
+    let mut sim = Running::new(join2(
+        join2(
+            cosim::replay_run!(ic4, (i4, w4), (h4, o4, tap4, dst4)),
+            cosim::replay_run!(
+                ic6,
+                (
+                    i6,
+                    w6,
+                    tie(U::from(LOCAL6)),
+                    tie(U::from(0u8)),
+                    tie(Bit::Zero),
+                    tie(U::from(LOCAL_MAC)),
+                    nr
+                ),
+                (h6, o6, l6, tap6, dst6)
+            ),
+        ),
+        join2(app4.run((beat4, local4), ()), app6.run((beat6, local6), ())),
+    ));
+    for v6 in [false, true] {
+        let local = if v6 { LOCAL6 } else { LOCAL_IP as u128 };
+        let remote = if v6 { PEER6 } else { PEER_IP as u128 };
+        let (count, notice, ports, src, dst, kind, info) = if v6 { s6 } else { s4 };
+        let mut delivered = 0;
+        for (case, error) in [
+            ("truncated", 1),
+            ("bad checksum", 2),
+            ("wrong address", 3),
+            ("other transport", 4),
+            ("other port", 1),
+            ("frame error", 2),
+            ("bad UDP length", 3),
+            ("bad IP header", 4),
+            ("server", 1),
+            ("poll", 2),
+            ("ports only", 3),
+            ("long", 4),
+            ("unknown", 101),
+        ] {
+            let typ = if v6 || error == 101 {
+                error
+            } else {
+                [0, 3, 5, 11, 12][error as usize]
+            };
+            let mut msg = vec![typ, 0, 0, 0, 0, 0, 5, 0];
+            let proto = if case == "other transport" { 6 } else { 17 };
+            let from = local ^ u128::from(case == "wrong address");
+            if v6 {
+                msg.extend_from_slice(&[0x60, 0, 0, 0, 0, 56, proto, 64]);
+                msg.extend_from_slice(&from.to_be_bytes());
+                msg.extend_from_slice(&remote.to_be_bytes());
+            } else {
+                msg.extend_from_slice(&[0x45, 0, 0, 76, 0, 0, 0x40, 0, 64, proto, 0, 0]);
+                msg.extend_from_slice(&(from as u32).to_be_bytes());
+                msg.extend_from_slice(&PEER_IP.to_be_bytes());
+                let ip_ck = checksum(&msg[8..]);
+                msg[18..20].copy_from_slice(&ip_ck.to_be_bytes());
+            }
+            if case == "bad IP header" {
+                msg[8] ^= 0x10;
+            }
+            let tuple: u32 = match case {
+                "other port" => 0x1234_007b,
+                "server" => 0x007b_ac11,
+                _ => 0xddee_007b,
+            };
+            msg.extend_from_slice(&tuple.to_be_bytes());
+            if case == "truncated" {
+                msg.pop();
+            } else if case != "ports only" {
+                msg.extend_from_slice(&[0, if case == "bad UDP length" { 55 } else { 56 }, 1, 2]);
+                if case == "long" {
+                    msg.extend_from_slice(&[0x39; 47]);
+                }
+            }
+            let mut sum = vec![];
+            if v6 {
+                sum.extend_from_slice(&ROUTER6.to_be_bytes());
+                sum.extend_from_slice(&local.to_be_bytes());
+                sum.extend_from_slice(&(msg.len() as u32).to_be_bytes());
+                sum.extend_from_slice(&[0, 0, 0, 58]);
+                m6.send(Ip6Meta {
+                    src: U::from(ROUTER6),
+                    dst: U::from(local),
+                    next: U::from(58u8),
+                    len: U::from(msg.len()),
+                    ..Default::default()
+                });
+            } else {
+                m4.send(IpMeta {
+                    src: U::from(0xc00002feu32),
+                    dst: U::from(LOCAL_IP),
+                    proto: U::from(1u8),
+                    len: U::from(msg.len()),
+                    ..Default::default()
+                });
+            }
+            sum.extend_from_slice(&msg);
+            let ck = checksum(&sum) ^ u16::from(case == "bad checksum");
+            msg[2..4].copy_from_slice(&ck.to_be_bytes());
+            let stream = words(&msg, case == "frame error");
+            let mut idx = 0;
+            let mut events = 0;
+            let tx = if v6 { &p6 } else { &p4 };
+            for cycle in 0..96 {
+                if idx < stream.len() && tx.ready().to_bool() && (cycle * 17 + idx * 3) % 11 < 8 {
+                    tx.send(stream[idx]);
+                    idx += 1;
+                }
+                sim.cycle();
+                events += usize::from(notice.get().to_bool());
+                assert!(oh4.recv().is_none() && oh6.recv().is_none() && ol6.recv().is_none());
+                assert!(op4.recv().is_none() && op6.recv().is_none());
+            }
+            assert_eq!(idx, stream.len());
+            let ok = matches!(case, "server" | "poll" | "ports only" | "long")
+                || (case == "unknown" && v6);
+            assert_eq!(events, usize::from(ok), "IPv6={v6} {case}");
+            delivered += events;
+            assert_eq!(count.get().raw(), delivered as u128);
+            if ok {
+                assert_eq!((src.get().raw(), dst.get().raw()), (local, remote));
+                assert_eq!(ports.get().raw(), tuple as u128);
+                assert_eq!(kind.get().raw(), (typ as u128) << 8);
+                assert_eq!(info.get().raw(), 1280);
+            }
+        }
+    }
 }

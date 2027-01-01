@@ -3,18 +3,20 @@
 // during transmission, a mid-line reset and the first line after reset.
 `timescale 1ns/1ps
 module arty_debug_uart_tb;
-    wire full, standard, rapid, adjacent;
+    wire full, standard, rapid, adjacent, sfd;
     uart_case #(32, 27, 17000) load(full);
+    // SFD adds 18 words. Allow the next capture immediately after byte 697.
+    uart_case #(32, 45, 697 * 31 + 1) latency(sfd);
     uart_case #(16, 1, 1500) normal(standard);
     uart_case #(2, 1, 1) busy(rapid);
     // 31 bytes * 31 cycles per byte + 1 = earliest possible new snapshot.
     uart_case #(1, 2, 962) consecutive(adjacent);
     initial begin
-        wait (full && standard && rapid && adjacent);
+        wait (full && standard && rapid && adjacent && sfd);
         $display("PASS UART snapshots");
         $finish;
     end
-    initial #1000000 $fatal(1, "UART timeout");
+    initial #1500000 $fatal(1, "UART timeout");
 endmodule
 
 module uart_case #(parameter E=32, S=27, PERIOD=17000) (output reg done=0);

@@ -1,0 +1,13 @@
+profile,domain,drivers,loads,peak_loads,setup_ns,hold_ns
+net_auto,sys,17,1271,218,2.955,0.222
+net_auto,net,1,10701,10701,5.244,0.305
+net_auto,sync,20,4462,241,25.516,0.264
+net_auto,root,6,42,15,5.603,0.132
+writes,sys,23,1271,239,2.990,0.152
+writes,net,1,10665,10665,4.779,0.313
+writes,sync,20,4462,241,25.045,0.087
+writes,root,7,48,12,5.314,0.184
+shared,sys,61,1271,64,2.631,0.097
+shared,net,1,10438,10438,3.813,0.277
+shared,sync,20,4462,241,19.798,0.229
+shared,root,6,86,51,4.577,0.164

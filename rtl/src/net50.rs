@@ -54,6 +54,8 @@ pub mod eth_tx32;
 pub mod fcs32;
 #[path = "icmp_echo32.rs"]
 pub mod icmp_echo32;
+#[path = "ntp_icmp.rs"]
+pub mod ntp_icmp;
 #[path = "icmpv6.rs"]
 pub mod icmpv6;
 #[path = "icmpv6_32.rs"]

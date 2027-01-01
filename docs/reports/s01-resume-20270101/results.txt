@@ -1,0 +1,14 @@
+Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260429
+Python 3.14.8
+635019d9f16d0c457f7c2e8efc5f359566dd4d3d571762b7f2932d223d959fa9  rtl/arty_top.v
+5e6dbed02f9358ab38085542acb14339318669336cfec0d3f9c5ea7e72adac91  synth/rtl/arty_top.v
+NET mutation rejected
+RET mutation rejected
+PIN mutation rejected
+MAC mutation rejected
+INPUT mutation rejected
+per profile 664 cases 1832 replies Counter({'ok': 1152, 'drop': 664, 'rewind': 16})
+commits confirmations 3084 2420
+pauses jumps full 504 448 24
+max prefix TX, drain TX, active commit ns 6727 13415 332884
+max reply wall ns, active before after total ns, active TX, resume TX, abs T3 ns 915344 3740 200724 204464 5112 582 46.333

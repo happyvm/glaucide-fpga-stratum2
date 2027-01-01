@@ -1,0 +1,3 @@
+carry_age rejected at cycle 322
+lose_squares rejected at cycle 681
+skip_cycle rejected at cycle 321

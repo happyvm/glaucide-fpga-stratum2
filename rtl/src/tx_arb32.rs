@@ -17,6 +17,8 @@ pub struct TxArb32 {
     pub gr: Reg<U<2>>,
     /// Last winner; the next search starts after it.
     pub rr: Reg<U<2>>,
+    /// The head saw an opening but has not transferred yet.
+    pub deferred: Reg<Bit>,
     // Monitors (only read by check!/cover!; pruned in synthesis).
     /// A frame is open: its `hdr` was sent and its `last` not yet.
     pub m_open: Reg<Bit>,
@@ -69,7 +71,10 @@ impl
             let rr = self.rr.get();
 
             // Pending headers.
-            let q0 = Bit::from(h0.peek().is_some()) & !reserve.get();
+            // Keep exactly this offer eligible across the next drain, even
+            // if the previous payload still owned the port at reopening.
+            let deferred = self.deferred.get();
+            let q0 = Bit::from(h0.peek().is_some()) & (!reserve.get() | deferred);
             let q1 = Bit::from(h1.peek().is_some());
             let q2 = Bit::from(h2.peek().is_some());
             let q3 = Bit::from(h3.peek().is_some());
@@ -141,7 +146,8 @@ impl
             let take_h = is_idle & any & hroom;
             let t0 = take_h & s0;
             arp.set(t0);
-            check!(!(t0 & reserve.get()), "no new ARP grant during a reservation");
+            check!(!(t0 & reserve.get()) | deferred, "only an earlier ARP offer can finish during a reservation");
+            cover!(t0 & reserve.get(), "a deferred ARP offer transfers during drain");
             let t1 = take_h & s1;
             let t2 = take_h & s2;
             let t3 = take_h & s3;
@@ -327,6 +333,7 @@ impl
             );
 
             with!(self <= {
+                deferred: q0 & !t0,
                 take_h ? {
                     st: U::<1>::from(PAY),
                     gr: winner,

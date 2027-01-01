@@ -1,0 +1,77 @@
+--- a/rtl/src/clock_filter.rs
++++ b/rtl/src/clock_filter.rs
+@@ -121,7 +121,7 @@
+ //!    difference of the two signed offsets `|offset_r - offset_0|` (computed
+ //!    without wrap: both values are signed 64-bit, the difference is below
+ //!    2^64) saturated at MAXDISP, squared exactly (<= 2^72), summed
+-//!    (`jsum` <= 7 x 2^72 < 2^75), then `jitter = isqrt(jsum // (m - 1))`:
++//!    (`macc` <= 7 x 2^72 < 2^75), then `jitter = isqrt(macc // (m - 1))`:
+ //!    unsigned floor division by m-1 (restoring divider, 75 steps) then the
+ //!    floor integer square root (digit by digit, 38 steps; equal to
+ //!    `math.isqrt`). RFC 5905 §10: RMS of the differences to the best sample
+@@ -415,12 +415,12 @@
+     /// right), accumulator, and where to go on (0 = ageing, 1 = jitter).
+     pub ma: Reg<U<80>>,
+     pub mb: Reg<U<64>>,
++    /// After ageing, accumulate all squared differences in the same register.
+     pub macc: Reg<U<80>>,
+     pub mk: Reg<Bit>,
+     /// Dispersion sum, strictly below MAXDISP (2^36), in full 32.32 precision.
+     pub dsum: Reg<U<36>>,
+-    /// Sum of squared offset differences, and number of filled ranks.
+-    pub jsum: Reg<U<80>>,
++    /// Number of filled ranks.
+     pub mcnt: Reg<U<4>>,
+     /// Best sample (rank 0): offset, delay, t4.
+     pub off0: Reg<U<64>>,
+@@ -569,7 +569,6 @@
+             let macc = self.macc.get();
+             let mk = self.mk.get();
+             let dsum = self.dsum.get().zext::<64>();
+-            let jsum = self.jsum.get();
+             let mcnt = self.mcnt.get();
+             let off0 = self.off0.get();
+             let dly0 = self.dly0.get();
+@@ -1180,11 +1179,14 @@
+                     pm: U::<8>::from(0u8),
+                     r: U::<4>::from(0u8),
+                     dsum: U::<36>::from(0u8),
+-                    jsum: U::<80>::from(0u8),
+                     mcnt: U::<4>::from(0u8),
+                 },
+                 // Ageing pass.
+-                s_age & age_done ? st: U::<4>::from(S_RANK),
++                // Discard the last age product once, before the first rank.
++                s_age & age_done ? {
++                    st: U::<4>::from(S_RANK),
++                    macc: U::<80>::from(0u8),
++                },
+                 age_load ? {
+                     st: U::<4>::from(S_MUL),
+                     mk: Bit::Zero,
+@@ -1251,14 +1253,11 @@
+                 pick_j ? {
+                     ma: dd.zext::<80>(),
+                     mb: dd.zext::<64>(),
+-                    macc: U::<80>::from(0u8),
+                     mk: Bit::One,
+                     st: U::<4>::from(S_MUL),
+                 },
+-                s_jacc ? {
+-                    jsum: jsum + macc,
+-                    st: U::<4>::from(S_RANK),
+-                },
++                // Keep one cycle per completed square for the existing event cadence.
++                s_jacc ? st: U::<4>::from(S_RANK),
+                 // Keep the decision stable through the divider and output stalls.
+                 s_fin ? { refresh: retained, st: U::<4>::from(S_OUT) },
+                 fin_one ? {
+@@ -1266,7 +1265,7 @@
+                     st: U::<4>::from(S_ACC),
+                 },
+                 fin_jit ? {
+-                    dv: jsum,
++                    dv: macc,
+                     dnm: (mcnt - U::<4>::from(1u8)).zext::<5>(),
+                     rem: U::<5>::from(0u8),
+                     q: U::<80>::from(0u8),

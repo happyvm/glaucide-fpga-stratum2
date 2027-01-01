@@ -1,0 +1,34 @@
+SBY v0.72
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+Z3 version 4.13.3 - 64 bit
+Icarus Verilog version 13.0 (stable) (v13_0)
+rtl ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+rtl 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+matched modules excluding SFD observation 16
+prove PASS
+cover PASS
+early rejected
+stalled rejected
+hold rejected
+spacing PASS
+witness PASS
+extra rejected
+15 assertions
+delivery PASS
+cover 8
+cover 11
+cover 12
+witness PASS
+role rejected
+tag rejected
+flush rejected
+prove PASS 47
+cover PASS 17
+new=4 accepted_after=376831
+new=4 recurrent_debt=1 accepted=0
+prove PASS 47
+cover PASS 17
+new=5 accepted_after=360447
+new=5 recurrent_debt=1 accepted=0
+withdraw rejected assert (waiting == elapsed_net[13:0]);
+age rejected assert (waiting == elapsed_net[13:0]);

@@ -48,7 +48,7 @@ class TestLearn(unittest.TestCase):
     def test_na_with_and_without_tlla(self):
         other = bytes.fromhex("0200000000aa")
         self.assertEqual(learn(na_frame(PEER, GUA, PEER, opts=[(2, other)]), CFG, PEER), (PEER, other))
-        self.assertEqual(learn(na_frame(PEER, GUA, PEER), CFG, PEER), (PEER, PEER_MAC))
+        self.assertIsNone(learn(na_frame(PEER, GUA, PEER), CFG, PEER))
 
     def test_na_rejected(self):
         self.assertIsNone(learn(na_frame(PEER, GUA, PEER, hop=254), CFG, PEER))
@@ -61,6 +61,16 @@ class TestLearn(unittest.TestCase):
 
     def test_na_without_s_flag(self):
         self.assertIsNone(learn(na_frame(PEER, GUA, PEER, solicited=False), CFG, PEER))
+
+    def test_incomplete_neighbor_accepts_provisional_binding(self):
+        group = ipv6.addr("ff02::1")
+        for dst, mac in [(group, ipv6.multicast_mac(group)), (GUA, MAC)]:
+            for solicited in (False, True):
+                frame = na_frame(PEER, dst, PEER, opts=[(2, PEER_MAC)], dmac=mac, solicited=solicited)
+                self.assertIsNone(learn(frame, CFG))
+                self.assertIsNone(learn(frame, CFG, PEER_LL))
+                expected = None if solicited and dst == group else (PEER, PEER_MAC)
+                self.assertEqual(learn(frame, CFG, PEER), expected)
 
     def test_na_for_another_target(self):
         self.assertIsNone(learn(na_frame(PEER, GUA, PEER), CFG, PEER_LL))

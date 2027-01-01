@@ -1,0 +1,4 @@
+variant,lut_ff,lut_no_ff,ff_no_lut,other,total,server_lut,server_ff,only_server,server_plus_other,outside_server
+reference,8458,1692,2817,45,13012,4990,2813,1512,285,11215
+writes,8713,1480,3036,65,13294,4114,2767,1190,381,11723
+shared,8405,1645,3218,94,13362,4092,2476,1038,489,11835

@@ -32,7 +32,7 @@ def corners(report, mode):
     return list(map(Decimal, row[::4]))
 
 
-def main(directory):
+def main(directory, *, r02=False):
     xdc = (directory/'routed.xdc').read_text().splitlines()
     for line in ['set_property CFGBVS VCCO [current_design]',
                  'set_property CONFIG_VOLTAGE 3.3 [current_design]',
@@ -40,8 +40,15 @@ def main(directory):
         require(xdc.count(line) == 1, line)
     drc = (directory/'electrical.rpt').read_text()
     rules = re.findall(r'^\| (\S+-\d+)\s*\| ([^|]+)\|[^|]*\|\s*(\d+)\s*\|', drc, re.M)
-    require(len(rules) == 3 and all(sev.strip() == 'Warning' for _, sev, _ in rules) and
-            {k: int(n) for k, _, n in rules} == {'DPIP-1': 3, 'DPOP-1': 3, 'DPOP-2': 5}, rules)
+    expected = {'DPIP-1': 3, 'DPOP-1': 3, 'DPOP-2': 5}
+    if r02:
+        import runpy
+        check = runpy.run_path(str(HERE.parent/'r02-20270101/diagnostics.py'))
+        check['check_outputs'](drc)
+        expected['RTSTAT-10'] = 1
+        print('R02 only: RTSTAT-10, 642 internal diagnostic outputs without loads')
+    require(len(rules) == len(expected) and all(sev.strip() == 'Warning' for _, sev, _ in rules) and
+            {k: int(n) for k, _, n in rules} == expected, rules)
     results = {}
     for mode in ('base', 'Slow', 'Fast', 'stress'):
         results[mode] = corners((directory/f'{mode}.rpt').read_text(), mode)
@@ -87,4 +94,5 @@ def main(directory):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]))
+    require(sys.argv[2:] in ([], ['--r02']), 'expected directory [--r02]')
+    main(Path(sys.argv[1]), r02=sys.argv[2:] == ['--r02'])

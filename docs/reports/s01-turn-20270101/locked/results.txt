@@ -1,0 +1,8 @@
+all ['before', 512, 512, 501479, 508217, 521817, 135653, -49.36, 21.188, -43.591, 28.03]
+all ['after', 512, 512, 501486, 508366, 521817, 141733, -49.36, 21.188, -43.591, 27.987]
+['paired_before', 512, 512, 501479, 508217, 521817, 135653, -49.36, 21.188, -43.591, 28.03]
+['paired_after', 512, 512, 501486, 508366, 521817, 141733, -49.36, 21.188, -43.591, 27.987]
+changed response classes {}
+common latency min max, max absolute change in T3 error (capture, pin) ns 0 13600 0.466 0.362
+identical candidate profiles 64 pairs per profile, MAC frames 49952
+confirmed controls 96 granted during drain 44

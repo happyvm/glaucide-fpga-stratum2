@@ -1,0 +1,9 @@
+trial,unit,slices,touch,exclusive,shared,outside,lut,lutram,ff,carry4
+reference,debug_uart,12997,738,639,99,12259,1306,0,3555,263
+reference,eth_tx,12997,270,120,150,12727,769,0,334,19
+reference,eth_tx/fcs,12997,,,,,516,0,87,
+reference,icmp6,12997,383,195,188,12614,1108,0,448,156
+uart,debug_uart,13129,437,336,101,12692,1108,54,1907,17
+fcs,eth_tx,13288,271,123,148,13017,689,0,334,19
+fcs,eth_tx/fcs,13288,,,,,442,0,87,
+icmp6,icmp6,13344,370,175,195,12974,1062,0,448,136

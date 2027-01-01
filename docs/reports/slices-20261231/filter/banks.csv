@@ -1,0 +1,7 @@
+variant,bank,registers,setup_ns,hold_ns
+reference,macc,80,35.160,0.047
+reference,jsum,80,35.173,0.105
+reference,dv,80,28.774,0.085
+filter,macc,80,33.515,0.181
+filter,jsum,0,,
+filter,dv,80,33.662,0.105

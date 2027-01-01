@@ -197,7 +197,8 @@ if {$load_test} {
   output [5:0] debug_client_rejects,
 }]
     set top [replace_one $top {  arty_top_core_client client(
-} {  arty_top_core_client client(
+} {  wire [5:0] debug_client_rejects;
+  arty_top_core_client client(
     .debug_client_rejects(debug_client_rejects),
 }]
     set top [replace_one $top {  wire authenticated;
@@ -214,7 +215,6 @@ if {$load_test} {
     set load_wiring {
   wire [5:0] debug_load_events;
   wire [3:0] debug_xleave;
-  wire [5:0] debug_client_rejects;
   arty_debug_load load_monitor (
     .clk_net(clk_net), .rst_net(rst_net),
     .clk_rx(clk_rx), .rst_rx(rst_rx), .rx_sfd(rx_sfd),
@@ -323,6 +323,11 @@ read_xdc [file join $script_dir bringup_debug.xdc]
 synth_design -top arty_top_board -part xc7a100tcsg324-1 -flatten_hierarchy rebuilt
 source [file join $script_dir reset_distribution.tcl]
 write_checkpoint -force [file join $outdir post_synth.dcp]
+# Allow implementation comparisons to reopen a fresh synthesis checkpoint.
+if {[info exists ::env(GLAUCIDE_SYNTH_ONLY)] && $::env(GLAUCIDE_SYNTH_ONLY) eq "1"} {
+    close_design
+    return
+}
 
 set clocks [get_clocks {clkout0_sys clkout1_25 clkout2_net}]
 if {[llength $clocks] != 3} { error "expected the three related MMCM clocks" }

@@ -2,6 +2,48 @@
 
 Serveur NTP **stratum 2, IPv4 + IPv6**, entièrement en logique, sur Arty A7-100T, écrit en TxHDL (Rust → Verilog).
 
+## Profil RFC du 1er janvier 2027
+
+Le [candidat R02](reports/r02-20270101/README.md) conserve les deux familles et le service clair et signé. L’apprentissage IPv6 provisoire est actif pendant la résolution d’un voisin. Les notifications ICMP s’arrêtent à des registres internes. La reprise autonome après PANIC reste un choix à valider. La [roadmap](feature-roadmap.md#reste-à-clore-en-r02) détaille les réserves du P0.
+
+Sur [`floor39` avec diagnostic SFD](reports/r02-20270101/README.md#routage-du-candidat-sfd), **11 949 slices (75,39 %)**, 33 362 LUT, 42 858 FF, 54 BRAM et 5 DSP. WNS +0,961 ns, WHS +17 ps à 100/50/25 MHz avec 50 ps d’incertitude de hold. Le contrôle R02 recense spécifiquement RTSTAT-10 sur 642 sorties de diagnostic sans lecteur. Les 3 289 traversées recensées sont classées sûres. Les [1 097 tests Rust](reports/r02-20270101/tests.csv) passent, dont 309 sélectionnés par le filtre RFC, ainsi que [197 bancs Rust/Verilog ciblés](reports/r02-20270101/cosim.csv). Aucun chargement sur carte.
+
+## Service TX du 1er janvier 2027
+
+**[S01 est clos hors carte](reports/s01-ntp-20270101/README.md)** sur les profils compact et SFD à 100 Mbit/s, avec quatre amonts IPv4 en clair. Sous horloges continues et trames valides, le plafond de la prise serveur au dernier quartet du FCS est de **9,61283 ms**. Le maximum simulé sur 14 516 réponses par profil est de **411,986 µs**. La [campagne de reprise](reports/s01-resume-20270101/README.md) couvre 664 scénarios par profil. S02 conserve la mesure de T3 sur carte et le comportement du PHY en cas de trame écourtée. Cette clôture utilise le RTL de la réouverture ci-dessous, sans nouveau routage.
+
+## Réouverture ARP et ICMP du 1er janvier 2027
+
+Avec le [maintien de l’autorisation dans les arbitres](reports/s01-turn-20270101/README.md), le routage local S01 `floor39` utilise **11 703 slices (73,84 %)**, 33 303 LUT, 41 561 FF, 54 BRAM et 5 DSP. Le timing passe à 100/50/25 MHz avec 50 ps d’incertitude hold, WNS +0,969 ns et WHS +16 ps. Aucun changement sur la carte. La qualification de cette modification reste ciblée.
+
+## Optimisation de la surface SFD du 31 décembre 2026
+
+La [sélection NTP avec accumulateur partagé](reports/slices-20261231/selection/README.md) occupe 13 012 slices sur area. Sur la même synthèse, [`region`](reports/slices-20261231/density/README.md) atteint 12 997 slices et [`net_auto`](reports/slices-20261231/packing/README.md) **12 884 slices sur 15 850 (81,29 %)**. Ce dernier utilise 33 381 LUT, 41 549 FF, 54 BRAM36 et cinq DSP. Les marges atteignent +1,559 ns en setup et +14 ps en hold. Le passage de 1 234 à 808 groupes de commandes supprime l’alerte ULMTCS-1. Le lot 26 reste la référence de qualification et la carte reste inchangée.
+
+**Cible de 80 % atteinte en local.** Les [placements avec réservation de 25 et 39 rangées](reports/slices-20261231/tx-depth/density/README.md) atteignent 12 399 et **11 618 slices (73,30 % de la puce)** sans changer les files. `floor39` occupe 91,83 % des 12 652 sites autorisés. Il utilise 33 357 LUT, 41 547 FF, 54 BRAM36 et cinq DSP, avec +1,261 ns en setup et +15 ps en hold. Sur les 4 232 sites vides, 3 198 restent réservés tant que cette contrainte est active.
+
+**Placement retenu pour la surface locale.** Le [rejeu hors carte](reports/slices-20261231/tx-depth/density/qualification/README.md) de `floor39` confirme les 1 088 tests Rust du projet et le bilan des 43 500 bancs de co-simulation. Le [rejeu P02](reports/p02-top-20261231/README.md) exclut les deux contre-exemples unitaires dans la configuration retenue. Le [catalogue critique v1](reports/p02-catalog-20261231/README.md) compte 26 obligations démontrées sur 26 dans leur périmètre. Les [preuves du cache entrelacé et de la construction des réponses](reports/p02-cache-20261231/README.md) clôturent P02 pour ce profil numérique.
+
+Les [quatre essais face à `net_auto`](reports/slices-20261231/auto/README.md) occupent de 17 à 211 slices supplémentaires. Le reset SYS et le maintien au démarrage gardent leur regroupement par région. L’UART conserve ses compteurs en registres.
+
+Les [banques alternées des quatre files IPv6](reports/slices-20261231/banks/README.md) sont équivalentes cycle par cycle et ajoutent 44 slices sur `net_auto`. Les files gardent leur tête fixe et leur seconde case.
+
+Les [deux variantes du serveur sur `net_auto`](reports/slices-20261231/server/auto/README.md) économisent 854 et 910 LUT, mais ajoutent 323 et 423 slices après routage. Le serveur d’origine est conservé.
+
+Le [regroupement physique des registres de cinq files](reports/slices-20261231/channel-place/README.md) ajoute 384 slices par quatre et 503 par huit. Le premier échoue en setup et le second ne termine pas le routage d’une connexion. Les deux essais sont écartés. Le placement des files reste libre.
+
+La [réduction de douze files TX à une entrée](reports/slices-20261231/tx-depth/README.md) supprime 1 287 FF et 896 LUT. Le routage sur `net_auto` occupe 13 168 slices (+284) et celui sur `floor39` en occupe 11 801 (+183). Le prototype reste isolé. Le circuit conserve ses files à deux entrées.
+
+La [gigue sur 35 bits par amont](reports/slices-20261231/jitter/README.md) économise 105 FF sur le circuit complet et porte l’occupation à 13 433 slices (+436). On conserve le sélecteur avec les quatre mesures sur 64 bits.
+
+Les [essais indépendants sur les compteurs UART, le CRC TX et ICMPv6](reports/slices-20261231/uart-crc-nd/README.md) ajoutent 132, 291 et 347 slices sur `region`. Les trois modifications restent dans le rapport.
+
+Le [comparatif O01](reports/slices-20261231/README.md) reprend la synthèse du lot 26. Le placement area avant mutualisation occupe 13 316 slices sur 15 850 (84,01 %), 33 504 LUT, 41 759 FF, 54 BRAM36 et cinq DSP. Les [contrôles locaux](reports/slices-20261231/area/signoff.txt) passent avec +1,195 ns en setup et +13 ps en hold. Vivado recommande de réduire les combinaisons de commandes de registres (ULMTCS-1). Le [placement medium](reports/slices-20261231/README.md#medium-face-à-area) élimine cette alerte et consomme 189 slices de plus (85,21 %). Area reste le choix pour la surface. L’image de référence et la carte restent inchangées.
+
+L’[essai O02 des ports sur 17 bits](reports/slices-20261231/ports17/README.md) augmente l’occupation de 88 slices sur area et de 178 sur seq. La variante a été retirée. Les cinq profils régénérés sont identiques aux références à ports complets.
+
+L’[essai de lecture indexée de l’UART](reports/slices-20261231/uart/README.md) économise 397 LUT sur le circuit complet et ajoute 264 slices sur area. L’UART d’origine est conservé avec un nouveau test du profil SFD complet.
+
 ## Second routage et contrôles du lot 26
 
 Le [lot 26](reports/store-20261231/README.md) retrouve les mêmes 3 825 788 octets de configuration que le lot 25, avec 87,22 % des slices et des marges de +1,154 ns en setup et +16 ps en hold. Les [80 simulations MII à mémoire pleine](reports/store-20261231/wire.csv) contrôlent le contenu de chaque trame jusqu’au FCS. Le délai maximal de 424,920 µs du commit au SFD est propre au banc synthétique. La carte reste inchangée.
@@ -56,7 +98,7 @@ Le [onzième lot](reports/tx-latency-20261230/README.md) réserve le chemin TX p
 | Intégration | `config`, `top`, `top_split32`, `bin/top_gen` |
 
 **Vérification**
-- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](reports/rfc-20261230/matrix.md) relie les 278 scénarios du [guide des bancs](ntp-rfc-tests.md) aux paragraphes de 33 RFC, au code et aux résultats. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
+- Les tests Rust couvrent les unités, les échanges de bout en bout et le MII simulé. La [matrice RFC](reports/rfc-20261230/matrix.md) relie les 279 scénarios du [guide des bancs](ntp-rfc-tests.md) aux paragraphes de 33 RFC, au code et aux résultats. Les modèles Python se trouvent dans `tools/golden/` et `tools/golden/ntpclient/`.
 - Le [suivi des preuves formelles](formal-report.md) couvre notamment la validation du checksum, la capture du cookie TX et l’équivalence des canaux Arty avec ceux de TxHDL.
 - Le [bilan initial](reports/audit-20261230/README.md) recense 996 tests Rust et 208 tests Python sur `73712ac`. Sur le candidat des lots 16 à 18, [1 066 tests Rust](reports/inventory-20261230/README.md) dont 149 multihorloges et 226 tests Python passent. Les [tests supplémentaires de revue](reports/rust-review-20261222/third-pass.md) portent sur des cas absents de ces suites.
 
@@ -93,7 +135,7 @@ Les quatre profils totalisent 2 048 sondes reçues sur 2 048. Sous ICMP à 89,92
 ## Hypothèses et limites connues
 - **Configuration statique uniquement** (pas de DHCP/BOOTP/DHCPv6), adresse IPv6 globale statique, pas de SLAAC.
 - Le profil mixte accepte des clients sans clé et des clients AES-CMAC avec une table de 1 024 clés. Le serveur prend en charge xleave. Le mode entrelacé client est disponible dans le profil Chrony. La seconde intercalaire est implémentée dans le profil scindé et sa mesure physique reste à qualifier. NTS et les modes symétrique et diffusion restent hors du profil implémenté.
-- Le [contrôle de péremption](reports/neighbor-20261230/README.md) fait expirer chaque entrée des caches ARP et NDP après 128 tops d’une seconde. Les douze cas de reprise passent sur MII simulé. Le profil scindé maintient `flush` inactif.
+- Le [contrôle de péremption](reports/neighbor-20261230/README.md) fait expirer chaque entrée des caches ARP et NDP après 128 tops d’une seconde. Les douze cas de reprise passent sur MII simulé. Le profil scindé maintient `flush` inactif. Depuis [R02](reports/r02-20270101/voisinage/etat/README.md), la première lecture d’une entrée IPv6 provisoire ramène sa durée de vie restante à six tops au maximum.
 - Le client du profil scindé utilise le T1 confirmé au SFD TX. Le profil français choisit un port local dans la plage dynamique à la première émission de chaque association et le conserve pour les sondages suivants. Le port distant reste 123.
 - Le client écarte les réponses horaires dont la date de référence est postérieure à T3. La sélection et l’état publié prennent en compte le signe du délai racine.
 - Le chemin natif 32 bits valide les longueurs des champs d’extension. Le client amont avec clé vérifie le tag AES-CMAC sur l’en-tête et les extensions en IPv4 et IPv6. Le serveur mixte vérifie également les extensions signées en IPv4 et IPv6 et émet des réponses de 48 ou 68 octets. Les régressions et les limites sont consignées dans [l’inventaire RFC](ntp-rfc-tests.md).

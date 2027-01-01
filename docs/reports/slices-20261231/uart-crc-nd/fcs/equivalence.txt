@@ -1,0 +1,6 @@
+PASS fcs rtl states=8 bits=87 outputs=57
+PASS fcs plain states=8 bits=87 outputs=57
+PASS fcs server states=8 bits=87 outputs=57
+PASS fcs native states=8 bits=87 outputs=57
+PASS fcs full states=8 bits=87 outputs=57
+PASS fcs sfd states=8 bits=87 outputs=57

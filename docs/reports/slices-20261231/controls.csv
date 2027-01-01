@@ -1,0 +1,7 @@
+variant,total,minimum,synth_replication,phys_replication,unused_registers_in_register_slices
+base,1130,433,119,578,3683
+high,1263,432,119,712,4467
+area,1243,431,119,693,4289
+seq,1225,432,119,674,4176
+compact,1144,430,119,595,3741
+medium,1144,432,119,593,3729

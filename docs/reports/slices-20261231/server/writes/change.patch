@@ -1,0 +1,9 @@
+--- base.rs
++++ writes.rs
+@@ -972,4 +972,2 @@
+-                take_auth & Bit::from(pos >= 16u8) & Bit::from(pos < 32u8) ?
+-                    cmac_b: b.concat::<32, 128>(data),
+-                take_auth & Bit::from(pos >= 32u8) & Bit::from(pos < 48u8) ?
+-                    cmac_c: c.concat::<32, 128>(data),
++                // Verification reads subsequent blocks from auth_blocks.
++                // cmac_b and cmac_c are loaded only for a signed reply.

@@ -1,0 +1,5 @@
+variant,queue,bits,induction,covers
+banks,u6m,352,PASS,4
+banks,open6m,273,PASS,4
+banks,n6m,300,PASS,4
+banks,s6m,284,PASS,4

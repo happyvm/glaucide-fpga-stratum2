@@ -151,6 +151,9 @@ pub trait ConfigSet {
     /// Every deployment must set its own random value: with a shared public seed
     /// the first requests after reset have only the arrival-timing entropy.
     const ENTROPY_SEED: u64;
+    /// Simulation only. Scale the free-running resolution clock by a
+    /// power of two when the test clock advances faster than wall time.
+    const RESOLUTION_SIM_SHIFT: u8 = 0;
 }
 
 /// Keep the board and upstream configuration, with authenticated serving enabled.

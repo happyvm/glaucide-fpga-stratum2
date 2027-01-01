@@ -1,0 +1,7 @@
+variant,profile,codecs,ipv6_prefix,queues,producers,receive,negative
+distributed,plain,32,PASS,33,15,4,13
+distributed,input,32,PASS,33,15,4,13
+distributed,rtl,32,PASS,33,15,4,13
+block,plain,32,PASS,33,15,4,13
+block,input,32,PASS,33,15,4,13
+block,rtl,32,PASS,33,15,4,13

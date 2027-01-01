@@ -1,0 +1,39 @@
+--- a/rtl/src/fcs32.rs
++++ b/rtl/src/fcs32.rs
+@@ -138,13 +138,15 @@
+             let total = count + n.zext::<16>();
+             let pad = w.last & Bit::from(total < 60u8);
+             let masked = mask_word(w.data, w.keep);
+-            let base = mux(Bit::from(count == 0u8), U::<32>::from(INIT), self.crc.get());
++            // Data and extra zero words never advance the CRC together.
++            let zero_word = Bit::from(st == 1u8);
++            let padding = zero_word & out.ready();
++            let base = mux(!zero_word & Bit::from(count == 0u8), U::<32>::from(INIT), self.crc.get());
+             let next = crc_word(
+                 base,
+-                mux(pad, masked, w.data),
+-                mux(pad, U::<4>::from(15u8), w.keep),
++                mux(zero_word, U::<32>::from(0u8), mux(pad, masked, w.data)),
++                mux(zero_word | pad, U::<4>::from(15u8), w.keep),
+             );
+-            let padding = Bit::from(st == 1u8) & out.ready();
+             let tail0 = Bit::from(st == 2u8) & out.ready();
+             let fcs = Bit::from(st == 3u8) & out.ready();
+             let tail1 = Bit::from(st == 4u8) & out.ready();
+@@ -211,7 +213,6 @@
+             check!(!(fcs | tail1) | Bit::from(count >= 60u8), "a complete Ethernet frame is padded to the minimum body length");
+             check!(!tail0 | Bit::from(self.n.get() >= 1u8), "partial final data carries at least one valid byte");
+             check!(!tail1 | Bit::from(self.n.get() <= 4u8), "remaining FCS bytes fit in a word");
+-            let pad_next = crc_word(self.crc.get(), U::<32>::from(0u8), U::<4>::from(15u8));
+             cover!(
+                 (fcs | tail1) & Bit::from(count >= 64u8),
+                 "a long frame is sent complete"
+@@ -225,7 +226,7 @@
+                 take ? {crc:next,count:mux(pad,count+4u8,total)},
+                 take&w.last ? {error:w.err,data:masked,n:n,
+                     st:mux(pad,mux(Bit::from(count+4u8<60u8),U::<3>::from(1u8),U::<3>::from(3u8)),U::<3>::from(2u8))},
+-                padding ? {crc:pad_next,count:count+4u8},
++                padding ? {crc:next,count:count+4u8},
+                 padding&Bit::from(count+4u8==60u8) ? st:U::<3>::from(3u8),
+                 tail0 ? st:U::<3>::from(4u8),
+                 fcs|tail1 ? {st:U::<3>::from(0u8),count:U::<16>::from(0u8)},

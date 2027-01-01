@@ -1,0 +1,46 @@
+5af99c3
+Yosys 0.66 (git sha1 86f2ddebce7e98ce7cacc27e8a5c14cb53b51b51)
+SBY v0.72
+Z3 version 4.13.3 - 64 bit
+Python 3.14.8
+Icarus Verilog version 13.0 (stable) (v13_0)
+
+rtl ba7fb1a269a595db04ae6dadde8ce819753af9ba33014153aa3936289d0a2f4a
+rtl 626335eb1fe8c92b89475a5bd8b7004f1033966b4740d9d7f20288e16cd428ae
+matched modules excluding SFD observation 16
+retire PASS
+45 assertions
+stamp PASS
+36 assertions
+cover PASS
+cover 7
+cover 27
+cover 27
+cover 30
+cover 51
+cover 56
+recycle PASS depth=64 slot=0 stored=65 delivered=1 time=924
+store.sv:831: $finish called at 136 (1s)
+unpublished rejected
+boundary rejected
+prefetch rejected
+double rejected
+early rejected
+false_stamp rejected
+stale rejected
+loss rejected
+reset rejected
+
+15 assertions
+delivery PASS
+cover 8
+cover 11
+cover 12
+witness PASS
+role rejected
+tag rejected
+flush rejected
+
+Additional exploratory cover, separate from the three inductions
+slot zero reused, cookie_full, original stamp transferred at step 68
+SBY cover TIMEOUT 180 s, no witness counted. Icarus replay above.

@@ -1,0 +1,7 @@
+[counters] summary: engine_0 (smtbmc z3) returned pass for basecase
+[counters] summary: engine_0 (smtbmc z3) returned pass for induction
+[counters] DONE (PASS, rc=0)
+[eth_tx] summary: engine_0 (abc pdr) returned PASS
+[eth_tx] DONE (PASS, rc=0)
+[icmpv6] summary: engine_0 (abc pdr) returned PASS
+[icmpv6] DONE (PASS, rc=0)

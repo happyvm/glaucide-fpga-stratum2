@@ -1,0 +1,13 @@
+profile,family,role,error,type,code,info_hex,quoted_bytes,src_port,dst_port,count,after_rx_end_ns,tx,next_reply,ntp_rx_tx_sfd_ns
+compact,4,client,net_unreachable,3,0,00000000,28,50001,123,1,453,silent,ntp,10086
+compact,6,server,no_route,1,0,00000000,96,123,21002,1,453,silent,ntp,11806
+compact,4,server,host_unreachable,3,1,00000000,29,123,21003,2,473,silent,ntp,10086
+compact,6,client,address_unreachable,1,3,00000000,95,50004,123,2,453,silent,ntp,11806
+compact,4,client,host_redirect,5,1,c0a80002,76,50005,123,3,453,silent,ntp,10086
+compact,6,server,hop_limit,3,0,00000000,94,123,21006,3,473,silent,ntp,11806
+sfd,4,client,net_unreachable,3,0,00000000,28,50001,123,1,453,silent,ntp,10086
+sfd,6,server,no_route,1,0,00000000,96,123,21002,1,453,silent,ntp,11806
+sfd,4,server,host_unreachable,3,1,00000000,29,123,21003,2,473,silent,ntp,10086
+sfd,6,client,address_unreachable,1,3,00000000,95,50004,123,2,453,silent,ntp,11806
+sfd,4,client,host_redirect,5,1,c0a80002,76,50005,123,3,453,silent,ntp,10086
+sfd,6,server,hop_limit,3,0,00000000,94,123,21006,3,473,silent,ntp,11806

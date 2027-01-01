@@ -420,7 +420,6 @@ pub struct Selection {
     // ---- clustering ----
     pub cp: Reg<U<2>>,
     pub cq: Reg<U<2>>,
-    pub acc: Reg<U<70>>,
     pub maxs: Reg<U<70>>,
     pub qmax: Reg<U<2>>,
     pub jmin: Reg<U<34>>,
@@ -445,6 +444,8 @@ pub struct Selection {
     pub sq: Reg<U<68>>,
     pub nn: Reg<U<64>>,
     pub dd: Reg<U<27>>,
+    /// Low 70 bits accumulate squared differences in CLU. SYS2 clears
+    /// all 95 bits before the weighted jitter sum in CMBM.
     pub jj: Reg<U<95>>,
     // ---- multiplier ----
     pub ma: Reg<U<34>>,
@@ -775,7 +776,16 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
             let low = delta.slice::<0, 34>();
             let dmag = mux(dneg, U::<34>::from(0u8) - low, low);
             let clu_w = s_clu & ph3;
-            let acc_n = self.acc.get() + mq.zext::<70>();
+            // CLU and CMBM use the same product and never overlap. In CLU,
+            // cmb_j2 is false and truncating the sum gives the original
+            // 70-bit addition, including wraparound.
+            let ms = self.ms.get();
+            let cmb_w = s_cmbm & ph3;
+            let cmb_j2 = cmb_w & Bit::from(ms == 3);
+            let jj = self.jj.get();
+            let weighted_part = mq.zext::<95>();
+            let jj_n = jj + mux(cmb_j2, weighted_part << 34u32, weighted_part);
+            let acc_n = jj_n.slice::<0, 70>();
             let p_end = clu_w & Bit::from(cq == 3);
             let maxs = self.maxs.get();
             let new_max = p_end & Bit::from(acc_n > maxs);
@@ -838,24 +848,18 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
 
             // ------------------------------------------------ combine
             let th_s = th_b;
-            let ms = self.ms.get();
             let w = self.w.get();
             let sq = self.sq.get();
             let cmb_skip = s_cmbi & !sv_i;
             let cmb_go = s_cmbi & sv_i;
-            let cmb_w = s_cmbm & ph3;
             let cmb_sq = cmb_w & Bit::from(ms == 0);
             let cmb_n = cmb_w & Bit::from(ms == 1);
             let cmb_j1 = cmb_w & Bit::from(ms == 2);
-            let cmb_j2 = cmb_w & Bit::from(ms == 3);
             let cmb_j = cmb_j1 | cmb_j2;
             let nn = self.nn.get();
-            let jj = self.jj.get();
             let dd = self.dd.get();
             let mq64 = mq.zext::<64>();
             let nn_n = mux(self.cmb_neg.get(), nn - mq64, nn + mq64);
-            let weighted_part = mq.zext::<95>();
-            let jj_n = jj + mux(cmb_j2, weighted_part << 34u32, weighted_part);
             let next_i = cmb_skip | cmb_j2;
             let cmb_end = next_i & Bit::from(ia == 3);
             let jit_s34 = jit_b.slice::<0, 34>();
@@ -1262,7 +1266,7 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                     cp: U::<2>::from(0u8),
                     cq: U::<2>::from(0u8),
                     ph: U::<2>::from(0u8),
-                    acc: U::<70>::from(0u8),
+                    jj: U::<95>::from(0u8),
                     maxs: U::<70>::from(0u8),
                     qmax: U::<2>::from(0u8),
                     jmin: U::<34>::from(0x3_ffff_ffffu64),
@@ -1270,8 +1274,8 @@ impl Unit<(Rx<PeerStat>, In<U<64>>, In<U<3>>, In<U<128>>), Tx<Selected>> for Sel
                     bv: Bit::Zero,
                 },
                 // Clustering.
-                clu_w ? { acc: acc_n, cq: cq + 1 },
-                p_end ? { acc: U::<70>::from(0u8), cp: cp + 1 },
+                clu_w ? { jj: jj_n, cq: cq + 1 },
+                p_end ? { jj: U::<95>::from(0u8), cp: cp + 1 },
                 new_max ? { maxs: acc_n, qmax: cp },
                 new_jmin ? jmin: jitp34,
                 clu_end ? st: U::<5>::from(CLU2),

@@ -1,0 +1,4 @@
+variant,lut_ff,lut_no_ff,ff_no_lut,other,total,selection_lut,selection_ff,selection_dsp
+reference,8458,1692,2817,45,13012,3032,2136,4
+rem,8337,1846,2961,69,13213,3042,2102,4
+square,8642,1650,2862,86,13240,3069,2068,4

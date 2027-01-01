@@ -727,7 +727,7 @@ fn ref_rx(f: &RxFr, gua_valid: bool) -> Option<(usize, Vec<u8>)> {
     let dmac_ours_uni = f.dst_mac & 0x0100_0000_0000 == 0;
     let ok_dst = if ours {
         dmac_ours_uni
-    } else if is_sn {
+    } else if is_sn || dst == ALL_NODES {
         let d = dst.to_be_bytes();
         f.dst_mac == (0x3333u64 << 32 | u32::from_be_bytes([d[12], d[13], d[14], d[15]]) as u64)
     } else {
@@ -828,6 +828,12 @@ fn rx_table() {
     cases.push((
         "icmp to ff02::1",
         icmp(12).to(ALL_NODES, 0x3333_0000_0001),
+        Some(0),
+        true,
+    ));
+    cases.push((
+        "icmp to ff02::1, solicited-node MAC",
+        icmp(12).to(ALL_NODES, sn_mac(SN_LOW)),
         None,
         true,
     ));
@@ -1018,7 +1024,7 @@ fn rx_table() {
                 assert_eq!(m.dst, p.dst, "{name}: dst");
                 assert_eq!(m.hop, p.hop, "{name}: hop");
                 assert_eq!(m.eth_src, p.src_mac, "{name}: eth_src");
-                assert_eq!(m.multicast, p.dst == sn_of(SN_LOW), "{name}: multicast");
+                assert_eq!(m.multicast, p.dst == sn_of(SN_LOW) || p.dst == ALL_NODES, "{name}: multicast");
             }
         }
     }

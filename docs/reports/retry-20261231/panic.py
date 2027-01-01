@@ -34,8 +34,13 @@ def main(source, work):
     for name in ('servo', 'state'):
         module, = re.findall(r'^module arty_top_core_sync_engine_'+name+r'\(.*?^endmodule$', text, re.S | re.M)
         if name == 'servo':
+            # The diagnostic can remain PANIC after the internal state
+            # has changed. Classify the event at its actual point of
+            # admission, even when SAT starts from arbitrary registers.
+            condition = 'assign update = ev && st != 0;'
+            indicator = 'panic_hold' if 'reg panic_hold ' in module else 'huge'
             module = once(module, 'input rst_sync,', 'output update, input rst_sync,')
-            module = once(module, 'endmodule', 'assign update = ev;\nendmodule')
+            module = once(module, 'endmodule', condition + '\nendmodule')
         else:
             module = once(module, "input rst_sync,", "output good, input rst_sync,")
             module = once(module, "endmodule", "assign good = ok1;\nendmodule")
@@ -46,8 +51,8 @@ def main(source, work):
             raise ValueError(connection)
     model = '\n'.join(['`undef FORMAL', *units, (HERE/'panic.svh').read_text()])
     for name, old, new in [
-        ('response', 'assign update = ev;', 'assign update = ev;'),
-        ('panic', "huge ? 3'b101", "huge ? 3'b100"),
+        ('response', condition, condition),
+        ('panic', indicator + " ? 3'b101", indicator + " ? 3'b100"),
         ('latency', 'o_ok <= p2_ok;', 'o_ok <= p1_ok;'),
         ('stale', 'servo_synced & fresh', "1'b1 & fresh"),
         ('leap', "o_vote : 2'b00) : 2'b11);", "o_vote : 2'b00) : 2'b00);"),

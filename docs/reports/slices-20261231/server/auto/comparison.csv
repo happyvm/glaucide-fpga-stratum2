@@ -1,0 +1,4 @@
+name,Slice LUTs,Slice Registers,Slice,Block RAM Tile,DSPs,setup,hold,pulse_width,nets,cdc_safe,control_sets,free_slices,saved_slices,slice_pct
+reference,33381,41549,12884,54,5,1.559,0.014,3.000,67520,3289,808,2966,0,81.29
+writes,32527,41526,13207,54,5,0.982,0.050,3.000,66340,3289,807,2643,-323,83.32
+shared,32471,41272,13307,54,5,1.258,0.015,3.000,66292,3289,876,2543,-423,83.96

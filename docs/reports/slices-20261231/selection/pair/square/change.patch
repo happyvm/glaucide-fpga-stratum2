@@ -1,0 +1,16 @@
+--- base.rs
++++ square.rs
+@@ -422,0 +423,2 @@
++    /// Clustering maximum through CLU2. Its low 68 bits then hold
++    /// the square of a peer difference or the system jitter.
+@@ -444 +445,0 @@
+-    pub sq: Reg<U<68>>,
+@@ -852 +853 @@
+-            let sq = self.sq.get();
++            let sq = maxs.slice::<0, 68>();
+@@ -1316 +1317 @@
+-                cmb_sq ? sq: mq,
++                cmb_sq ? maxs: mq.zext::<70>(),
+@@ -1324 +1325 @@
+-                    sq: mq,
++                    maxs: mq.zext::<70>(),

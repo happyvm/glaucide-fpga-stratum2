@@ -1,0 +1,27 @@
+--- a/rtl/src/icmpv6_32.rs
++++ b/rtl/src/icmpv6_32.rs
+@@ -203,6 +203,13 @@
+                 ((U::<16>::from(0x8800u16) + flag).zext::<32>() << 16u32)
+                     | U::<32>::from(0x0201u32),
+             );
++            // The NDP pseudo-header and payload sums run on consecutive clocks.
++            let nd_sum = pseudo_v6(
++                mux(ck2 & sol, dst, target),
++                mux(ck2, src, mac.zext::<128>() << 80u32),
++                mux(ck2, U::<8>::from(58u8), U::<8>::from(0u8)),
++                mux(ck2, U::<32>::from(32u8), len_k),
++            );
+             let req_go = generating & req.ready();
+             if ((take & echo_first) | req_go).to_bool() {
+                 req.send(Ip6TxReq {
+@@ -309,8 +316,8 @@
+                 ndp_done ? st: U::<4>::from(IDLE),
+                 ns_reply ? { st: U::<4>::from(CK2), solicitation: Bit::Zero, flag_s: !self.unspecified.get(),
+                     src: mux(self.unspecified.get(), all_nodes, src), esrc: reply_mac, mac: local_mac.get() },
+-                ck2 ? { sum: pseudo_v6(mux(sol, dst, target), src, U::<8>::from(58u8), U::<32>::from(32u8)), st: U::<4>::from(CK3) },
+-                ck3 ? { sum: self.sum.get() + pseudo_v6(target, mac.zext::<128>() << 80u32, U::<8>::from(0u8), len_k), st: U::<4>::from(REQ) },
++                ck2 ? { sum: nd_sum, st: U::<4>::from(CK3) },
++                ck3 ? { sum: self.sum.get() + nd_sum, st: U::<4>::from(REQ) },
+                 req_go ? { checksum: csum_fold(self.sum.get()) ^ U::<16>::from(0xffffu16), st: U::<4>::from(SEND), output_word: U::<3>::from(0u8) },
+                 send ? output_word: oc + 1u8,
+                 send & Bit::from(oc >= 2u8) & Bit::from(oc < 6u8) ? target: target << 32u32,
